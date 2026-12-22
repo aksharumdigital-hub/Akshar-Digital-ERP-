@@ -36,17 +36,23 @@ import {
   calculateMemberCrmWorkload,
   calculatePayrollBreakdown,
   calculateWorkforceSummary,
+  countAccessibleModules,
   EMPLOYMENT_TYPES,
+  ERP_PERMISSION_MODULES,
   formatCurrency,
   formatDurationSeconds,
   formatHoursCompact,
   FUNCTIONAL_TEAMS,
   getActivityElapsedSeconds,
   getFunctionalTeamMeta,
+  getPermissionPreset,
   getSafeHttpUrl,
   LEAVE_STATUSES,
   LEAVE_TYPES,
   normalizeFunctionalTeam,
+  PERMISSION_LEVELS,
+  resolveUserPermissions,
+  type ResolvedPermissions,
 } from '../lib/domain';
 import {
   attendanceInputSchema,
@@ -74,6 +80,7 @@ import type {
   LeaveType,
   PayrollRecord,
   PayrollStatus,
+  PermissionLevel,
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
@@ -223,6 +230,7 @@ export function HrmsModule(props: HrmsModuleProps) {
     linkedUserId: '',
     notes: '',
     active: true,
+    permissions: resolveUserPermissions(null) as ResolvedPermissions,
   });
 
   const [attendanceModal, setAttendanceModal] = useState(false);
@@ -437,6 +445,7 @@ export function HrmsModule(props: HrmsModuleProps) {
       linkedUserId: '',
       notes: '',
       active: true,
+      permissions: resolveUserPermissions(null),
     });
     setMemberModal({ open: true, editing: null });
   };
@@ -460,6 +469,7 @@ export function HrmsModule(props: HrmsModuleProps) {
       linkedUserId: m.linkedUserId || '',
       notes: m.notes || '',
       active: m.active,
+      permissions: resolveUserPermissions(m),
     });
     setMemberModal({ open: true, editing: m });
   };
@@ -1119,7 +1129,25 @@ export function HrmsModule(props: HrmsModuleProps) {
                           </p>
                         </td>
                         <td className="py-3 px-4 text-xs capitalize text-[#525866]">
-                          {m.workMode || 'office'} · {m.weeklyCapacityHours}h/wk
+                          <p>
+                            {m.workMode || 'office'} · {m.weeklyCapacityHours}h/wk
+                          </p>
+                          {(() => {
+                            const resolved = resolveUserPermissions(m);
+                            const count = countAccessibleModules(resolved);
+                            const total = ERP_PERMISSION_MODULES.length;
+                            return (
+                              <span
+                                className={`inline-block mt-1 font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded normal-case ${
+                                  count < total
+                                    ? 'bg-[#FFF8D6] text-[#8A6D00]'
+                                    : 'bg-[#F2F2EE] text-[#525866]'
+                                }`}
+                              >
+                                Access: {count}/{total} modules
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-4 font-mono text-xs text-[#525866] tabular-nums">
                           {load.leadsCount}L / {load.opportunitiesCount}O
@@ -2023,6 +2051,82 @@ export function HrmsModule(props: HrmsModuleProps) {
                 <label className="block text-xs font-medium text-[#525866] mb-1">Phone</label>
                 <input value={memberForm.phone} onChange={(e) => setMemberForm({ ...memberForm, phone: e.target.value })} className="w-full px-3 py-2 text-sm font-mono border border-[#D0D5DD] rounded-md" />
               </div>
+
+              {/* Module Access & Permission Levels */}
+              <div className="sm:col-span-2 mt-2 border border-[#E5E5E2] rounded-lg p-3.5 bg-[#FAF9F6] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#0A0A0A]">
+                      Module Access &amp; Permission Levels
+                    </p>
+                    <p className="text-[11px] text-[#687080]">
+                      Controls which ERP modules appear and whether this employee can View, Edit, or Administer them.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMemberForm((f) => ({ ...f, permissions: getPermissionPreset('admin') }))
+                      }
+                      className="px-2 py-1 text-[10px] font-semibold bg-[#0A0A0A] text-[#FECD04] rounded"
+                    >
+                      Full Admin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMemberForm((f) => ({ ...f, permissions: getPermissionPreset('standard') }))
+                      }
+                      className="px-2 py-1 text-[10px] font-semibold bg-[#FECD04] text-[#0A0A0A] rounded"
+                    >
+                      Staff Standard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMemberForm((f) => ({ ...f, permissions: getPermissionPreset('viewer') }))
+                      }
+                      className="px-2 py-1 text-[10px] font-semibold bg-white border border-[#D0D5DD] text-[#525866] rounded"
+                    >
+                      View Only
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {ERP_PERMISSION_MODULES.map((mod) => (
+                    <div
+                      key={mod.id}
+                      className="flex items-center justify-between gap-2 bg-white border border-[#E5E5E2] rounded px-2.5 py-1.5"
+                    >
+                      <span className="text-xs text-[#0A0A0A] truncate" title={mod.label}>
+                        {mod.label}
+                      </span>
+                      <select
+                        aria-label={`Permission level for ${mod.label}`}
+                        value={memberForm.permissions[mod.id] ?? 'admin'}
+                        onChange={(e) =>
+                          setMemberForm((f) => ({
+                            ...f,
+                            permissions: {
+                              ...f.permissions,
+                              [mod.id]: e.target.value as PermissionLevel,
+                            },
+                          }))
+                        }
+                        className="text-[11px] font-semibold bg-[#F7F7F5] border border-[#D0D5DD] rounded px-1.5 py-1 shrink-0"
+                      >
+                        {PERMISSION_LEVELS.map((lvl) => (
+                          <option key={lvl.id} value={lvl.id}>
+                            {lvl.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               {formError && <p className="sm:col-span-2 text-xs text-[#DC2626]">{formError}</p>}
               <div className="sm:col-span-2 flex justify-end gap-2 pt-3 border-t border-[#E5E5E2]">
                 <button type="button" onClick={() => setMemberModal({ open: false, editing: null })} className="px-4 py-2 text-sm border border-[#D0D5DD] rounded-md">Cancel</button>

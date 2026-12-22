@@ -161,7 +161,15 @@ export interface WorkflowLog {
   createdAt?: unknown;
 }
 
-export type MessageChannel = 'general' | 'deals' | 'sales' | 'automation';
+export type MessageChannel =
+  | 'general'
+  | 'projects'
+  | 'creative'
+  | 'production'
+  | 'sales'
+  | 'deals'
+  | 'automation'
+  | 'finance';
 
 export interface AgencyMessage {
   id: string;
@@ -252,6 +260,7 @@ export interface Project {
   serviceType: string;
   status: ProjectStatus;
   assigneeName: string;
+  assignedToUid?: string;
   dueDate: string;
   budget: number;
   hoursBudgeted: number;
@@ -343,6 +352,21 @@ export type EmploymentType = 'full_time' | 'part_time' | 'contractor';
 
 export type WorkMode = 'office' | 'remote' | 'hybrid';
 
+export type PermissionLevel = 'none' | 'view' | 'edit' | 'admin';
+
+export type ErpPermissionModule =
+  | 'my_day'
+  | 'bi'
+  | 'crm'
+  | 'projects'
+  | 'discussions'
+  | 'clients'
+  | 'finance'
+  | 'approvals'
+  | 'rewards'
+  | 'notifications'
+  | 'workforce';
+
 export interface TeamMember {
   id: string;
   name: string;
@@ -361,6 +385,7 @@ export interface TeamMember {
   phone?: string;
   monthlySalary?: number;
   notes?: string;
+  permissions?: Partial<Record<ErpPermissionModule, PermissionLevel>>;
   ownerId: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -624,9 +649,12 @@ export interface HrDocument {
 
 export type AppModuleId =
   | 'my-day'
+  | 'bi'
   | 'crm'
   | 'workforce'
   | 'notifications'
+  | 'discussions'
+  | 'rewards'
   | 'sales'
   | 'clients'
   | 'projects'

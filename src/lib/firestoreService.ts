@@ -18,10 +18,18 @@ import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { getDefaultProbabilityForStage } from './domain';
 import type {
+  AgencyMessage,
   AppNotification,
+  ApprovalItem,
+  ApprovalStatus,
   AttendanceRecord,
+  Client,
+  Expense,
+  ExpenseStatus,
   HrDocument,
   HrHoliday,
+  Invoice,
+  InvoiceStatus,
   Lead,
   LeadActivityItem,
   LeadStage,
@@ -29,6 +37,8 @@ import type {
   LeaveStatus,
   PayrollRecord,
   PayrollStatus,
+  Project,
+  ProjectStatus,
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
@@ -646,6 +656,247 @@ export async function deleteHrDocument(docId: string): Promise<void> {
     await deleteDoc(doc(db, 'hrDocuments', docId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `hrDocuments/${docId}`);
+  }
+}
+
+// --- Creative Agency ERP: Clients ---
+
+export async function createClient(
+  ownerId: string,
+  data: Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'clients'), {
+      ...data,
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'clients');
+  }
+}
+
+export async function updateClient(
+  clientId: string,
+  data: Partial<Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'clients', clientId), {
+      ...data,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `clients/${clientId}`);
+  }
+}
+
+export async function deleteClient(clientId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'clients', clientId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `clients/${clientId}`);
+  }
+}
+
+// --- Creative Agency ERP: Projects ---
+
+export async function createProject(
+  ownerId: string,
+  data: Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'projects'), {
+      ...data,
+      assignedToUid: data.assignedToUid ?? '',
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'projects');
+  }
+}
+
+export async function updateProject(
+  projectId: string,
+  data: Partial<Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'projects', projectId), {
+      ...data,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}`);
+  }
+}
+
+export async function updateProjectStatus(projectId: string, status: ProjectStatus): Promise<void> {
+  await updateProject(projectId, { status });
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'projects', projectId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}`);
+  }
+}
+
+// --- Creative Agency ERP: Team Discussions (Messages) ---
+
+export async function createAgencyMessage(
+  ownerId: string,
+  data: Omit<AgencyMessage, 'id' | 'ownerId' | 'createdAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'messages'), {
+      ...data,
+      ownerId,
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'messages');
+  }
+}
+
+export async function deleteAgencyMessage(messageId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'messages', messageId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `messages/${messageId}`);
+  }
+}
+
+// --- Creative Agency ERP: Finance (Invoices & Expenses) ---
+
+export async function createInvoice(
+  ownerId: string,
+  data: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'invoices'), {
+      ...data,
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'invoices');
+  }
+}
+
+export async function updateInvoice(
+  invoiceId: string,
+  data: Partial<Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'invoices', invoiceId), {
+      ...data,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `invoices/${invoiceId}`);
+  }
+}
+
+export async function updateInvoiceStatus(
+  invoiceId: string,
+  status: InvoiceStatus,
+  amountPaid?: number
+): Promise<void> {
+  const payload: Partial<Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = { status };
+  if (typeof amountPaid === 'number') payload.amountPaid = amountPaid;
+  await updateInvoice(invoiceId, payload);
+}
+
+export async function deleteInvoice(invoiceId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'invoices', invoiceId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `invoices/${invoiceId}`);
+  }
+}
+
+export async function createExpense(
+  ownerId: string,
+  data: Omit<Expense, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'expenses'), {
+      ...data,
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'expenses');
+  }
+}
+
+export async function updateExpenseStatus(expenseId: string, status: ExpenseStatus): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'expenses', expenseId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `expenses/${expenseId}`);
+  }
+}
+
+export async function deleteExpense(expenseId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'expenses', expenseId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `expenses/${expenseId}`);
+  }
+}
+
+// --- Creative Agency ERP: Creative Approvals ---
+
+export async function createApproval(
+  ownerId: string,
+  data: Omit<ApprovalItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'approvals'), {
+      ...data,
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'approvals');
+  }
+}
+
+export async function updateApprovalStatus(
+  approvalId: string,
+  status: ApprovalStatus
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'approvals', approvalId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `approvals/${approvalId}`);
+  }
+}
+
+export async function deleteApproval(approvalId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'approvals', approvalId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `approvals/${approvalId}`);
   }
 }
 

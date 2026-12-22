@@ -227,7 +227,9 @@ service cloud.firestore {
           'channel', 'body', 'authorName', 'authorEmail',
           'linkedLeadId', 'linkedOrderId', 'ownerId', 'createdAt'
         ])
-        && data.channel is string && data.channel in ['general', 'deals', 'sales', 'automation']
+        && data.channel is string && data.channel in [
+          'general', 'projects', 'creative', 'production', 'sales', 'deals', 'automation', 'finance'
+        ]
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
         && data.authorEmail is string && data.authorEmail.size() <= 160
@@ -273,7 +275,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'clientName', 'clientId', 'orderId', 'serviceType',
-          'status', 'assigneeName', 'dueDate', 'budget', 'hoursBudgeted',
+          'status', 'assigneeName', 'assignedToUid', 'dueDate', 'budget', 'hoursBudgeted',
           'hoursLogged', 'progress', 'businessUnit', 'functionalTeam', 'notes', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
@@ -283,6 +285,7 @@ service cloud.firestore {
         && data.serviceType is string && data.serviceType.size() <= 80
         && data.status is string && data.status in ['planning', 'in_progress', 'review', 'completed', 'on_hold']
         && data.assigneeName is string && data.assigneeName.size() <= 100
+        && (!('assignedToUid' in data) || isOptionalId(data.assignedToUid))
         && data.dueDate is string && data.dueDate.size() <= 32
         && data.budget is number && data.budget >= 0 && data.budget <= 1000000000
         && data.hoursBudgeted is number && data.hoursBudgeted >= 0 && data.hoursBudgeted <= 100000
@@ -292,7 +295,6 @@ service cloud.firestore {
         && isOptionalFunctionalTeam(data)
         && data.notes is string && data.notes.size() <= 1500
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -353,6 +355,13 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPermissionsMap(mapData) {
+      return mapData is map && mapData.size() <= 11 && mapData.keys().hasOnly([
+        'my_day', 'bi', 'crm', 'projects', 'discussions', 'clients',
+        'finance', 'approvals', 'rewards', 'notifications', 'workforce'
+      ]);
+    }
+
     function isValidTeamMember(data) {
       return data.keys().hasAll([
           'name', 'email', 'role', 'department', 'employmentType',
@@ -362,7 +371,7 @@ service cloud.firestore {
           'name', 'email', 'role', 'department', 'employmentType',
           'hourlyRate', 'weeklyCapacityHours', 'active',
           'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
-          'workMode', 'phone', 'monthlySalary', 'notes',
+          'workMode', 'phone', 'monthlySalary', 'notes', 'permissions',
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
@@ -385,6 +394,7 @@ service cloud.firestore {
         && isOptionalString(data, 'phone', 40)
         && (!('monthlySalary' in data) || (data.monthlySalary is number && data.monthlySalary >= 0 && data.monthlySalary <= 100000000))
         && isOptionalString(data, 'notes', 1000)
+        && (!('permissions' in data) || isValidPermissionsMap(data.permissions))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -842,8 +852,8 @@ service cloud.firestore {
     }
 
     match /messages/{messageId} {
-      allow get: if isVerified() && isValidId(messageId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(messageId);
+      allow list: if isVerified();
       allow create: if isVerified()
         && isValidId(messageId)
         && isValidAgencyMessage(incoming())
@@ -875,17 +885,18 @@ service cloud.firestore {
     }
 
     match /projects/{projectId} {
-      allow get: if isVerified() && isValidId(projectId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(projectId);
+      allow list: if isVerified();
       allow create: if isVerified()
         && isValidId(projectId)
         && isValidProject(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(projectId)
         && isValidProject(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid))
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -894,7 +905,7 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['hoursLogged', 'progress', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'clientName', 'clientId', 'orderId', 'serviceType',
-            'status', 'assigneeName', 'dueDate', 'budget', 'hoursBudgeted',
+            'status', 'assigneeName', 'assignedToUid', 'dueDate', 'budget', 'hoursBudgeted',
             'hoursLogged', 'progress', 'businessUnit', 'functionalTeam', 'notes', 'updatedAt'
           ])
         );
@@ -973,19 +984,20 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'email', 'role', 'department', 'employmentType',
             'hourlyRate', 'weeklyCapacityHours', 'active',
             'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
-            'workMode', 'phone', 'monthlySalary', 'notes', 'updatedAt'
+            'workMode', 'phone', 'monthlySalary', 'notes', 'permissions', 'updatedAt'
           ])
         );
       allow delete: if isVerified() && isValidId(memberId) && existing().ownerId == request.auth.uid;
     }
 
     match /approvals/{approvalId} {
-      allow get: if isVerified() && isValidId(approvalId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(approvalId);
+      allow list: if isVerified();
       allow create: if isVerified()
         && isValidId(approvalId)
         && isValidApproval(incoming())

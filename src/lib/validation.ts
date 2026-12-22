@@ -133,8 +133,38 @@ export const workflowInputSchema = z.object({
   enabled: z.boolean(),
 });
 
+export const permissionLevelSchema = z.enum(['none', 'view', 'edit', 'admin']);
+
+export const permissionsMapSchema = z
+  .record(
+    z.enum([
+      'my_day',
+      'bi',
+      'crm',
+      'projects',
+      'discussions',
+      'clients',
+      'finance',
+      'approvals',
+      'rewards',
+      'notifications',
+      'workforce',
+    ]),
+    permissionLevelSchema
+  )
+  .optional();
+
 export const messageInputSchema = z.object({
-  channel: z.enum(['general', 'deals', 'sales', 'automation']),
+  channel: z.enum([
+    'general',
+    'projects',
+    'creative',
+    'production',
+    'sales',
+    'deals',
+    'automation',
+    'finance',
+  ]),
   body: z.string().trim().min(1, 'Message cannot be empty.').max(2000),
   linkedLeadId: optionalIdSchema,
   linkedOrderId: optionalIdSchema,
@@ -161,6 +191,7 @@ export const projectInputSchema = z.object({
   serviceType: z.string().trim().max(80),
   status: z.enum(['planning', 'in_progress', 'review', 'completed', 'on_hold']),
   assigneeName: z.string().trim().max(100),
+  assignedToUid: optionalIdSchema.optional(),
   dueDate: z.string().trim().max(32),
   budget: z.number().finite().min(0, 'Budget cannot be negative.').max(1_000_000_000),
   hoursBudgeted: z.number().finite().min(0, 'Hours cannot be negative.').max(100_000),
@@ -216,6 +247,7 @@ export const teamMemberInputSchema = z.object({
   phone: z.string().trim().max(40).optional(),
   monthlySalary: z.number().finite().min(0).max(100_000_000).optional(),
   notes: z.string().trim().max(1000).optional(),
+  permissions: permissionsMapSchema,
 });
 
 export const approvalInputSchema = z.object({

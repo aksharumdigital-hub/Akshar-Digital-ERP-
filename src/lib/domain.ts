@@ -1671,3 +1671,1153 @@ export function buildTimesheetsCsv(
   return rows.join('\r\n');
 }
 
+// --- My Day & BI Dashboards Pure Analytics ---
+
+export function toDateIso(value: unknown): string {
+  if (!value) return '';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString().slice(0, 10);
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10);
+  }
+  if (typeof value === 'object') {
+    const obj = value as { toDate?: () => Date; seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      const d = obj.toDate();
+      return d instanceof Date && !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : '';
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return new Date(obj.seconds * 1000).toISOString().slice(0, 10);
+    }
+  }
+  return '';
+}
+
+export interface MyDayDeadlineItem {
+  id: string;
+  kind: 'deal' | 'activity';
+  title: string;
+  subtitle: string;
+  dueDate: string;
+  isOverdue: boolean;
+  leadId: string;
+  statusLabel: string;
+  value?: number;
+}
+
+export interface MyDaySnapshot {
+  todayIso: string;
+  todayAttendance: {
+    id: string;
+    status: AttendanceStatus;
+    checkIn: string;
+    checkOut: string;
+    hoursWorked: number;
+    workMode?: 'office' | 'remote' | 'hybrid';
+    calculatedFromShift?: boolean;
+  } | null;
+  todayShifts: {
+    id: string;
+    checkInTime: string;
+    checkOutTime: string;
+    hours: number;
+    workMode: 'office' | 'remote' | 'hybrid';
+    status: 'open' | 'submitted' | 'approved' | 'rejected';
+  }[];
+  shiftHoursToday: number;
+  timerHoursToday: number;
+  todayTasks: {
+    id: string;
+    leadId: string;
+    company: string;
+    title: string;
+    activityType: string;
+    status: 'todo' | 'in_progress' | 'done' | 'cancelled';
+    assignedToUid: string;
+    assignedToName: string;
+    dueDate: string;
+    isOverdue: boolean;
+    timerStartedAtMs: number | null;
+    accumulatedSeconds: number;
+  }[];
+  completedTasksToday: number;
+  todayLeadsCreated: Lead[];
+  todayLeadsValue: number;
+  todayDeadlines: MyDayDeadlineItem[];
+  overdueDeadlines: MyDayDeadlineItem[];
+}
+
+export function getMyDaySnapshot(params: {
+  leads: Lead[];
+  activities: {
+    id: string;
+    leadId: string;
+    company: string;
+    title: string;
+    activityType: string;
+    status: 'todo' | 'in_progress' | 'done' | 'cancelled';
+    assignedToUid: string;
+    assignedToName: string;
+    ownerId: string;
+    dueDate: string;
+    timerStartedAtMs: number | null;
+    accumulatedSeconds: number;
+  }[];
+  attendance: AttendanceRecord[];
+  timesheets: {
+    id: string;
+    userId: string;
+    memberId: string;
+    date: string;
+    source: 'shift' | 'activity_timer' | 'manual';
+    workMode: 'office' | 'remote' | 'hybrid';
+    checkInTime: string;
+    checkOutTime: string;
+    hours: number;
+    status: 'open' | 'submitted' | 'approved' | 'rejected';
+  }[];
+  currentUserUid: string;
+  linkedMemberId?: string | null;
+  todayIso: string;
+}): MyDaySnapshot {
+  const { leads, activities, attendance, timesheets, currentUserUid, linkedMemberId, todayIso } = params;
+
+  const matchedAttendance =
+    attendance.find(
+      (a) =>
+        a.date === todayIso &&
+        (a.memberUserId === currentUserUid ||
+          (Boolean(linkedMemberId) && a.memberId === linkedMemberId))
+    ) ?? null;
+
+  const myTodayTimesheets = timesheets.filter(
+    (t) =>
+      t.date === todayIso &&
+      (t.userId === currentUserUid ||
+        (Boolean(linkedMemberId) && t.memberId === linkedMemberId))
+  );
+
+  const todayShifts = myTodayTimesheets
+    .filter((t) => t.source === 'shift')
+    .map((t) => ({
+      id: t.id,
+      checkInTime: t.checkInTime,
+      checkOutTime: t.checkOutTime,
+      hours: Number.isFinite(t.hours) ? t.hours : 0,
+      workMode: t.workMode,
+      status: t.status,
+    }));
+
+  const shiftHoursToday =
+    Math.round(todayShifts.reduce((sum, s) => sum + s.hours, 0) * 100) / 100;
+
+  const timerHoursToday =
+    Math.round(
+      myTodayTimesheets
+        .filter((t) => t.source === 'activity_timer')
+        .reduce((sum, s) => sum + (Number.isFinite(s.hours) ? s.hours : 0), 0) * 100
+    ) / 100;
+
+  const isMyActivity = (a: (typeof activities)[number]) =>
+    a.assignedToUid === currentUserUid || (!a.assignedToUid && a.ownerId === currentUserUid);
+
+  const todayTasks = activities
+    .filter((a) => {
+      if (a.status === 'cancelled') return false;
+      const isRunning = typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0;
+      const dueToday = a.dueDate === todayIso;
+      const duePastOpen = Boolean(a.dueDate && a.dueDate < todayIso && a.status !== 'done');
+      return isRunning || dueToday || (isMyActivity(a) && duePastOpen);
+    })
+    .map((a) => ({
+      id: a.id,
+      leadId: a.leadId,
+      company: a.company,
+      title: a.title,
+      activityType: a.activityType,
+      status: a.status,
+      assignedToUid: a.assignedToUid,
+      assignedToName: a.assignedToName,
+      dueDate: a.dueDate,
+      isOverdue: Boolean(a.dueDate && a.dueDate < todayIso && a.status !== 'done'),
+      timerStartedAtMs: a.timerStartedAtMs,
+      accumulatedSeconds: a.accumulatedSeconds,
+    }))
+    .sort((a, b) => {
+      const aRun = a.timerStartedAtMs ? 0 : 1;
+      const bRun = b.timerStartedAtMs ? 0 : 1;
+      if (aRun !== bRun) return aRun - bRun;
+      const order: Record<string, number> = { in_progress: 0, todo: 1, done: 2, cancelled: 3 };
+      return (order[a.status] ?? 4) - (order[b.status] ?? 4);
+    });
+
+  const completedTasksToday = todayTasks.filter((t) => t.status === 'done').length;
+
+  const todayLeadsCreated = leads.filter((l) => {
+    const createdByField = l.dateCreated ? l.dateCreated.slice(0, 10) : '';
+    const createdByTs = toDateIso(l.createdAt);
+    return createdByField === todayIso || createdByTs === todayIso;
+  });
+
+  const todayLeadsValue =
+    Math.round(
+      todayLeadsCreated.reduce(
+        (sum, l) => sum + (Number.isFinite(l.expectedRevenue) ? Math.max(0, l.expectedRevenue) : 0),
+        0
+      ) * 100
+    ) / 100;
+
+  const todayDeadlines: MyDayDeadlineItem[] = [];
+  const overdueDeadlines: MyDayDeadlineItem[] = [];
+
+  for (const lead of leads) {
+    if (lead.stage === 'won' || lead.stage === 'lost') continue;
+    const due = (lead.expectedCloseDate || '').slice(0, 10);
+    if (!due) continue;
+    const item: MyDayDeadlineItem = {
+      id: `deal-${lead.id}`,
+      kind: 'deal',
+      title: lead.company,
+      subtitle: lead.title,
+      dueDate: due,
+      isOverdue: due < todayIso,
+      leadId: lead.id,
+      statusLabel: STAGE_LABELS[lead.stage] ?? lead.stage,
+      value: Number.isFinite(lead.expectedRevenue) ? lead.expectedRevenue : 0,
+    };
+    if (due === todayIso) todayDeadlines.push(item);
+    else if (due < todayIso) overdueDeadlines.push(item);
+  }
+
+  for (const act of activities) {
+    if (act.status === 'done' || act.status === 'cancelled') continue;
+    const due = (act.dueDate || '').slice(0, 10);
+    if (!due) continue;
+    const item: MyDayDeadlineItem = {
+      id: `act-${act.id}`,
+      kind: 'activity',
+      title: act.title,
+      subtitle: `${act.company} · ${act.assignedToName || 'Unassigned'}`,
+      dueDate: due,
+      isOverdue: due < todayIso,
+      leadId: act.leadId,
+      statusLabel: act.status === 'in_progress' ? 'In Progress' : 'To Do',
+    };
+    if (due === todayIso) todayDeadlines.push(item);
+    else if (due < todayIso) overdueDeadlines.push(item);
+  }
+
+  overdueDeadlines.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  return {
+    todayIso,
+    todayAttendance: matchedAttendance
+      ? {
+          id: matchedAttendance.id,
+          status: matchedAttendance.status,
+          checkIn: matchedAttendance.checkIn,
+          checkOut: matchedAttendance.checkOut,
+          hoursWorked: Number.isFinite(matchedAttendance.hoursWorked)
+            ? matchedAttendance.hoursWorked
+            : 0,
+          workMode: matchedAttendance.workMode,
+          calculatedFromShift: matchedAttendance.calculatedFromShift,
+        }
+      : null,
+    todayShifts,
+    shiftHoursToday,
+    timerHoursToday,
+    todayTasks,
+    completedTasksToday,
+    todayLeadsCreated,
+    todayLeadsValue,
+    todayDeadlines,
+    overdueDeadlines,
+  };
+}
+
+export interface BiDashboardStats {
+  sales: {
+    totalRecords: number;
+    totalLeads: number;
+    totalOpportunities: number;
+    conversionRatePercent: number;
+    pipeline: PipelineSummary;
+    avgDealSize: number;
+    pipelineByStage: {
+      stage: LeadStage;
+      label: string;
+      count: number;
+      value: number;
+      weightedValue: number;
+    }[];
+    bySource: {
+      source: string;
+      leads: number;
+      opportunities: number;
+      won: number;
+      conversionRatePercent: number;
+      pipelineValue: number;
+      wonValue: number;
+    }[];
+    byService: {
+      service: string;
+      count: number;
+      value: number;
+    }[];
+    byUnit: {
+      unit: BusinessUnit;
+      leads: number;
+      opportunities: number;
+      openPipelineValue: number;
+      wonValue: number;
+      pendingSteps: number;
+    }[];
+  };
+  activity: {
+    totalActivities: number;
+    doneActivities: number;
+    openActivities: number;
+    completionRatePercent: number;
+    totalLoggedHours: number;
+    timerHours: number;
+    shiftHours: number;
+    manualHours: number;
+    byType: {
+      type: string;
+      label: string;
+      count: number;
+      done: number;
+      loggedHours: number;
+    }[];
+    byStatus: {
+      status: 'todo' | 'in_progress' | 'done' | 'cancelled';
+      label: string;
+      count: number;
+    }[];
+    byAssignee: {
+      uid: string;
+      name: string;
+      total: number;
+      done: number;
+      loggedHours: number;
+    }[];
+  };
+  hrms: {
+    totalMembers: number;
+    activeMembers: number;
+    weeklyCapacityHours: number;
+    attendanceRecordsCount: number;
+    attendanceRatePercent: number;
+    attendanceBreakdown: {
+      status: AttendanceStatus;
+      label: string;
+      count: number;
+    }[];
+    leaveByType: {
+      leaveType: LeaveType;
+      label: string;
+      days: number;
+      count: number;
+    }[];
+    leaveByStatus: {
+      status: LeaveStatus;
+      label: string;
+      count: number;
+    }[];
+    payrollSummary: {
+      recordCount: number;
+      draftNetPay: number;
+      processedNetPay: number;
+      paidNetPay: number;
+      totalNetPay: number;
+    };
+    capacityByTeam: {
+      teamId: FunctionalTeam;
+      label: string;
+      shortLabel: string;
+      businessUnit: BusinessUnit;
+      activeMembers: number;
+      weeklyCapacityHours: number;
+      timesheetHours: number;
+    }[];
+  };
+}
+
+export function calculateBiDashboardStats(params: {
+  leads: Lead[];
+  activities: {
+    activityType: string;
+    status: 'todo' | 'in_progress' | 'done' | 'cancelled';
+    assignedToUid: string;
+    assignedToName: string;
+    accumulatedSeconds: number;
+    timerStartedAtMs: number | null;
+  }[];
+  timesheets: {
+    source: 'shift' | 'activity_timer' | 'manual';
+    hours: number;
+    functionalTeam: FunctionalTeam;
+  }[];
+  attendance: AttendanceRecord[];
+  leaveRequests: LeaveRequest[];
+  payrollRecords: {
+    status: 'draft' | 'processed' | 'paid';
+    netPay: number;
+  }[];
+  members: TeamMember[];
+  nowMs?: number;
+}): BiDashboardStats {
+  const { leads, activities, timesheets, attendance, leaveRequests, payrollRecords, members } = params;
+  const nowMs = params.nowMs ?? Date.now();
+
+  // --- Sales BI ---
+  const overview = calculateCrmOverviewStats(leads);
+  const opps = leads.filter((l) => getLeadRecordType(l) === 'opportunity');
+  const openOpps = opps.filter((o) => o.stage !== 'won' && o.stage !== 'lost');
+  const avgDealSize =
+    openOpps.length > 0
+      ? Math.round((overview.pipeline.totalPipelineValue / openOpps.length) * 100) / 100
+      : 0;
+
+  const pipelineByStage = PIPELINE_STAGES.map((stage) => {
+    const matched = opps.filter((o) => o.stage === stage.id);
+    const value = matched.reduce(
+      (sum, o) => sum + (Number.isFinite(o.expectedRevenue) ? Math.max(0, o.expectedRevenue) : 0),
+      0
+    );
+    const weightedValue = matched.reduce((sum, o) => {
+      const rev = Number.isFinite(o.expectedRevenue) ? Math.max(0, o.expectedRevenue) : 0;
+      const prob = Number.isFinite(o.probability) ? Math.min(100, Math.max(0, o.probability)) : 0;
+      return sum + (rev * prob) / 100;
+    }, 0);
+    return {
+      stage: stage.id,
+      label: stage.label,
+      count: matched.length,
+      value: Math.round(value * 100) / 100,
+      weightedValue: Math.round(weightedValue * 100) / 100,
+    };
+  });
+
+  const sourceMap = new Map<
+    string,
+    { leads: number; opportunities: number; won: number; pipelineValue: number; wonValue: number }
+  >();
+  const serviceMap = new Map<string, { count: number; value: number }>();
+
+  for (const l of leads) {
+    const src = (l.source || 'Unspecified').trim() || 'Unspecified';
+    const srcRow = sourceMap.get(src) ?? {
+      leads: 0,
+      opportunities: 0,
+      won: 0,
+      pipelineValue: 0,
+      wonValue: 0,
+    };
+    const rev = Number.isFinite(l.expectedRevenue) ? Math.max(0, l.expectedRevenue) : 0;
+    const isLead = getLeadRecordType(l) === 'lead';
+    if (isLead) {
+      srcRow.leads += 1;
+    } else {
+      srcRow.opportunities += 1;
+      if (l.stage === 'won') {
+        srcRow.won += 1;
+        srcRow.wonValue += rev;
+      } else if (l.stage !== 'lost') {
+        srcRow.pipelineValue += rev;
+      }
+    }
+    sourceMap.set(src, srcRow);
+
+    const svc = (l.serviceType || 'Other').trim() || 'Other';
+    const svcRow = serviceMap.get(svc) ?? { count: 0, value: 0 };
+    svcRow.count += 1;
+    svcRow.value += rev;
+    serviceMap.set(svc, svcRow);
+  }
+
+  const bySource = Array.from(sourceMap.entries())
+    .map(([source, r]) => {
+      const total = r.leads + r.opportunities;
+      return {
+        source,
+        leads: r.leads,
+        opportunities: r.opportunities,
+        won: r.won,
+        conversionRatePercent: total > 0 ? Math.round((r.opportunities / total) * 100) : 0,
+        pipelineValue: Math.round(r.pipelineValue * 100) / 100,
+        wonValue: Math.round(r.wonValue * 100) / 100,
+      };
+    })
+    .sort((a, b) => b.leads + b.opportunities - (a.leads + a.opportunities));
+
+  const byService = Array.from(serviceMap.entries())
+    .map(([service, r]) => ({
+      service,
+      count: r.count,
+      value: Math.round(r.value * 100) / 100,
+    }))
+    .sort((a, b) => b.value - a.value);
+
+  const byUnit = BUSINESS_UNITS.map((u) => overview.byUnit[u.id]);
+
+  // --- Activity & Time BI ---
+  const typeMap = new Map<string, { count: number; done: number; seconds: number }>();
+  const statusMap = new Map<'todo' | 'in_progress' | 'done' | 'cancelled', number>([
+    ['todo', 0],
+    ['in_progress', 0],
+    ['done', 0],
+    ['cancelled', 0],
+  ]);
+  const assigneeMap = new Map<string, { name: string; total: number; done: number; seconds: number }>();
+
+  let doneActivities = 0;
+  let openActivities = 0;
+  for (const a of activities) {
+    const secs = getActivityElapsedSeconds(a, nowMs);
+    statusMap.set(a.status, (statusMap.get(a.status) ?? 0) + 1);
+    if (a.status === 'done') doneActivities += 1;
+    else if (a.status !== 'cancelled') openActivities += 1;
+
+    const tRow = typeMap.get(a.activityType) ?? { count: 0, done: 0, seconds: 0 };
+    tRow.count += 1;
+    if (a.status === 'done') tRow.done += 1;
+    tRow.seconds += secs;
+    typeMap.set(a.activityType, tRow);
+
+    const key = a.assignedToUid || 'unassigned';
+    const aRow = assigneeMap.get(key) ?? {
+      name: a.assignedToName || 'Unassigned',
+      total: 0,
+      done: 0,
+      seconds: 0,
+    };
+    aRow.total += 1;
+    if (a.status === 'done') aRow.done += 1;
+    aRow.seconds += secs;
+    assigneeMap.set(key, aRow);
+  }
+
+  let timerHours = 0;
+  let shiftHours = 0;
+  let manualHours = 0;
+  const teamHoursMap = new Map<FunctionalTeam, number>();
+
+  for (const ts of timesheets) {
+    const h = Number.isFinite(ts.hours) ? Math.max(0, ts.hours) : 0;
+    if (ts.source === 'activity_timer') timerHours += h;
+    else if (ts.source === 'shift') shiftHours += h;
+    else manualHours += h;
+    const team = normalizeFunctionalTeam(ts.functionalTeam);
+    teamHoursMap.set(team, (teamHoursMap.get(team) ?? 0) + h);
+  }
+
+  timerHours = Math.round(timerHours * 100) / 100;
+  shiftHours = Math.round(shiftHours * 100) / 100;
+  manualHours = Math.round(manualHours * 100) / 100;
+  const totalLoggedHours = Math.round((timerHours + shiftHours + manualHours) * 100) / 100;
+
+  const byType = Array.from(typeMap.entries())
+    .map(([type, r]) => ({
+      type,
+      label: CUSTOM_ACTIVITY_TYPES.find((t) => t.id === type)?.label ?? type,
+      count: r.count,
+      done: r.done,
+      loggedHours: Math.round((r.seconds / 3600) * 100) / 100,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const byStatus = CUSTOM_ACTIVITY_STATUSES.map((s) => ({
+    status: s.id,
+    label: s.label,
+    count: statusMap.get(s.id) ?? 0,
+  }));
+
+  const byAssignee = Array.from(assigneeMap.entries())
+    .map(([uid, r]) => ({
+      uid,
+      name: r.name,
+      total: r.total,
+      done: r.done,
+      loggedHours: Math.round((r.seconds / 3600) * 100) / 100,
+    }))
+    .sort((a, b) => b.loggedHours - a.loggedHours || b.total - a.total);
+
+  // --- HRMS BI ---
+  const attCounts = new Map<AttendanceStatus, number>();
+  let positiveAtt = 0;
+  for (const r of attendance) {
+    attCounts.set(r.status, (attCounts.get(r.status) ?? 0) + 1);
+    if (r.status === 'present' || r.status === 'remote' || r.status === 'late' || r.status === 'half_day') {
+      positiveAtt += 1;
+    }
+  }
+  const attendanceRatePercent =
+    attendance.length > 0 ? Math.round((positiveAtt / attendance.length) * 100) : 0;
+
+  const attendanceBreakdown = ATTENDANCE_STATUSES.map((s) => ({
+    status: s.id,
+    label: s.label,
+    count: attCounts.get(s.id) ?? 0,
+  }));
+
+  const leaveTypeMap = new Map<LeaveType, { days: number; count: number }>();
+  const leaveStatusMap = new Map<LeaveStatus, number>();
+  for (const lv of leaveRequests) {
+    const tRow = leaveTypeMap.get(lv.leaveType) ?? { days: 0, count: 0 };
+    tRow.days += Number.isFinite(lv.days) ? Math.max(0, lv.days) : 0;
+    tRow.count += 1;
+    leaveTypeMap.set(lv.leaveType, tRow);
+    leaveStatusMap.set(lv.status, (leaveStatusMap.get(lv.status) ?? 0) + 1);
+  }
+
+  const leaveByType = LEAVE_TYPES.map((t) => ({
+    leaveType: t.id,
+    label: t.label,
+    days: leaveTypeMap.get(t.id)?.days ?? 0,
+    count: leaveTypeMap.get(t.id)?.count ?? 0,
+  }));
+
+  const leaveByStatus = LEAVE_STATUSES.map((s) => ({
+    status: s.id,
+    label: s.label,
+    count: leaveStatusMap.get(s.id) ?? 0,
+  }));
+
+  let draftNetPay = 0;
+  let processedNetPay = 0;
+  let paidNetPay = 0;
+  for (const p of payrollRecords) {
+    const amt = Number.isFinite(p.netPay) ? Math.max(0, p.netPay) : 0;
+    if (p.status === 'draft') draftNetPay += amt;
+    else if (p.status === 'processed') processedNetPay += amt;
+    else if (p.status === 'paid') paidNetPay += amt;
+  }
+  draftNetPay = Math.round(draftNetPay * 100) / 100;
+  processedNetPay = Math.round(processedNetPay * 100) / 100;
+  paidNetPay = Math.round(paidNetPay * 100) / 100;
+
+  const wfSummary = calculateWorkforceSummary({
+    members,
+    attendance,
+    leaveRequests,
+    todayIso: new Date(nowMs).toISOString().slice(0, 10),
+  });
+
+  return {
+    sales: {
+      totalRecords: overview.totalRecords,
+      totalLeads: overview.totalLeads,
+      totalOpportunities: overview.totalOpportunities,
+      conversionRatePercent: overview.conversionRatePercent,
+      pipeline: overview.pipeline,
+      avgDealSize,
+      pipelineByStage,
+      bySource,
+      byService,
+      byUnit,
+    },
+    activity: {
+      totalActivities: activities.length,
+      doneActivities,
+      openActivities,
+      completionRatePercent:
+        activities.length > 0 ? Math.round((doneActivities / activities.length) * 100) : 0,
+      totalLoggedHours,
+      timerHours,
+      shiftHours,
+      manualHours,
+      byType,
+      byStatus,
+      byAssignee,
+    },
+    hrms: {
+      totalMembers: wfSummary.totalMembers,
+      activeMembers: wfSummary.activeMembers,
+      weeklyCapacityHours: wfSummary.weeklyCapacityHours,
+      attendanceRecordsCount: attendance.length,
+      attendanceRatePercent,
+      attendanceBreakdown,
+      leaveByType,
+      leaveByStatus,
+      payrollSummary: {
+        recordCount: payrollRecords.length,
+        draftNetPay,
+        processedNetPay,
+        paidNetPay,
+        totalNetPay: Math.round((draftNetPay + processedNetPay + paidNetPay) * 100) / 100,
+      },
+      capacityByTeam: wfSummary.capacityByTeam.map((t) => ({
+        ...t,
+        timesheetHours: Math.round((teamHoursMap.get(t.teamId) ?? 0) * 100) / 100,
+      })),
+    },
+  };
+}
+
+// --- ERP Module Permissions, Discussion Channels & Gamification Engine ---
+
+export const MESSAGE_CHANNELS: {
+  id: import('../types/crm').MessageChannel;
+  label: string;
+  description: string;
+}[] = [
+  { id: 'general', label: 'general', description: 'Agency-wide announcements, wins & daily standups' },
+  { id: 'projects', label: 'projects', description: 'Campaign delivery, timelines & client handoffs' },
+  { id: 'creative', label: 'creative', description: 'Design critiques, copy drafts & brand concepts' },
+  { id: 'production', label: 'production', description: 'Video shoots, photo direction & edit reviews' },
+  { id: 'sales', label: 'sales', description: 'Lead outreach, discovery calls & pitch strategy' },
+  { id: 'deals', label: 'deals', description: 'Proposals, negotiations & closed-won celebrations' },
+  { id: 'finance', label: 'finance', description: 'Invoices, retainers & production expenses' },
+  { id: 'automation', label: 'automation', description: 'Operational alerts & workflow logs' },
+];
+
+export const PERMISSION_LEVELS: {
+  id: import('../types/crm').PermissionLevel;
+  label: string;
+  shortLabel: string;
+  rank: number;
+}[] = [
+  { id: 'none', label: 'Hidden (No Access)', shortLabel: 'Hidden', rank: 0 },
+  { id: 'view', label: 'View Only', shortLabel: 'View', rank: 1 },
+  { id: 'edit', label: 'Create & Edit', shortLabel: 'Edit', rank: 2 },
+  { id: 'admin', label: 'Full / Admin', shortLabel: 'Admin', rank: 3 },
+];
+
+export const ERP_PERMISSION_MODULES: {
+  id: import('../types/crm').ErpPermissionModule;
+  label: string;
+  group: string;
+}[] = [
+  { id: 'my_day', label: 'My Day', group: 'Workspace' },
+  { id: 'bi', label: 'BI Dashboards', group: 'Workspace' },
+  { id: 'rewards', label: 'Rewards & XP', group: 'Workspace' },
+  { id: 'crm', label: 'CRM (Leads, Deals & Activities)', group: 'Sales & Clients' },
+  { id: 'clients', label: 'Clients & Retainers', group: 'Sales & Clients' },
+  { id: 'projects', label: 'Project Management', group: 'Agency Delivery' },
+  { id: 'approvals', label: 'Creative Approvals', group: 'Agency Delivery' },
+  { id: 'discussions', label: 'Team Discussions', group: 'Collaboration' },
+  { id: 'notifications', label: 'Inbox & Alerts', group: 'Collaboration' },
+  { id: 'finance', label: 'Finance (Invoices & Expenses)', group: 'Operations' },
+  { id: 'workforce', label: 'Workforce & HRMS', group: 'Operations' },
+];
+
+const PERMISSION_RANK: Record<import('../types/crm').PermissionLevel, number> = {
+  none: 0,
+  view: 1,
+  edit: 2,
+  admin: 3,
+};
+
+export type ResolvedPermissions = Record<
+  import('../types/crm').ErpPermissionModule,
+  import('../types/crm').PermissionLevel
+>;
+
+export function resolveUserPermissions(
+  member?: Pick<TeamMember, 'permissions'> | null
+): ResolvedPermissions {
+  const result = {} as ResolvedPermissions;
+  const saved = member?.permissions;
+  for (const mod of ERP_PERMISSION_MODULES) {
+    const level = saved?.[mod.id];
+    result[mod.id] =
+      level === 'none' || level === 'view' || level === 'edit' || level === 'admin'
+        ? level
+        : 'admin';
+  }
+  return result;
+}
+
+export function hasModuleAccess(
+  permissions: ResolvedPermissions,
+  moduleId: import('../types/crm').ErpPermissionModule,
+  minLevel: import('../types/crm').PermissionLevel = 'view'
+): boolean {
+  return (PERMISSION_RANK[permissions[moduleId]] ?? 0) >= (PERMISSION_RANK[minLevel] ?? 1);
+}
+
+export function countAccessibleModules(permissions: ResolvedPermissions): number {
+  return ERP_PERMISSION_MODULES.filter((m) => permissions[m.id] !== 'none').length;
+}
+
+export function getPermissionPreset(
+  preset: 'admin' | 'standard' | 'viewer'
+): ResolvedPermissions {
+  if (preset === 'admin') {
+    return resolveUserPermissions(null);
+  }
+  if (preset === 'viewer') {
+    const perms = {} as ResolvedPermissions;
+    for (const m of ERP_PERMISSION_MODULES) {
+      perms[m.id] = m.id === 'workforce' || m.id === 'finance' ? 'none' : 'view';
+    }
+    return perms;
+  }
+  return {
+    my_day: 'edit',
+    bi: 'view',
+    rewards: 'view',
+    crm: 'edit',
+    clients: 'view',
+    projects: 'edit',
+    approvals: 'edit',
+    discussions: 'edit',
+    notifications: 'edit',
+    finance: 'none',
+    workforce: 'view',
+  };
+}
+
+// --- Gamification Engine (Real Firestore Telemetry -> XP, Levels, Badges, Leaderboard) ---
+
+export const XP_RULES = {
+  checkInDay: 25,
+  completedActivity: 30,
+  timerHour: 40,
+  leadCreated: 20,
+  wonDeal: 150,
+  completedProject: 180,
+  approvedItem: 35,
+  discussionMessage: 10,
+} as const;
+
+export const GAMIFICATION_LEVELS: { level: number; title: string; minXp: number }[] = [
+  { level: 1, title: 'Rookie Creator', minXp: 0 },
+  { level: 2, title: 'Studio Contributor', minXp: 150 },
+  { level: 3, title: 'Campaign Builder', minXp: 400 },
+  { level: 4, title: 'Agency Pro', minXp: 800 },
+  { level: 5, title: 'Lead Strategist', minXp: 1400 },
+  { level: 6, title: 'Creative Director', minXp: 2200 },
+  { level: 7, title: 'Akshar Legend', minXp: 3500 },
+];
+
+export interface GamificationBadge {
+  id: string;
+  title: string;
+  description: string;
+  earned: boolean;
+  progress: number;
+  target: number;
+}
+
+export interface GamificationBreakdown {
+  attendanceDays: number;
+  completedActivities: number;
+  timerHours: number;
+  leadsCreated: number;
+  wonDeals: number;
+  completedProjects: number;
+  approvedItems: number;
+  discussionPosts: number;
+}
+
+export interface UserGamificationStats {
+  totalXp: number;
+  level: number;
+  levelTitle: string;
+  nextLevelXp: number | null;
+  levelProgressPercent: number;
+  attendanceStreak: number;
+  breakdown: GamificationBreakdown;
+  badges: GamificationBadge[];
+}
+
+export interface LeaderboardRow {
+  uid: string;
+  name: string;
+  role: string;
+  teamLabel: string;
+  totalXp: number;
+  level: number;
+  levelTitle: string;
+  badgesEarned: number;
+  completedActivities: number;
+  wonDeals: number;
+  completedProjects: number;
+  attendanceDays: number;
+}
+
+function resolveLevelFromXp(xp: number): {
+  level: number;
+  levelTitle: string;
+  nextLevelXp: number | null;
+  levelProgressPercent: number;
+} {
+  let current = GAMIFICATION_LEVELS[0];
+  let next: (typeof GAMIFICATION_LEVELS)[number] | null = null;
+  for (let i = 0; i < GAMIFICATION_LEVELS.length; i += 1) {
+    if (xp >= GAMIFICATION_LEVELS[i].minXp) {
+      current = GAMIFICATION_LEVELS[i];
+      next = GAMIFICATION_LEVELS[i + 1] ?? null;
+    }
+  }
+  if (!next) {
+    return {
+      level: current.level,
+      levelTitle: current.title,
+      nextLevelXp: null,
+      levelProgressPercent: 100,
+    };
+  }
+  const span = Math.max(1, next.minXp - current.minXp);
+  const progress = Math.min(100, Math.max(0, Math.round(((xp - current.minXp) / span) * 100)));
+  return {
+    level: current.level,
+    levelTitle: current.title,
+    nextLevelXp: next.minXp,
+    levelProgressPercent: progress,
+  };
+}
+
+function computeAttendanceStreak(dates: string[], todayIso: string): number {
+  if (dates.length === 0) return 0;
+  const unique = new Set(dates.filter(Boolean));
+  let cursor = new Date(`${todayIso}T00:00:00Z`);
+  if (Number.isNaN(cursor.getTime())) return unique.size;
+
+  if (!unique.has(todayIso)) {
+    cursor = new Date(cursor.getTime() - 24 * 60 * 60 * 1000);
+  }
+  let streak = 0;
+  for (let i = 0; i < 365; i += 1) {
+    const iso = cursor.toISOString().slice(0, 10);
+    if (!unique.has(iso)) break;
+    streak += 1;
+    cursor = new Date(cursor.getTime() - 24 * 60 * 60 * 1000);
+  }
+  return streak;
+}
+
+export function calculateUserGamificationStats(params: {
+  userUid: string;
+  userName?: string;
+  memberId?: string;
+  leads: Pick<Lead, 'ownerId' | 'assignedToUid' | 'stage'>[];
+  activities: {
+    ownerId: string;
+    assignedToUid: string;
+    status: string;
+    accumulatedSeconds: number;
+    timerStartedAtMs: number | null;
+  }[];
+  attendance: Pick<AttendanceRecord, 'memberId' | 'memberUserId' | 'ownerId' | 'date' | 'status'>[];
+  projects: Pick<Project, 'ownerId' | 'assignedToUid' | 'assigneeName' | 'status'>[];
+  approvals: Pick<ApprovalItem, 'ownerId' | 'status' | 'requestedBy'>[];
+  messages: { ownerId: string }[];
+  todayIso?: string;
+  nowMs?: number;
+}): UserGamificationStats {
+  const { userUid, memberId } = params;
+  const normalizedName = (params.userName || '').trim().toLowerCase();
+  const todayIso = params.todayIso || new Date().toISOString().slice(0, 10);
+  const nowMs = params.nowMs ?? Date.now();
+
+  const matchesMember = (r: { memberId?: string; memberUserId?: string; ownerId?: string }) =>
+    (Boolean(r.memberUserId) && r.memberUserId === userUid) ||
+    (Boolean(memberId) && r.memberId === memberId) ||
+    (!r.memberUserId && r.ownerId === userUid);
+
+  const presentDates = params.attendance
+    .filter(
+      (r) =>
+        matchesMember(r) &&
+        (r.status === 'present' || r.status === 'remote' || r.status === 'late' || r.status === 'half_day')
+    )
+    .map((r) => r.date);
+  const uniquePresentDates = Array.from(new Set(presentDates));
+  const attendanceDays = uniquePresentDates.length;
+  const attendanceStreak = computeAttendanceStreak(uniquePresentDates, todayIso);
+
+  const userActivities = params.activities.filter(
+    (a) => a.assignedToUid === userUid || (!a.assignedToUid && a.ownerId === userUid)
+  );
+  const completedActivities = userActivities.filter((a) => a.status === 'done').length;
+  const totalSeconds = userActivities.reduce(
+    (sum, a) => sum + getActivityElapsedSeconds(a, nowMs),
+    0
+  );
+  const timerHours = Math.round((totalSeconds / 3600) * 10) / 10;
+
+  const leadsCreated = params.leads.filter((l) => l.ownerId === userUid).length;
+  const wonDeals = params.leads.filter(
+    (l) => l.stage === 'won' && (l.assignedToUid === userUid || (!l.assignedToUid && l.ownerId === userUid))
+  ).length;
+
+  const completedProjects = params.projects.filter(
+    (p) =>
+      p.status === 'completed' &&
+      (p.assignedToUid === userUid ||
+        (normalizedName !== '' && p.assigneeName.trim().toLowerCase() === normalizedName) ||
+        (!p.assignedToUid && p.ownerId === userUid))
+  ).length;
+
+  const approvedItems = params.approvals.filter(
+    (a) =>
+      a.status === 'approved' &&
+      (a.ownerId === userUid ||
+        (normalizedName !== '' && a.requestedBy.trim().toLowerCase() === normalizedName))
+  ).length;
+
+  const discussionPosts = params.messages.filter((m) => m.ownerId === userUid).length;
+
+  const totalXp = Math.round(
+    attendanceDays * XP_RULES.checkInDay +
+      completedActivities * XP_RULES.completedActivity +
+      Math.floor(timerHours) * XP_RULES.timerHour +
+      leadsCreated * XP_RULES.leadCreated +
+      wonDeals * XP_RULES.wonDeal +
+      completedProjects * XP_RULES.completedProject +
+      approvedItems * XP_RULES.approvedItem +
+      discussionPosts * XP_RULES.discussionMessage
+  );
+
+  const levelInfo = resolveLevelFromXp(totalXp);
+
+  const badges: GamificationBadge[] = [
+    {
+      id: 'first_checkin',
+      title: 'Clocked In',
+      description: 'Log your first attendance check-in.',
+      earned: attendanceDays >= 1,
+      progress: Math.min(attendanceDays, 1),
+      target: 1,
+    },
+    {
+      id: 'streak_5',
+      title: 'Consistency Star',
+      description: 'Reach a 5-day attendance streak.',
+      earned: attendanceStreak >= 5,
+      progress: Math.min(attendanceStreak, 5),
+      target: 5,
+    },
+    {
+      id: 'lead_hunter',
+      title: 'Pipeline Builder',
+      description: 'Create 5 or more CRM leads.',
+      earned: leadsCreated >= 5,
+      progress: Math.min(leadsCreated, 5),
+      target: 5,
+    },
+    {
+      id: 'closer',
+      title: 'Deal Closer',
+      description: 'Close your first Won opportunity.',
+      earned: wonDeals >= 1,
+      progress: Math.min(wonDeals, 1),
+      target: 1,
+    },
+    {
+      id: 'task_finisher',
+      title: 'Momentum Maker',
+      description: 'Complete 5 lead activities.',
+      earned: completedActivities >= 5,
+      progress: Math.min(completedActivities, 5),
+      target: 5,
+    },
+    {
+      id: 'deep_focus',
+      title: 'Deep Focus',
+      description: 'Log 5+ hours with activity timers.',
+      earned: timerHours >= 5,
+      progress: Math.min(Math.floor(timerHours), 5),
+      target: 5,
+    },
+    {
+      id: 'project_shipper',
+      title: 'Ship It',
+      description: 'Deliver a completed agency project.',
+      earned: completedProjects >= 1,
+      progress: Math.min(completedProjects, 1),
+      target: 1,
+    },
+    {
+      id: 'team_voice',
+      title: 'Team Voice',
+      description: 'Post 5 updates in Team Discussions.',
+      earned: discussionPosts >= 5,
+      progress: Math.min(discussionPosts, 5),
+      target: 5,
+    },
+  ];
+
+  return {
+    totalXp,
+    level: levelInfo.level,
+    levelTitle: levelInfo.levelTitle,
+    nextLevelXp: levelInfo.nextLevelXp,
+    levelProgressPercent: levelInfo.levelProgressPercent,
+    attendanceStreak,
+    breakdown: {
+      attendanceDays,
+      completedActivities,
+      timerHours,
+      leadsCreated,
+      wonDeals,
+      completedProjects,
+      approvedItems,
+      discussionPosts,
+    },
+    badges,
+  };
+}
+
+export function calculateAgencyLeaderboard(params: {
+  members: TeamMember[];
+  leads: Pick<Lead, 'ownerId' | 'assignedToUid' | 'stage'>[];
+  activities: {
+    ownerId: string;
+    assignedToUid: string;
+    status: string;
+    accumulatedSeconds: number;
+    timerStartedAtMs: number | null;
+  }[];
+  attendance: Pick<AttendanceRecord, 'memberId' | 'memberUserId' | 'ownerId' | 'date' | 'status'>[];
+  projects: Pick<Project, 'ownerId' | 'assignedToUid' | 'assigneeName' | 'status'>[];
+  approvals: Pick<ApprovalItem, 'ownerId' | 'status' | 'requestedBy'>[];
+  messages: { ownerId: string }[];
+  todayIso?: string;
+  nowMs?: number;
+}): LeaderboardRow[] {
+  const rows: LeaderboardRow[] = params.members
+    .filter((m) => m.active)
+    .map((m) => {
+      const uid = m.linkedUserId || m.id;
+      const stats = calculateUserGamificationStats({
+        userUid: uid,
+        userName: m.name,
+        memberId: m.id,
+        leads: params.leads,
+        activities: params.activities,
+        attendance: params.attendance,
+        projects: params.projects,
+        approvals: params.approvals,
+        messages: params.messages,
+        todayIso: params.todayIso,
+        nowMs: params.nowMs,
+      });
+      return {
+        uid,
+        name: m.name,
+        role: m.role,
+        teamLabel: getFunctionalTeamMeta(m.department).shortLabel,
+        totalXp: stats.totalXp,
+        level: stats.level,
+        levelTitle: stats.levelTitle,
+        badgesEarned: stats.badges.filter((b) => b.earned).length,
+        completedActivities: stats.breakdown.completedActivities,
+        wonDeals: stats.breakdown.wonDeals,
+        completedProjects: stats.breakdown.completedProjects,
+        attendanceDays: stats.breakdown.attendanceDays,
+      };
+    });
+
+  return rows.sort((a, b) => b.totalXp - a.totalXp || a.name.localeCompare(b.name));
+}
+
+

@@ -1,28 +1,44 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  BarChart3,
   Bell,
+  Briefcase,
+  Building2,
   CheckSquare,
+  ClipboardCheck,
   Download,
   Kanban,
-  LayoutDashboard,
   LogIn,
   LogOut,
   Menu,
+  MessageSquare,
   Pause,
+  Sun,
+  Trophy,
   UserCog,
   Users,
+  Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConfirmModal, type ConfirmDialogState } from './components/ConfirmModal';
 import { AksharLogo } from './components/AksharLogo';
 import { SignedOutLanding } from './components/SignedOutLanding';
-import { CrmOverview, type CrmSection } from './components/CrmOverview';
+import type { CrmSection } from './components/CrmOverview';
+import { MyDayView } from './components/MyDayView';
+import { BiDashboardsModule } from './components/BiDashboardsModule';
 import { CrmModule, type AssignableUserOption } from './components/CrmModule';
 import { CrmActivitiesView } from './components/CrmActivitiesView';
 import { NotificationsModule } from './components/NotificationsModule';
 import { HrmsModule } from './components/HrmsModule';
+import { ProjectsModule } from './components/ProjectsModule';
+import { DiscussionsModule } from './components/DiscussionsModule';
+import { GamificationModule } from './components/GamificationModule';
+import { ClientsModule } from './components/ClientsModule';
+import { FinanceModule } from './components/FinanceModule';
+import { ApprovalsModule } from './components/ApprovalsModule';
 import {
   emailSignIn,
   emailSignUp,
@@ -33,37 +49,56 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
+  createAgencyMessage,
+  createApproval,
   createAttendanceRecord,
+  createClient,
+  createExpense,
   createHrDocument,
   createHrHoliday,
+  createInvoice,
   createLead,
   createLeadActivity,
   createLeaveRequest,
   createNotification,
   createPayrollRecord,
+  createProject,
   createTeamMember,
   createTimesheetEntry,
+  deleteAgencyMessage,
+  deleteApproval,
   deleteAttendanceRecord,
+  deleteClient,
+  deleteExpense,
   deleteHrDocument,
   deleteHrHoliday,
+  deleteInvoice,
   deleteLead,
   deleteLeadActivity,
   deleteLeaveRequest,
   deleteNotification,
   deletePayrollRecord,
+  deleteProject,
   deleteTeamMember,
   deleteTimesheetEntry,
   markNotificationRead,
   moveLeadStage,
+  subscribeCollection,
   subscribeDirectory,
   subscribeOwnerOrShared,
   syncUserToWorkforce,
   toggleTeamMemberActive,
+  updateApprovalStatus,
   updateAttendanceRecord,
+  updateClient,
+  updateExpenseStatus,
+  updateInvoiceStatus,
   updateLead,
   updateLeadActivity,
   updateLeaveStatus,
   updatePayrollStatus,
+  updateProject,
+  updateProjectStatus,
   updateTeamMember,
   updateTimesheetEntry,
   updateTimesheetStatus,
@@ -71,20 +106,32 @@ import {
 import {
   buildLeadsCsv,
   calculateAttendanceFromCheckInOut,
+  calculateUserGamificationStats,
   formatDurationSeconds,
   getActivityElapsedSeconds,
   getFunctionalTeamMeta,
   getLeadRecordType,
+  hasModuleAccess,
   normalizeFunctionalTeam,
+  resolveUserPermissions,
   STAGE_LABELS,
 } from './lib/domain';
 import type {
+  AgencyMessage,
   AppNotification,
+  ApprovalItem,
+  ApprovalStatus,
   AttendanceRecord,
   BusinessUnit,
+  Client,
   CustomActivityStatus,
+  ErpPermissionModule,
+  Expense,
+  ExpenseStatus,
   HrDocument,
   HrHoliday,
+  Invoice,
+  InvoiceStatus,
   Lead,
   LeadActivityItem,
   LeadStage,
@@ -92,6 +139,8 @@ import type {
   LeaveStatus,
   PayrollRecord,
   PayrollStatus,
+  Project,
+  ProjectStatus,
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
@@ -99,15 +148,48 @@ import type {
   WorkspaceUser,
 } from './types/crm';
 
-type AppSection = CrmSection | 'notifications' | 'workforce';
+type AppSection =
+  | CrmSection
+  | 'bi'
+  | 'rewards'
+  | 'clients'
+  | 'projects'
+  | 'approvals'
+  | 'discussions'
+  | 'finance'
+  | 'notifications'
+  | 'workforce';
 
 const SECTION_TITLES: Record<AppSection, string> = {
-  overview: 'Overview',
+  overview: 'My Day',
+  bi: 'BI Dashboards',
+  rewards: 'Rewards & XP',
   leads: 'Leads',
   opportunities: 'Opportunities',
   activities: 'Activities & Timers',
-  notifications: 'Notifications & In-Mail',
+  clients: 'Clients & Retainers',
+  projects: 'Project Management',
+  approvals: 'Creative Approvals',
+  discussions: 'Team Discussions',
+  finance: 'Finance',
+  notifications: 'Inbox & Alerts',
   workforce: 'Workforce & HRMS',
+};
+
+const SECTION_PERMISSION_MAP: Record<AppSection, ErpPermissionModule> = {
+  overview: 'my_day',
+  bi: 'bi',
+  rewards: 'rewards',
+  leads: 'crm',
+  opportunities: 'crm',
+  activities: 'crm',
+  clients: 'clients',
+  projects: 'projects',
+  approvals: 'approvals',
+  discussions: 'discussions',
+  finance: 'finance',
+  notifications: 'notifications',
+  workforce: 'workforce',
 };
 
 function formatTimeHHMM(date: Date): string {
@@ -145,6 +227,12 @@ function CrmApp() {
   const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>([]);
   const [hrHolidays, setHrHolidays] = useState<HrHoliday[]>([]);
   const [hrDocuments, setHrDocuments] = useState<HrDocument[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [agencyMessages, setAgencyMessages] = useState<AgencyMessage[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -238,6 +326,12 @@ function CrmApp() {
       subscribeDirectory<WorkspaceUser>('users', setUsers, onSubError, 80),
       subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 80),
       subscribeDirectory<HrHoliday>('hrHolidays', setHrHolidays, onSubError, 80),
+      subscribeCollection<Client>('clients', uid, setClients, onSubError, 80),
+      subscribeDirectory<Project>('projects', setProjects, onSubError, 80),
+      subscribeDirectory<AgencyMessage>('messages', setAgencyMessages, onSubError, 80),
+      subscribeCollection<Invoice>('invoices', uid, setInvoices, onSubError, 80),
+      subscribeCollection<Expense>('expenses', uid, setExpenses, onSubError, 80),
+      subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 80),
     ];
 
     return () => {
@@ -257,6 +351,38 @@ function CrmApp() {
     }
     return null;
   }, [teamMembers, user?.uid, currentUserEmail]);
+
+  const userPermissions = useMemo(
+    () => resolveUserPermissions(linkedMember),
+    [linkedMember]
+  );
+
+  const userGamification = useMemo(() => {
+    if (!user?.uid) {
+      return { totalXp: 0, level: 1, levelTitle: 'Rookie Creator', levelProgressPercent: 0 };
+    }
+    return calculateUserGamificationStats({
+      userUid: user.uid,
+      userName: linkedMember?.name || currentUserName,
+      memberId: linkedMember?.id,
+      leads,
+      activities: leadActivities,
+      attendance,
+      projects,
+      approvals,
+      messages: agencyMessages,
+    });
+  }, [
+    user?.uid,
+    linkedMember,
+    currentUserName,
+    leads,
+    leadActivities,
+    attendance,
+    projects,
+    approvals,
+    agencyMessages,
+  ]);
 
   const assignableUsers = useMemo<AssignableUserOption[]>(() => {
     const map = new Map<string, AssignableUserOption>();
@@ -432,6 +558,12 @@ function CrmApp() {
     setPayrollRecords([]);
     setHrHolidays([]);
     setHrDocuments([]);
+    setClients([]);
+    setProjects([]);
+    setAgencyMessages([]);
+    setInvoices([]);
+    setExpenses([]);
+    setApprovals([]);
     setFocusLeadId(null);
     setActiveSection('overview');
   };
@@ -1091,6 +1223,203 @@ function CrmApp() {
     });
   };
 
+  // --- Creative Agency ERP CRUD Handlers ---
+
+  const handleCreateProject = async (
+    data: Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user?.uid) return;
+    await createProject(user.uid, data);
+    showToast(`Created project "${data.name}".`);
+  };
+
+  const handleUpdateProject = async (
+    projectId: string,
+    data: Partial<Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+  ) => {
+    await updateProject(projectId, data);
+    showToast('Project updated.');
+  };
+
+  const handleUpdateProjectStatus = async (projectId: string, status: ProjectStatus) => {
+    await updateProjectStatus(projectId, status);
+    showToast(`Project moved to ${status.replace('_', ' ')}.`);
+  };
+
+  const handleDeleteProjectRequest = (project: Project) => {
+    if (!user?.uid || project.ownerId !== user.uid) {
+      showToast('Only the project creator can delete this project.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: `Delete project "${project.name}"?`,
+      description: `Permanently removes this project for ${project.clientName}.`,
+      confirmLabel: 'Delete project',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteProject(project.id);
+          showToast('Project deleted.');
+        }),
+    });
+  };
+
+  const handlePostMessage = async (
+    data: Omit<AgencyMessage, 'id' | 'ownerId' | 'createdAt'>
+  ) => {
+    if (!user?.uid) return;
+    await createAgencyMessage(user.uid, data);
+  };
+
+  const handleDeleteMessageRequest = (message: AgencyMessage) => {
+    if (!user?.uid || message.ownerId !== user.uid) {
+      showToast('Only the author can delete this message.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: 'Delete message?',
+      description: 'This removes the message from the team discussion channel.',
+      confirmLabel: 'Delete message',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteAgencyMessage(message.id);
+          showToast('Message deleted.');
+        }),
+    });
+  };
+
+  const handleCreateClient = async (
+    data: Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user?.uid) return;
+    await createClient(user.uid, data);
+    showToast(`Added client "${data.name}".`);
+  };
+
+  const handleUpdateClient = async (
+    clientId: string,
+    data: Partial<Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+  ) => {
+    await updateClient(clientId, data);
+    showToast('Client updated.');
+  };
+
+  const handleDeleteClientRequest = (client: Client) => {
+    if (!user?.uid || client.ownerId !== user.uid) {
+      showToast('Only the record creator can delete this client.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: `Delete client "${client.name}"?`,
+      description: 'Removes this client profile from your ERP directory.',
+      confirmLabel: 'Delete client',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteClient(client.id);
+          showToast('Client deleted.');
+        }),
+    });
+  };
+
+  const handleCreateInvoice = async (
+    data: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user?.uid) return;
+    await createInvoice(user.uid, data);
+    showToast(`Created invoice ${data.invoiceNumber}.`);
+  };
+
+  const handleUpdateInvoiceStatus = async (
+    invoice: Invoice,
+    status: InvoiceStatus,
+    amountPaid?: number
+  ) => {
+    await updateInvoiceStatus(invoice.id, status, amountPaid);
+    showToast(`Invoice ${invoice.invoiceNumber} marked ${status}.`);
+  };
+
+  const handleDeleteInvoiceRequest = (invoice: Invoice) => {
+    if (!user?.uid || invoice.ownerId !== user.uid) {
+      showToast('Only the creator can delete this invoice.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: `Delete invoice ${invoice.invoiceNumber}?`,
+      description: `Removes the invoice for ${invoice.clientName}.`,
+      confirmLabel: 'Delete invoice',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteInvoice(invoice.id);
+          showToast('Invoice deleted.');
+        }),
+    });
+  };
+
+  const handleCreateExpense = async (
+    data: Omit<Expense, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user?.uid) return;
+    await createExpense(user.uid, data);
+    showToast(`Recorded expense "${data.title}".`);
+  };
+
+  const handleUpdateExpenseStatus = async (expense: Expense, status: ExpenseStatus) => {
+    await updateExpenseStatus(expense.id, status);
+    showToast(`Expense marked ${status}.`);
+  };
+
+  const handleDeleteExpenseRequest = (expense: Expense) => {
+    if (!user?.uid || expense.ownerId !== user.uid) {
+      showToast('Only the creator can delete this expense.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: `Delete expense "${expense.title}"?`,
+      description: 'Removes this expense record from Finance.',
+      confirmLabel: 'Delete expense',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteExpense(expense.id);
+          showToast('Expense deleted.');
+        }),
+    });
+  };
+
+  const handleCreateApproval = async (
+    data: Omit<ApprovalItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user?.uid) return;
+    await createApproval(user.uid, data);
+    showToast(`Submitted approval request "${data.title}".`);
+  };
+
+  const handleUpdateApprovalStatus = async (approvalId: string, status: ApprovalStatus) => {
+    await updateApprovalStatus(approvalId, status);
+    showToast(`Approval marked ${status.replace('_', ' ')}.`);
+  };
+
+  const handleDeleteApprovalRequest = (approval: ApprovalItem) => {
+    if (!user?.uid || approval.ownerId !== user.uid) {
+      showToast('Only the requester can delete this approval.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: `Delete "${approval.title}"?`,
+      description: 'Removes this approval request.',
+      confirmLabel: 'Delete approval',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteApproval(approval.id);
+          showToast('Approval deleted.');
+        }),
+    });
+  };
+
   const handleExportCsv = () => {
     if (scopedLeads.length === 0) {
       showToast('No records to export yet.', 'error');
@@ -1142,32 +1471,73 @@ function CrmApp() {
     );
   }
 
-  const navGroups: {
+  const allNavGroups: {
     heading: string;
-    items: { id: AppSection; label: string; icon: typeof LayoutDashboard; count?: number }[];
+    items: { id: AppSection; label: string; icon: typeof Sun; count?: number }[];
   }[] = [
     {
-      heading: 'CRM',
+      heading: 'Workspace',
       items: [
-        { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-        { id: 'leads', label: 'Leads', icon: Users, count: leadCount },
-        { id: 'opportunities', label: 'Opportunities', icon: Kanban, count: oppCount },
-        { id: 'activities', label: 'Activities', icon: CheckSquare, count: openActivityCount },
+        { id: 'overview', label: 'My Day', icon: Sun },
+        { id: 'bi', label: 'BI Dashboards', icon: BarChart3 },
+        { id: 'rewards', label: 'Rewards & XP', icon: Trophy },
       ],
     },
     {
-      heading: 'Communication',
+      heading: 'Sales & Clients',
       items: [
+        { id: 'leads', label: 'Leads', icon: Users, count: leadCount },
+        { id: 'opportunities', label: 'Opportunities', icon: Kanban, count: oppCount },
+        { id: 'activities', label: 'Activities', icon: CheckSquare, count: openActivityCount },
+        { id: 'clients', label: 'Clients', icon: Building2, count: clients.length },
+      ],
+    },
+    {
+      heading: 'Agency Delivery',
+      items: [
+        {
+          id: 'projects',
+          label: 'Projects',
+          icon: Briefcase,
+          count: projects.filter((p) => p.status !== 'completed' && p.status !== 'on_hold').length,
+        },
+        {
+          id: 'approvals',
+          label: 'Approvals',
+          icon: ClipboardCheck,
+          count: approvals.filter((a) => a.status === 'pending').length,
+        },
+      ],
+    },
+    {
+      heading: 'Collaboration',
+      items: [
+        { id: 'discussions', label: 'Discussions', icon: MessageSquare, count: agencyMessages.length },
         { id: 'notifications', label: 'Inbox & Alerts', icon: Bell, count: unreadCount },
       ],
     },
     {
-      heading: 'HRMS',
+      heading: 'Operations',
       items: [
+        { id: 'finance', label: 'Finance', icon: Wallet },
         { id: 'workforce', label: 'Workforce & HRMS', icon: UserCog, count: activeMemberCount },
       ],
     },
   ];
+
+  const navGroups = allNavGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        hasModuleAccess(userPermissions, SECTION_PERMISSION_MAP[item.id], 'view')
+      ),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  const visibleSections = navGroups.flatMap((g) => g.items.map((i) => i.id));
+  const resolvedActiveSection: AppSection = visibleSections.includes(activeSection)
+    ? activeSection
+    : visibleSections[0] ?? 'overview';
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-black text-white">
@@ -1191,7 +1561,7 @@ function CrmApp() {
             </p>
             {group.items.map((item) => {
               const Icon = item.icon;
-              const active = activeSection === item.id;
+              const active = resolvedActiveSection === item.id;
               return (
                 <button
                   key={item.id}
@@ -1228,6 +1598,32 @@ function CrmApp() {
       </nav>
 
       <div className="p-4 border-t border-[#1F1F1F] space-y-3">
+        {hasModuleAccess(userPermissions, 'rewards', 'view') && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection('rewards');
+              setMobileNavOpen(false);
+            }}
+            className="w-full px-3 py-2 rounded-md bg-[#161616] border border-[#262626] hover:border-[#FECD04]/60 text-left transition-colors"
+          >
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <span className="inline-flex items-center gap-1 font-semibold text-[#FECD04]">
+                <Zap className="w-3 h-3" />
+                Level {userGamification.level}
+              </span>
+              <span className="font-mono text-[#D4D4D4] tabular-nums">
+                {userGamification.totalXp.toLocaleString()} XP
+              </span>
+            </div>
+            <div className="h-1 bg-[#262626] rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#FECD04] rounded-full"
+                style={{ width: `${userGamification.levelProgressPercent}%` }}
+              />
+            </div>
+          </button>
+        )}
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-8 h-8 rounded-full bg-[#FECD04] text-[#0A0A0A] text-xs font-bold flex items-center justify-center shrink-0">
             {(linkedMember?.name || currentUserName || 'A').slice(0, 1).toUpperCase()}
@@ -1289,7 +1685,7 @@ function CrmApp() {
             <AksharLogo variant="mark-light" className="lg:hidden w-6 h-6" />
             <p className="text-sm text-[#666666] truncate">
               <span className="hidden sm:inline">Akshar Digital / </span>
-              <span className="font-semibold text-[#0A0A0A]">{SECTION_TITLES[activeSection]}</span>
+              <span className="font-semibold text-[#0A0A0A]">{SECTION_TITLES[resolvedActiveSection]}</span>
             </p>
           </div>
 
@@ -1372,17 +1768,58 @@ function CrmApp() {
         </header>
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1440px] w-full mx-auto">
-          {activeSection === 'overview' && (
-            <CrmOverview
-              leads={scopedLeads}
+          {resolvedActiveSection === 'overview' && (
+            <MyDayView
+              currentUserUid={user.uid}
+              currentUserName={linkedMember?.name || currentUserName}
+              linkedMember={linkedMember}
               selectedUnit={selectedUnit}
-              onNavigate={(section) => setActiveSection(section)}
+              leads={scopedLeads}
+              activities={scopedActivities}
+              attendance={attendance}
+              timesheets={timesheets}
+              openShift={openShift}
+              onCheckIn={handleCheckIn}
+              onCheckOut={handleCheckOut}
+              onStartTimer={handleStartTimer}
+              onStopTimer={handleStopTimer}
+              onUpdateActivityStatus={handleUpdateActivityStatus}
+              onOpenLead={handleOpenLeadFromNotification}
               onQuickCreate={handleQuickCreate}
+              onNavigate={(section) => setActiveSection(section)}
+            />
+          )}
+
+          {resolvedActiveSection === 'bi' && (
+            <BiDashboardsModule
+              leads={scopedLeads}
+              activities={scopedActivities}
+              timesheets={timesheets}
+              attendance={attendance}
+              leaveRequests={leaveRequests}
+              payrollRecords={payrollRecords}
+              members={teamMembers}
+              selectedUnit={selectedUnit}
               onExportCsv={handleExportCsv}
             />
           )}
 
-          {(activeSection === 'leads' || activeSection === 'opportunities') && (
+          {resolvedActiveSection === 'rewards' && (
+            <GamificationModule
+              currentUserUid={user.uid}
+              currentUserName={linkedMember?.name || currentUserName}
+              linkedMember={linkedMember}
+              members={teamMembers}
+              leads={leads}
+              activities={leadActivities}
+              attendance={attendance}
+              projects={projects}
+              approvals={approvals}
+              messages={agencyMessages}
+            />
+          )}
+
+          {(resolvedActiveSection === 'leads' || resolvedActiveSection === 'opportunities') && (
             <CrmModule
               leads={scopedLeads}
               allLeads={leads}
@@ -1390,7 +1827,7 @@ function CrmApp() {
               assignableUsers={assignableUsers}
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
-              activeView={activeSection}
+              activeView={resolvedActiveSection}
               onChangeView={(view) => setActiveSection(view)}
               defaultUnit={selectedUnit === 'ALL' ? 'ADCA' : selectedUnit}
               defaultOwnerName={linkedMember?.name || currentUserName}
@@ -1413,7 +1850,7 @@ function CrmApp() {
             />
           )}
 
-          {activeSection === 'activities' && (
+          {resolvedActiveSection === 'activities' && (
             <CrmActivitiesView
               leads={scopedLeads}
               activities={scopedActivities}
@@ -1428,7 +1865,78 @@ function CrmApp() {
             />
           )}
 
-          {activeSection === 'notifications' && (
+          {resolvedActiveSection === 'clients' && (
+            <ClientsModule
+              clients={clients}
+              currentUserUid={user.uid}
+              accessLevel={userPermissions.clients}
+              onCreateClient={handleCreateClient}
+              onUpdateClient={handleUpdateClient}
+              onDeleteClient={handleDeleteClientRequest}
+            />
+          )}
+
+          {resolvedActiveSection === 'projects' && (
+            <ProjectsModule
+              projects={projects}
+              clients={clients}
+              assignableUsers={assignableUsers}
+              currentUserUid={user.uid}
+              currentUserName={linkedMember?.name || currentUserName}
+              selectedUnit={selectedUnit}
+              accessLevel={userPermissions.projects}
+              onCreateProject={handleCreateProject}
+              onUpdateProject={handleUpdateProject}
+              onUpdateStatus={handleUpdateProjectStatus}
+              onDeleteProject={handleDeleteProjectRequest}
+            />
+          )}
+
+          {resolvedActiveSection === 'approvals' && (
+            <ApprovalsModule
+              approvals={approvals}
+              currentUserUid={user.uid}
+              currentUserName={linkedMember?.name || currentUserName}
+              selectedUnit={selectedUnit}
+              accessLevel={userPermissions.approvals}
+              onCreateApproval={handleCreateApproval}
+              onUpdateStatus={handleUpdateApprovalStatus}
+              onDeleteApproval={handleDeleteApprovalRequest}
+            />
+          )}
+
+          {resolvedActiveSection === 'discussions' && (
+            <DiscussionsModule
+              messages={agencyMessages}
+              leads={leads}
+              currentUserUid={user.uid}
+              currentUserName={linkedMember?.name || currentUserName}
+              currentUserEmail={currentUserEmail}
+              accessLevel={userPermissions.discussions}
+              onPostMessage={handlePostMessage}
+              onDeleteMessage={handleDeleteMessageRequest}
+              onOpenLead={handleOpenLeadFromNotification}
+            />
+          )}
+
+          {resolvedActiveSection === 'finance' && (
+            <FinanceModule
+              invoices={invoices}
+              expenses={expenses}
+              clients={clients}
+              currentUserUid={user.uid}
+              selectedUnit={selectedUnit}
+              accessLevel={userPermissions.finance}
+              onCreateInvoice={handleCreateInvoice}
+              onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+              onDeleteInvoice={handleDeleteInvoiceRequest}
+              onCreateExpense={handleCreateExpense}
+              onUpdateExpenseStatus={handleUpdateExpenseStatus}
+              onDeleteExpense={handleDeleteExpenseRequest}
+            />
+          )}
+
+          {resolvedActiveSection === 'notifications' && (
             <NotificationsModule
               notifications={notifications}
               assignableUsers={assignableUsers}
@@ -1443,7 +1951,7 @@ function CrmApp() {
             />
           )}
 
-          {activeSection === 'workforce' && (
+          {resolvedActiveSection === 'workforce' && (
             <HrmsModule
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}

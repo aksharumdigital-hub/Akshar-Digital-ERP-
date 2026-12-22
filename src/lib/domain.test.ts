@@ -10,6 +10,8 @@ import {
   buildSafeMailtoUrl,
   buildTimesheetsCsv,
   calculateAttendanceFromCheckInOut,
+  calculateAgencyLeaderboard,
+  calculateBiDashboardStats,
   calculateCrmOverviewStats,
   calculateExecutiveSummary,
   calculateFinanceSummary,
@@ -23,7 +25,9 @@ import {
   calculateProjectStats,
   calculateTeamStructureSummary,
   calculateTeamWorkload,
+  calculateUserGamificationStats,
   calculateWorkforceSummary,
+  countAccessibleModules,
   CRM_CSV_HEADERS,
   evaluateWorkflowCondition,
   formatDurationSeconds,
@@ -36,12 +40,18 @@ import {
   getFunctionalTeamMeta,
   getLeadRecordType,
   getMatchingWorkflows,
+  getMyDaySnapshot,
+  getPermissionPreset,
   getSafeHttpUrl,
+  hasModuleAccess,
   isTerminalInvoiceStatus,
   LEAD_ACTIVITIES,
   normalizeFunctionalTeam,
   renderWorkflowTemplate,
+  resolveUserPermissions,
   TIMESHEET_CSV_HEADERS,
+  toDateIso,
+  XP_RULES,
 } from './domain';
 import type {
   AgencyTask,
@@ -794,6 +804,232 @@ test('buildTimesheetsCsv exports 11 headers with formula neutralization', () => 
   assert.ok(lines[1].includes('Ads Team'));
   assert.ok(lines[1].includes('"Follow-Up, ""Urgent"""'));
 });
+
+test('toDateIso handles strings, Date, Firestore Timestamp-like objects, and invalid values', () => {
+  assert.equal(toDateIso('2026-12-22T14:30:00Z'), '2026-12-22');
+  assert.equal(toDateIso('2026-12-22'), '2026-12-22');
+  assert.equal(toDateIso(new Date('2026-12-21T08:00:00Z')), '2026-12-21');
+  assert.equal(toDateIso({ toDate: () => new Date('2026-12-20T05:00:00Z') }), '2026-12-20');
+  assert.equal(toDateIso({ seconds: 1797897600 }), '2026-12-22');
+  assert.equal(toDateIso(null), '');
+  assert.equal(toDateIso('not-a-date'), '');
+});
+
+test('getMyDaySnapshot surfaces today check-in, tasks, leads created, deadlines, and overdue items', () => {
+  const leads: Lead[] = [
+    makeLead({ id: 'l1', recordType: 'lead', dateCreated: '2026-12-22', expectedRevenue: 4000, expectedCloseDate: '2026-12-22', stage: 'new' }),
+    makeLead({ id: 'l2', recordType: 'opportunity', dateCreated: '2026-12-10', expectedRevenue: 12000, expectedCloseDate: '2026-12-18', stage: 'proposal' }),
+    makeLead({ id: 'l3', recordType: 'opportunity', dateCreated: '2026-12-10', expectedRevenue: 9000, expectedCloseDate: '2026-12-22', stage: 'won' }),
+  ];
+
+  const snapshot = getMyDaySnapshot({
+    leads,
+    activities: [
+      { id: 'a1', leadId: 'l1', company: 'Kiran Studio', title: 'Cold Call', activityType: 'call', status: 'todo', assignedToUid: 'u1', assignedToName: 'Meet', ownerId: 'u1', dueDate: '2026-12-22', timerStartedAtMs: null, accumulatedSeconds: 0 },
+      { id: 'a2', leadId: 'l2', company: 'Beta Co', title: 'Follow-up Quote', activityType: 'quote', status: 'done', assignedToUid: 'u1', assignedToName: 'Meet', ownerId: 'u1', dueDate: '2026-12-22', timerStartedAtMs: null, accumulatedSeconds: 600 },
+      { id: 'a3', leadId: 'l2', company: 'Beta Co', title: 'Late Task', activityType: 'task', status: 'todo', assignedToUid: 'u1', assignedToName: 'Meet', ownerId: 'u1', dueDate: '2026-12-19', timerStartedAtMs: null, accumulatedSeconds: 0 },
+    ],
+    attendance: [
+      { id: 'at1', memberId: 'm1', memberUserId: 'u1', memberName: 'Meet', functionalTeam: 'sales', businessUnit: 'ADCA', date: '2026-12-22', status: 'present', checkIn: '09:30', checkOut: '17:30', hoursWorked: 8, notes: '', ownerId: 'u1' },
+    ],
+    timesheets: [
+      { id: 'ts1', userId: 'u1', memberId: 'm1', date: '2026-12-22', source: 'shift', workMode: 'office', checkInTime: '09:30', checkOutTime: '17:30', hours: 8, status: 'submitted' },
+      { id: 'ts2', userId: 'u1', memberId: 'm1', date: '2026-12-22', source: 'activity_timer', workMode: 'office', checkInTime: '11:00', checkOutTime: '11:30', hours: 0.5, status: 'submitted' },
+    ],
+    currentUserUid: 'u1',
+    linkedMemberId: 'm1',
+    todayIso: '2026-12-22',
+  });
+
+  assert.equal(snapshot.todayAttendance?.status, 'present');
+  assert.equal(snapshot.shiftHoursToday, 8);
+  assert.equal(snapshot.timerHoursToday, 0.5);
+  assert.equal(snapshot.todayTasks.length, 3);
+  assert.equal(snapshot.completedTasksToday, 1);
+  assert.equal(snapshot.todayLeadsCreated.length, 1);
+  assert.equal(snapshot.todayLeadsValue, 4000);
+  // Deadlines today: deal l1 + activity a1 (won deal l3 and done activity a2 excluded!)
+  assert.equal(snapshot.todayDeadlines.length, 2);
+  // Overdue deadlines: deal l2 + activity a3
+  assert.equal(snapshot.overdueDeadlines.length, 2);
+});
+
+test('calculateBiDashboardStats aggregates sales funnel, source conversion, activity time, and HRMS metrics', () => {
+  const leads: Lead[] = [
+    makeLead({ id: '1', recordType: 'lead', source: 'Instagram', serviceType: 'Ads', expectedRevenue: 5000, businessUnit: 'ADCA' }),
+    makeLead({ id: '2', recordType: 'opportunity', source: 'Instagram', serviceType: 'Ads', stage: 'proposal', expectedRevenue: 15000, probability: 50, businessUnit: 'ADCA' }),
+    makeLead({ id: '3', recordType: 'opportunity', source: 'Referral', serviceType: 'Branding', stage: 'won', expectedRevenue: 20000, probability: 100, businessUnit: 'SB' }),
+  ];
+
+  const stats = calculateBiDashboardStats({
+    leads,
+    activities: [
+      { activityType: 'call', status: 'done', assignedToUid: 'u1', assignedToName: 'Meet', accumulatedSeconds: 3600, timerStartedAtMs: null },
+      { activityType: 'whatsapp', status: 'todo', assignedToUid: 'u1', assignedToName: 'Meet', accumulatedSeconds: 1800, timerStartedAtMs: null },
+    ],
+    timesheets: [
+      { source: 'shift', hours: 8, functionalTeam: 'sales' },
+      { source: 'activity_timer', hours: 1.5, functionalTeam: 'sales' },
+    ],
+    attendance: [
+      { id: 'a1', memberId: 'm1', memberName: 'Meet', functionalTeam: 'sales', businessUnit: 'ADCA', date: '2026-12-22', status: 'present', checkIn: '09:30', checkOut: '17:30', hoursWorked: 8, notes: '', ownerId: 'u1' },
+      { id: 'a2', memberId: 'm2', memberName: 'Riya', functionalTeam: 'video', businessUnit: 'ADCA', date: '2026-12-22', status: 'absent', checkIn: '', checkOut: '', hoursWorked: 0, notes: '', ownerId: 'u1' },
+    ],
+    leaveRequests: [
+      { id: 'lv1', memberId: 'm1', memberName: 'Meet', functionalTeam: 'sales', businessUnit: 'ADCA', leaveType: 'annual', startDate: '2026-12-25', endDate: '2026-12-26', days: 2, reason: 'Holiday', status: 'approved', ownerId: 'u1' },
+    ],
+    payrollRecords: [
+      { status: 'paid', netPay: 50000 },
+      { status: 'draft', netPay: 30000 },
+    ],
+    members: [
+      { id: 'm1', name: 'Meet', email: 'm@akshar.test', role: 'Sales', department: 'sales', employmentType: 'full_time', hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'u1' },
+    ],
+    nowMs: Date.parse('2026-12-22T12:00:00Z'),
+  });
+
+  assert.equal(stats.sales.avgDealSize, 15000);
+  const ig = stats.sales.bySource.find((s) => s.source === 'Instagram');
+  assert.equal(ig?.leads, 1);
+  assert.equal(ig?.opportunities, 1);
+  assert.equal(ig?.conversionRatePercent, 50);
+  assert.equal(stats.activity.totalActivities, 2);
+  assert.equal(stats.activity.completionRatePercent, 50);
+  assert.equal(stats.activity.totalLoggedHours, 9.5);
+  assert.equal(stats.activity.byAssignee[0].loggedHours, 1.5);
+  assert.equal(stats.hrms.attendanceRatePercent, 50);
+  assert.equal(stats.hrms.payrollSummary.paidNetPay, 50000);
+  assert.equal(stats.hrms.payrollSummary.draftNetPay, 30000);
+  assert.equal(stats.hrms.capacityByTeam.find((t) => t.teamId === 'sales')?.timesheetHours, 9.5);
+});
+
+test('permission helpers default unset modules to admin, enforce levels, and return presets', () => {
+  const defaultPerms = resolveUserPermissions(null);
+  assert.equal(countAccessibleModules(defaultPerms), 11);
+  assert.equal(hasModuleAccess(defaultPerms, 'finance', 'admin'), true);
+
+  const restricted = resolveUserPermissions({
+    permissions: {
+      finance: 'none',
+      projects: 'view',
+      crm: 'edit',
+    },
+  });
+  assert.equal(countAccessibleModules(restricted), 10);
+  assert.equal(hasModuleAccess(restricted, 'finance', 'view'), false);
+  assert.equal(hasModuleAccess(restricted, 'projects', 'view'), true);
+  assert.equal(hasModuleAccess(restricted, 'projects', 'edit'), false);
+  assert.equal(hasModuleAccess(restricted, 'crm', 'edit'), true);
+  assert.equal(hasModuleAccess(restricted, 'crm', 'admin'), false);
+  assert.equal(hasModuleAccess(restricted, 'discussions', 'admin'), true);
+
+  const standardPreset = getPermissionPreset('standard');
+  assert.equal(standardPreset.finance, 'none');
+  assert.equal(standardPreset.projects, 'edit');
+  assert.equal(standardPreset.bi, 'view');
+  assert.equal(countAccessibleModules(standardPreset), 10);
+
+  const viewerPreset = getPermissionPreset('viewer');
+  assert.equal(viewerPreset.workforce, 'none');
+  assert.equal(viewerPreset.finance, 'none');
+  assert.equal(viewerPreset.crm, 'view');
+  assert.equal(countAccessibleModules(viewerPreset), 9);
+
+  const adminPreset = getPermissionPreset('admin');
+  assert.equal(countAccessibleModules(adminPreset), 11);
+  assert.equal(hasModuleAccess(adminPreset, 'workforce', 'admin'), true);
+});
+
+test('calculateUserGamificationStats computes XP, levels, attendance streak, and badges accurately', () => {
+  const stats = calculateUserGamificationStats({
+    userUid: 'u1',
+    userName: 'Meet Shah',
+    memberId: 'm1',
+    leads: [
+      { ownerId: 'u1', assignedToUid: 'u1', stage: 'won' },
+      { ownerId: 'u1', assignedToUid: 'u1', stage: 'new' },
+      { ownerId: 'u2', assignedToUid: 'u2', stage: 'won' },
+    ],
+    activities: [
+      { ownerId: 'u1', assignedToUid: 'u1', status: 'done', accumulatedSeconds: 7200, timerStartedAtMs: null },
+      { ownerId: 'u1', assignedToUid: 'u1', status: 'done', accumulatedSeconds: 3600, timerStartedAtMs: null },
+      { ownerId: 'u1', assignedToUid: 'u1', status: 'todo', accumulatedSeconds: 0, timerStartedAtMs: null },
+    ],
+    attendance: [
+      { memberId: 'm1', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-22', status: 'present' },
+      { memberId: 'm1', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-21', status: 'remote' },
+      { memberId: 'm1', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-20', status: 'late' },
+      { memberId: 'm1', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-20', status: 'present' },
+      { memberId: 'm1', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-19', status: 'absent' },
+    ],
+    projects: [
+      { ownerId: 'u2', assignedToUid: 'u1', assigneeName: 'Meet Shah', status: 'completed' },
+      { ownerId: 'u1', assignedToUid: 'u1', assigneeName: 'Meet Shah', status: 'in_progress' },
+    ],
+    approvals: [
+      { ownerId: 'u1', status: 'approved', requestedBy: 'Meet Shah' },
+      { ownerId: 'u1', status: 'pending', requestedBy: 'Meet Shah' },
+    ],
+    messages: [{ ownerId: 'u1' }, { ownerId: 'u1' }, { ownerId: 'u2' }],
+    todayIso: '2026-12-22',
+    nowMs: Date.parse('2026-12-22T12:00:00Z'),
+  });
+
+  const expectedXp =
+    3 * XP_RULES.checkInDay +
+    2 * XP_RULES.completedActivity +
+    3 * XP_RULES.timerHour +
+    2 * XP_RULES.leadCreated +
+    1 * XP_RULES.wonDeal +
+    1 * XP_RULES.completedProject +
+    1 * XP_RULES.approvedItem +
+    2 * XP_RULES.discussionMessage;
+
+  assert.equal(stats.breakdown.attendanceDays, 3);
+  assert.equal(stats.breakdown.completedActivities, 2);
+  assert.equal(stats.breakdown.timerHours, 3);
+  assert.equal(stats.breakdown.leadsCreated, 2);
+  assert.equal(stats.breakdown.wonDeals, 1);
+  assert.equal(stats.breakdown.completedProjects, 1);
+  assert.equal(stats.breakdown.approvedItems, 1);
+  assert.equal(stats.breakdown.discussionPosts, 2);
+  assert.equal(stats.totalXp, expectedXp);
+  assert.equal(stats.attendanceStreak, 3);
+  assert.equal(stats.level, 3);
+  assert.equal(stats.levelTitle, 'Campaign Builder');
+  assert.equal(stats.nextLevelXp, 800);
+
+  assert.equal(stats.badges.find((b) => b.id === 'first_checkin')?.earned, true);
+  assert.equal(stats.badges.find((b) => b.id === 'closer')?.earned, true);
+  assert.equal(stats.badges.find((b) => b.id === 'project_shipper')?.earned, true);
+  assert.equal(stats.badges.find((b) => b.id === 'streak_5')?.earned, false);
+});
+
+test('calculateAgencyLeaderboard filters active members and sorts descending by XP', () => {
+  const members: TeamMember[] = [
+    { id: 'm1', name: 'Aarav', linkedUserId: 'u1', email: 'a@akshar.test', role: 'Designer', department: 'design', employmentType: 'full_time', hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'u1' },
+    { id: 'm2', name: 'Riya', linkedUserId: 'u2', email: 'r@akshar.test', role: 'Sales Lead', department: 'sales', employmentType: 'full_time', hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'u2' },
+    { id: 'm3', name: 'Inactive User', linkedUserId: 'u3', email: 'i@akshar.test', role: 'Video', department: 'video', employmentType: 'contractor', hourlyRate: 0, weeklyCapacityHours: 20, active: false, ownerId: 'u3' },
+  ];
+
+  const board = calculateAgencyLeaderboard({
+    members,
+    leads: [{ ownerId: 'u2', assignedToUid: 'u2', stage: 'won' }],
+    activities: [],
+    attendance: [{ memberId: 'm1', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-22', status: 'present' }],
+    projects: [],
+    approvals: [],
+    messages: [{ ownerId: 'u3' }],
+    todayIso: '2026-12-22',
+  });
+
+  assert.equal(board.length, 2);
+  assert.equal(board[0].name, 'Riya');
+  assert.equal(board[0].totalXp, XP_RULES.leadCreated + XP_RULES.wonDeal);
+  assert.equal(board[1].name, 'Aarav');
+  assert.equal(board[1].totalXp, XP_RULES.checkInDay);
+});
+
 
 
 
