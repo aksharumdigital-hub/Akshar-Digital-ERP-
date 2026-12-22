@@ -1,0 +1,224 @@
+import { z } from 'zod';
+
+const optionalIdSchema = z.string().max(128).regex(/^$|^[a-zA-Z0-9_-]+$/);
+const optionalEmailSchema = z
+  .string()
+  .max(160)
+  .regex(/^$|^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Please enter a valid email address.');
+const optionalBusinessUnitSchema = z.enum(['ADCA', 'SB', 'SBS']).optional();
+const functionalTeamSchema = z.enum([
+  'founding',
+  'operation',
+  'marketing',
+  'ads',
+  'sales',
+  'content',
+  'video',
+  'photo',
+  'design',
+  'finance',
+  'surtiebhaiyo',
+  'surtiebhaiyo_studios',
+]);
+const optionalFunctionalTeamSchema = functionalTeamSchema.optional();
+
+export const leadActivityStatusSchema = z.enum(['pending', 'done', 'na']);
+
+const leadActivityKeySchema = z.enum([
+  'data_gathering',
+  'outreach_whatsapp',
+  'outreach_instagram',
+  'outreach_facebook',
+  'outreach_mail',
+  'cold_call_1',
+  'cold_call_2',
+  'cold_call_3',
+  'cold_call_4',
+  'followup_whatsapp',
+  'followup_mail',
+  'followup_call_1',
+  'followup_call_2',
+  'followup_call_3',
+  'followup_call_4',
+  'quick_pitch_meeting',
+  'create_pitch_deck',
+  'prepare_quote',
+  'followup_quote',
+  'negotiation_meeting',
+  'onboarding_formalities',
+  'invoice_payment',
+]);
+
+export const leadActivitiesSchema = z
+  .record(leadActivityKeySchema, leadActivityStatusSchema)
+  .optional();
+
+export const leadActivityDatesSchema = z
+  .record(leadActivityKeySchema, z.string().trim().max(32))
+  .optional();
+
+export const leadInputSchema = z.object({
+  title: z.string().trim().min(1, 'Title or opportunity name is required.').max(140),
+  company: z.string().trim().min(1, 'Business name is required.').max(120),
+  contactName: z.string().trim().min(1, 'Contact person is required.').max(100),
+  contactEmail: optionalEmailSchema,
+  contactPhone: z.string().trim().max(40),
+  expectedRevenue: z.number().finite().min(0, 'Estimated value cannot be negative.').max(1_000_000_000),
+  probability: z.number().finite().min(0).max(100),
+  stage: z.enum(['new', 'qualified', 'discovery', 'proposal', 'negotiation', 'won', 'lost']),
+  source: z.string().trim().max(60),
+  serviceType: z.string().trim().max(80),
+  expectedCloseDate: z.string().trim().max(32),
+  businessUnit: optionalBusinessUnitSchema,
+  recordType: z.enum(['lead', 'opportunity']).optional(),
+  leadCode: z.string().trim().max(40).optional(),
+  dateCreated: z.string().trim().max(32).optional(),
+  leadOwner: z.string().trim().max(100).optional(),
+  secondaryPhone: z.string().trim().max(40).optional(),
+  website: z.string().trim().max(300).optional(),
+  socialIg: z.string().trim().max(300).optional(),
+  socialFb: z.string().trim().max(300).optional(),
+  socialGmb: z.string().trim().max(300).optional(),
+  socialLn: z.string().trim().max(300).optional(),
+  convertedAt: z.string().trim().max(32).optional(),
+  activities: leadActivitiesSchema,
+  activityDates: leadActivityDatesSchema,
+  notes: z.string().trim().max(2000),
+});
+
+export const orderLineItemSchema = z.object({
+  id: z.string().min(1).max(64),
+  description: z.string().trim().min(1, 'Line item description is required.').max(200),
+  quantity: z.number().finite().min(0.01, 'Quantity must be positive.').max(100_000),
+  unitPrice: z.number().finite().min(0, 'Unit price cannot be negative.').max(100_000_000),
+});
+
+export const salesOrderInputSchema = z.object({
+  leadId: optionalIdSchema,
+  clientName: z.string().trim().min(1, 'Client name is required.').max(120),
+  clientEmail: optionalEmailSchema,
+  currency: z.enum(['USD', 'INR', 'EUR', 'GBP']),
+  discountPercent: z.number().finite().min(0).max(100),
+  taxPercent: z.number().finite().min(0).max(50),
+  lineItems: z.array(orderLineItemSchema).min(1, 'Add at least one line item.').max(20, 'Maximum 20 line items.'),
+  validUntil: z.string().trim().max(32),
+  notes: z.string().trim().max(2000),
+});
+
+export const taskInputSchema = z.object({
+  title: z.string().trim().min(1, 'Task title is required.').max(180),
+  description: z.string().trim().max(1200),
+  dueDate: z.string().trim().max(32),
+  priority: z.enum(['low', 'medium', 'high']),
+  status: z.enum(['todo', 'in_progress', 'done']),
+  linkedLeadId: optionalIdSchema,
+  linkedOrderId: optionalIdSchema,
+  category: z.string().trim().max(40),
+  businessUnit: optionalBusinessUnitSchema,
+  functionalTeam: optionalFunctionalTeamSchema,
+});
+
+export const workflowInputSchema = z.object({
+  name: z.string().trim().min(1, 'Rule name is required.').max(120),
+  description: z.string().trim().max(400),
+  triggerEvent: z.enum(['lead_created', 'stage_changed', 'quote_sent', 'quote_confirmed', 'meeting_scheduled']),
+  conditionField: z.enum(['none', 'expectedRevenue', 'stage', 'source', 'total']),
+  conditionOperator: z.enum(['always', 'gte', 'lte', 'equals']),
+  conditionValue: z.string().trim().max(80),
+  actionType: z.enum(['create_task', 'log_message', 'flag_priority']),
+  actionTitle: z.string().trim().min(1, 'Action title is required.').max(160),
+  actionTemplate: z.string().trim().max(600),
+  enabled: z.boolean(),
+});
+
+export const messageInputSchema = z.object({
+  channel: z.enum(['general', 'deals', 'sales', 'automation']),
+  body: z.string().trim().min(1, 'Message cannot be empty.').max(2000),
+  linkedLeadId: optionalIdSchema,
+  linkedOrderId: optionalIdSchema,
+});
+
+export const clientInputSchema = z.object({
+  name: z.string().trim().min(1, 'Client company name is required.').max(120),
+  primaryContact: z.string().trim().min(1, 'Primary contact name is required.').max(100),
+  email: optionalEmailSchema,
+  phone: z.string().trim().max(40),
+  industry: z.string().trim().max(80),
+  retainerTier: z.enum(['project', 'growth', 'enterprise', 'advisory']),
+  taxId: z.string().trim().max(60),
+  billingAddress: z.string().trim().max(300),
+  status: z.enum(['active', 'prospect', 'inactive']),
+  notes: z.string().trim().max(1500),
+});
+
+export const projectInputSchema = z.object({
+  name: z.string().trim().min(1, 'Project name is required.').max(140),
+  clientName: z.string().trim().min(1, 'Client name is required.').max(120),
+  clientId: optionalIdSchema,
+  orderId: optionalIdSchema,
+  serviceType: z.string().trim().max(80),
+  status: z.enum(['planning', 'in_progress', 'review', 'completed', 'on_hold']),
+  assigneeName: z.string().trim().max(100),
+  dueDate: z.string().trim().max(32),
+  budget: z.number().finite().min(0, 'Budget cannot be negative.').max(1_000_000_000),
+  hoursBudgeted: z.number().finite().min(0, 'Hours cannot be negative.').max(100_000),
+  hoursLogged: z.number().finite().min(0, 'Hours cannot be negative.').max(100_000),
+  progress: z.number().finite().min(0).max(100),
+  businessUnit: optionalBusinessUnitSchema,
+  functionalTeam: optionalFunctionalTeamSchema,
+  notes: z.string().trim().max(1500),
+});
+
+export const invoiceInputSchema = z.object({
+  orderId: optionalIdSchema,
+  clientName: z.string().trim().min(1, 'Client name is required.').max(120),
+  clientEmail: optionalEmailSchema,
+  status: z.enum(['draft', 'sent', 'partial', 'paid', 'overdue', 'void']),
+  currency: z.enum(['USD', 'INR', 'EUR', 'GBP']),
+  amount: z.number().finite().min(0, 'Amount cannot be negative.').max(1_500_000_000),
+  amountPaid: z.number().finite().min(0, 'Paid amount cannot be negative.').max(1_500_000_000),
+  issueDate: z.string().trim().max(32),
+  dueDate: z.string().trim().max(32),
+  businessUnit: optionalBusinessUnitSchema,
+  notes: z.string().trim().max(1500),
+});
+
+export const expenseInputSchema = z.object({
+  title: z.string().trim().min(1, 'Expense title is required.').max(140),
+  vendor: z.string().trim().min(1, 'Vendor name is required.').max(120),
+  category: z.enum(['software', 'freelancers', 'ad_spend', 'production', 'office', 'travel', 'other']),
+  currency: z.enum(['USD', 'INR', 'EUR', 'GBP']),
+  amount: z.number().finite().min(0, 'Amount cannot be negative.').max(1_000_000_000),
+  date: z.string().trim().max(32),
+  status: z.enum(['pending', 'approved', 'reimbursed']),
+  billable: z.boolean(),
+  clientName: z.string().trim().max(120),
+  businessUnit: optionalBusinessUnitSchema,
+  notes: z.string().trim().max(1000),
+});
+
+export const teamMemberInputSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required.').max(100),
+  email: optionalEmailSchema,
+  role: z.string().trim().min(1, 'Role is required.').max(80),
+  department: functionalTeamSchema,
+  employmentType: z.enum(['full_time', 'part_time', 'contractor']),
+  hourlyRate: z.number().finite().min(0, 'Hourly rate cannot be negative.').max(100_000),
+  weeklyCapacityHours: z.number().finite().min(0).max(168),
+  active: z.boolean(),
+});
+
+export const approvalInputSchema = z.object({
+  title: z.string().trim().min(1, 'Approval title is required.').max(140),
+  businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
+  functionalTeam: optionalFunctionalTeamSchema,
+  category: z.enum(['creative', 'budget', 'proposal', 'expense', 'hiring', 'client_asset']),
+  requestedBy: z.string().trim().min(1, 'Requester name is required.').max(100),
+  approverName: z.string().trim().max(100),
+  amount: z.number().finite().min(0, 'Amount cannot be negative.').max(1_000_000_000),
+  currency: z.enum(['USD', 'INR', 'EUR', 'GBP']),
+  dueDate: z.string().trim().max(32),
+  status: z.enum(['pending', 'approved', 'rejected', 'revision_requested']),
+  notes: z.string().trim().max(1500),
+});
+

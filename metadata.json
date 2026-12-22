@@ -1,0 +1,6 @@
+{
+  "name": "Akshar Digital CRM",
+  "description": "Odoo-inspired CRM, Sales, Workflow Automation, My Day, Messages, and Google Workspace hub for Akshar Digital Creative Agency.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

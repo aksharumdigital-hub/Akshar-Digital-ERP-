@@ -1,0 +1,1408 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  Bar,
+  BarChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  ArrowRight,
+  Building2,
+  Calendar,
+  CheckSquare,
+  Columns3,
+  ExternalLink,
+  FileText,
+  FolderKanban,
+  List,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  AGENCY_SERVICES,
+  BUSINESS_UNITS,
+  calculateLeadActivityProgress,
+  calculatePipelineSummary,
+  formatCurrency,
+  generateNextLeadCode,
+  getDefaultProbabilityForStage,
+  getLeadRecordType,
+  getSafeHttpUrl,
+  LEAD_SOURCES,
+  PIPELINE_STAGES,
+  STAGE_LABELS,
+} from '../lib/domain';
+import { leadInputSchema } from '../lib/validation';
+import { LeadActivitiesPanel } from './LeadActivitiesPanel';
+import type {
+  BusinessUnit,
+  Lead,
+  LeadActivityKey,
+  LeadActivityStatus,
+  LeadRecordType,
+  LeadStage,
+  TeamMember,
+} from '../types/crm';
+
+interface CrmModuleProps {
+  leads: Lead[];
+  teamMembers?: TeamMember[];
+  defaultOwnerName?: string;
+  onCreateLead: (data: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onUpdateLead: (
+    leadId: string,
+    data: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+  ) => Promise<void>;
+  onMoveStage: (lead: Lead, nextStage: LeadStage) => Promise<void>;
+  onDeleteLead: (lead: Lead) => void;
+  onCreateQuoteForLead: (lead: Lead) => void;
+  onScheduleMeetForLead: (lead: Lead) => void;
+  onAddClientForLead: (lead: Lead) => void;
+  onStartProjectForLead: (lead: Lead) => void;
+}
+
+const EMPTY_FORM = {
+  recordType: 'lead' as LeadRecordType,
+  leadCode: '',
+  dateCreated: '',
+  leadOwner: '',
+  title: '',
+  company: '',
+  contactName: '',
+  contactEmail: '',
+  contactPhone: '',
+  secondaryPhone: '',
+  website: '',
+  socialIg: '',
+  socialFb: '',
+  socialGmb: '',
+  socialLn: '',
+  expectedRevenue: '0',
+  probability: '15',
+  stage: 'new' as LeadStage,
+  source: LEAD_SOURCES[0],
+  serviceType: AGENCY_SERVICES[0],
+  expectedCloseDate: '',
+  businessUnit: 'ADCA' as BusinessUnit,
+  notes: '',
+};
+
+export function CrmModule({
+  leads,
+  teamMembers = [],
+  defaultOwnerName = '',
+  onCreateLead,
+  onUpdateLead,
+  onMoveStage,
+  onDeleteLead,
+  onCreateQuoteForLead,
+  onScheduleMeetForLead,
+  onAddClientForLead,
+  onStartProjectForLead,
+}: CrmModuleProps) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [section, setSection] = useState<'leads' | 'opportunities'>('leads');
+  const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
+  const [search, setSearch] = useState('');
+  const [stageFilter, setStageFilter] = useState<'all' | LeadStage>('all');
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [modalTab, setModalTab] = useState<'details' | 'online'>('details');
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'activities'>('overview');
+  const [editingLead, setEditingLead] = useState<Lead | null>(null);
+  const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const rawLeads = useMemo(
+    () => leads.filter((l) => getLeadRecordType(l) === 'lead'),
+    [leads]
+  );
+  const opportunities = useMemo(
+    () => leads.filter((l) => getLeadRecordType(l) === 'opportunity'),
+    [leads]
+  );
+
+  const activeCollection = section === 'leads' ? rawLeads : opportunities;
+
+  const filteredRecords = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return activeCollection.filter((lead) => {
+      if (stageFilter !== 'all' && lead.stage !== stageFilter) return false;
+      if (!q) return true;
+      return (
+        lead.title.toLowerCase().includes(q) ||
+        lead.company.toLowerCase().includes(q) ||
+        lead.contactName.toLowerCase().includes(q) ||
+        lead.serviceType.toLowerCase().includes(q) ||
+        (lead.leadCode || '').toLowerCase().includes(q) ||
+        (lead.leadOwner || '').toLowerCase().includes(q) ||
+        lead.contactPhone.toLowerCase().includes(q)
+      );
+    });
+  }, [activeCollection, search, stageFilter]);
+
+  const summary = useMemo(() => calculatePipelineSummary(opportunities), [opportunities]);
+
+  const chartData = useMemo(
+    () =>
+      PIPELINE_STAGES.filter((s) => s.id !== 'lost').map((stage) => ({
+        stage: stage.label,
+        value: opportunities
+          .filter((l) => l.stage === stage.id)
+          .reduce((sum, l) => sum + l.expectedRevenue, 0),
+      })),
+    [opportunities]
+  );
+
+  const activeSelected = useMemo(
+    () => (selectedLead ? leads.find((l) => l.id === selectedLead.id) || null : null),
+    [leads, selectedLead]
+  );
+
+  const openNewModal = (
+    targetType: LeadRecordType = section === 'leads' ? 'lead' : 'opportunity',
+    defaultStage: LeadStage = targetType === 'lead' ? 'new' : 'qualified'
+  ) => {
+    setEditingLead(null);
+    setFormError(null);
+    setModalTab('details');
+    setForm({
+      ...EMPTY_FORM,
+      recordType: targetType,
+      leadCode: generateNextLeadCode(leads),
+      dateCreated: todayIso,
+      leadOwner: defaultOwnerName,
+      stage: defaultStage,
+      probability: String(getDefaultProbabilityForStage(defaultStage)),
+    });
+    setShowCreateModal(true);
+  };
+
+  const openEditModal = (lead: Lead) => {
+    setEditingLead(lead);
+    setFormError(null);
+    setModalTab('details');
+    setForm({
+      recordType: getLeadRecordType(lead),
+      leadCode: lead.leadCode || '',
+      dateCreated: lead.dateCreated || todayIso,
+      leadOwner: lead.leadOwner || defaultOwnerName,
+      title: lead.title,
+      company: lead.company,
+      contactName: lead.contactName,
+      contactEmail: lead.contactEmail,
+      contactPhone: lead.contactPhone,
+      secondaryPhone: lead.secondaryPhone || '',
+      website: lead.website || '',
+      socialIg: lead.socialIg || '',
+      socialFb: lead.socialFb || '',
+      socialGmb: lead.socialGmb || '',
+      socialLn: lead.socialLn || '',
+      expectedRevenue: String(lead.expectedRevenue),
+      probability: String(lead.probability),
+      stage: lead.stage,
+      source: lead.source,
+      serviceType: lead.serviceType,
+      expectedCloseDate: lead.expectedCloseDate,
+      businessUnit: lead.businessUnit ?? 'ADCA',
+      notes: lead.notes,
+    });
+    setShowCreateModal(true);
+  };
+
+  const openDrawer = (lead: Lead, tab: 'overview' | 'activities' = 'overview') => {
+    setDrawerTab(tab);
+    setSelectedLead(lead);
+  };
+
+  const handleSave = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    const derivedTitle = form.title.trim() || `${form.company.trim()} — ${form.serviceType}`;
+    const parsed = leadInputSchema.safeParse({
+      ...form,
+      title: derivedTitle,
+      expectedRevenue: Number(form.expectedRevenue) || 0,
+      probability: Number(form.probability) || 0,
+    });
+    if (!parsed.success) {
+      setFormError(parsed.error.issues[0]?.message || 'Please check the record fields.');
+      return;
+    }
+    setSaving(true);
+    try {
+      if (editingLead) {
+        await onUpdateLead(editingLead.id, parsed.data);
+      } else {
+        await onCreateLead({
+          ...parsed.data,
+          activities: {},
+          activityDates: {},
+        });
+      }
+      setShowCreateModal(false);
+      setEditingLead(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateActivity = async (
+    lead: Lead,
+    key: LeadActivityKey,
+    status: LeadActivityStatus
+  ) => {
+    const nextActivities = { ...(lead.activities ?? {}), [key]: status };
+    const nextDates = { ...(lead.activityDates ?? {}) };
+    if (status === 'done') {
+      nextDates[key] = todayIso;
+    } else {
+      delete nextDates[key];
+    }
+    await onUpdateLead(lead.id, {
+      activities: nextActivities,
+      activityDates: nextDates,
+    });
+  };
+
+  const handleConvertToOpportunity = async (lead: Lead) => {
+    const nextStage: LeadStage = lead.stage === 'new' ? 'qualified' : lead.stage;
+    const nextProbability =
+      lead.stage === 'new' ? getDefaultProbabilityForStage('qualified') : lead.probability;
+    await onUpdateLead(lead.id, {
+      recordType: 'opportunity',
+      convertedAt: todayIso,
+      stage: nextStage,
+      probability: nextProbability,
+    });
+    setSection('opportunities');
+    setSelectedLead(null);
+  };
+
+  const renderLinkItem = (label: string, value?: string) => {
+    if (!value || !value.trim()) return null;
+    const safeUrl = getSafeHttpUrl(value);
+    return (
+      <div className="flex justify-between gap-4">
+        <dt className="text-[#687080]">{label}</dt>
+        <dd className="text-right min-w-0">
+          {safeUrl ? (
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[#0A0A0A] hover:text-[#8A6D00] underline underline-offset-2 truncate max-w-[220px]"
+            >
+              <span className="truncate">{value}</span>
+              <ExternalLink className="w-3 h-3 shrink-0" />
+            </a>
+          ) : (
+            <span className="text-[#0A0A0A] break-all">{value}</span>
+          )}
+        </dd>
+      </div>
+    );
+  };
+
+  const ownerSuggestions = teamMembers.filter((m) => m.active).map((m) => m.name);
+
+  return (
+    <div className="space-y-6">
+      {/* Module Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#0A0A0A]">
+            {section === 'leads' ? 'CRM Leads' : 'CRM Opportunities'}
+          </h1>
+          <p className="mt-1 text-sm text-[#687080] tabular-nums">
+            {section === 'leads'
+              ? `${rawLeads.length} active lead${rawLeads.length === 1 ? '' : 's'} · Run outreach & 22-step checklist, then convert to Opportunity`
+              : `${summary.openDeals} open · ${formatCurrency(summary.totalPipelineValue, 'USD')} total · ${formatCurrency(summary.weightedForecast, 'USD')} weighted forecast`}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => openNewModal(section === 'leads' ? 'lead' : 'opportunity')}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md transition-colors whitespace-nowrap"
+        >
+          <Plus className="w-4 h-4" />
+          {section === 'leads' ? 'New lead' : 'New opportunity'}
+        </button>
+      </div>
+
+      {/* Leads vs Opportunities Segmented Switch + Filters */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white border border-[#E5E5E2] rounded-lg p-3">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1">
+          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md" role="tablist" aria-label="CRM section">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'leads'}
+              onClick={() => setSection('leads')}
+              className={`px-3 py-1 text-xs font-semibold rounded transition-colors whitespace-nowrap tabular-nums ${
+                section === 'leads' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              Leads ({rawLeads.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'opportunities'}
+              onClick={() => setSection('opportunities')}
+              className={`px-3 py-1 text-xs font-semibold rounded transition-colors whitespace-nowrap tabular-nums ${
+                section === 'opportunities' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              Opportunities ({opportunities.length})
+            </button>
+          </div>
+
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <Search className="w-4 h-4 text-[#687080] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <label htmlFor="crm-search" className="sr-only">
+              Search CRM
+            </label>
+            <input
+              id="crm-search"
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search ID, business, contact, owner..."
+              className="w-full pl-9 pr-3 py-1.5 text-sm border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45 focus:border-[#0A0A0A]"
+            />
+          </div>
+
+          <label htmlFor="crm-stage-filter" className="sr-only">
+            Filter by stage
+          </label>
+          <select
+            id="crm-stage-filter"
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value as 'all' | LeadStage)}
+            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          >
+            <option value="all">All stages</option>
+            {PIPELINE_STAGES.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {section === 'opportunities' && (
+          <div className="inline-flex items-center p-1 bg-[#F2F4F7] rounded-md self-start lg:self-auto">
+            <button
+              type="button"
+              onClick={() => setViewMode('kanban')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                viewMode === 'kanban' ? 'bg-white text-[#0A0A0A] shadow-sm' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              <Columns3 className="w-3.5 h-3.5" />
+              Kanban
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                viewMode === 'list' ? 'bg-white text-[#0A0A0A] shadow-sm' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              List
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* LEADS SECTION */}
+      {section === 'leads' ? (
+        rawLeads.length === 0 ? (
+          <div className="bg-white border border-[#E5E5E2] rounded-lg py-16 px-6 text-center">
+            <h2 className="text-base font-semibold text-[#0A0A0A]">Capture your first lead</h2>
+            <p className="mt-1.5 text-sm text-[#687080] max-w-md mx-auto">
+              Track Lead ID, contact details, Website / IG / FB / GMB / LN links, run all 22 outreach and follow-up activities, then convert qualified leads into pipeline opportunities.
+            </p>
+            <button
+              type="button"
+              onClick={() => openNewModal('lead', 'new')}
+              className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md"
+            >
+              <Plus className="w-4 h-4" />
+              Create first lead
+            </button>
+          </div>
+        ) : (
+          <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[1040px]">
+              <thead>
+                <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080]">
+                  <th className="py-3 px-4">Lead ID</th>
+                  <th className="py-3 px-4">Business &amp; Contact</th>
+                  <th className="py-3 px-4">Owner</th>
+                  <th className="py-3 px-4">Source / Service</th>
+                  <th className="py-3 px-4">Channels</th>
+                  <th className="py-3 px-4 text-right">Est. Value</th>
+                  <th className="py-3 px-4">Activities (22)</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E5E2] text-sm">
+                {filteredRecords.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 text-center text-[#687080]">
+                      No leads match your current filter.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRecords.map((lead) => {
+                    const prog = calculateLeadActivityProgress(lead.activities);
+                    const hasChannels = [
+                      ['Web', lead.website],
+                      ['IG', lead.socialIg],
+                      ['FB', lead.socialFb],
+                      ['GMB', lead.socialGmb],
+                      ['LN', lead.socialLn],
+                    ].filter(([, v]) => Boolean(v && v.trim())) as [string, string][];
+
+                    return (
+                      <tr key={lead.id} className="hover:bg-[#F7F7F5] transition-colors">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span className="font-mono text-xs font-semibold text-[#0A0A0A]">
+                            {lead.leadCode || '—'}
+                          </span>
+                          <span className="block text-[10px] font-mono text-[#687080] tabular-nums">
+                            {lead.dateCreated || ''}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => openDrawer(lead, 'overview')}
+                            className="text-left group"
+                          >
+                            <p className="font-medium text-[#0A0A0A] group-hover:text-[#8A6D00]">
+                              {lead.company}
+                            </p>
+                            <p className="text-xs text-[#687080] tabular-nums">
+                              {lead.contactName}
+                              {lead.contactPhone ? ` · ${lead.contactPhone}` : ''}
+                            </p>
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#525866]">
+                          {lead.leadOwner || '—'}
+                          <span className="block font-mono text-[10px] text-[#687080]">
+                            {lead.businessUnit ?? 'ADCA'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#525866]">
+                          <p className="text-[#0A0A0A] font-medium truncate max-w-[180px]">
+                            {lead.serviceType}
+                          </p>
+                          <p className="text-[#687080]">{lead.source}</p>
+                        </td>
+                        <td className="py-3 px-4">
+                          {hasChannels.length === 0 ? (
+                            <span className="text-xs text-[#8A92A0]">—</span>
+                          ) : (
+                            <div className="flex flex-wrap gap-1">
+                              {hasChannels.map(([lbl, val]) => {
+                                const safe = getSafeHttpUrl(val);
+                                return safe ? (
+                                  <a
+                                    key={lbl}
+                                    href={safe}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#F2F2EE] text-[#0A0A0A] hover:bg-[#FFF8D6]"
+                                  >
+                                    {lbl}
+                                  </a>
+                                ) : (
+                                  <span
+                                    key={lbl}
+                                    title={val}
+                                    className="font-mono text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#F2F2EE] text-[#525866]"
+                                  >
+                                    {lbl}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
+                          {formatCurrency(lead.expectedRevenue, 'USD')}
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => openDrawer(lead, 'activities')}
+                            className="inline-flex items-center gap-2 text-left hover:opacity-80"
+                          >
+                            <CheckSquare className="w-3.5 h-3.5 text-[#525866]" />
+                            <div>
+                              <span className="font-mono text-xs font-semibold text-[#0A0A0A] tabular-nums">
+                                {prog.done}/{prog.total - prog.na}
+                              </span>
+                              <div className="w-16 h-1 bg-[#E5E5E2] rounded-full overflow-hidden mt-0.5">
+                                <div
+                                  className="h-full bg-[#FECD04]"
+                                  style={{ width: `${prog.percent}%` }}
+                                />
+                              </div>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleConvertToOpportunity(lead)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded transition-colors"
+                            >
+                              Convert
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteLead(lead)}
+                              aria-label={`Delete lead ${lead.company}`}
+                              className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : opportunities.length === 0 ? (
+        <div className="bg-white border border-[#E5E5E2] rounded-lg py-16 px-6 text-center">
+          <h2 className="text-base font-semibold text-[#0A0A0A]">No opportunities yet</h2>
+          <p className="mt-1.5 text-sm text-[#687080] max-w-md mx-auto">
+            Convert a qualified lead from the Leads tab or create an opportunity directly to track Kanban pipeline revenue and quotations.
+          </p>
+          <button
+            type="button"
+            onClick={() => openNewModal('opportunity', 'qualified')}
+            className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md"
+          >
+            <Plus className="w-4 h-4" />
+            Create first opportunity
+          </button>
+        </div>
+      ) : viewMode === 'kanban' ? (
+        <div className="overflow-x-auto pb-2">
+          <div className="grid grid-flow-col auto-cols-[268px] gap-4 min-w-max">
+            {PIPELINE_STAGES.filter((s) => stageFilter === 'all' || s.id === stageFilter).map((stage) => {
+              const stageLeads = filteredRecords.filter((l) => l.stage === stage.id);
+              const stageTotal = stageLeads.reduce((sum, l) => sum + l.expectedRevenue, 0);
+              return (
+                <section
+                  key={stage.id}
+                  aria-label={`${stage.label} stage`}
+                  className="bg-[#F2F4F7] rounded-lg p-3 flex flex-col min-h-[320px]"
+                >
+                  <div className="flex items-baseline justify-between gap-2 px-1 pb-3 border-b border-[#E5E5E2]">
+                    <div>
+                      <h2 className={`text-sm font-semibold ${stage.accentClass}`}>{stage.label}</h2>
+                      <p className="text-xs font-mono text-[#687080] tabular-nums mt-0.5">
+                        {formatCurrency(stageTotal, 'USD')} · {stageLeads.length}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openNewModal('opportunity', stage.id)}
+                      aria-label={`Add opportunity to ${stage.label}`}
+                      className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-3 space-y-2.5 flex-1">
+                    {stageLeads.length === 0 ? (
+                      <p className="text-xs text-[#687080] px-1 py-4">No deals in {stage.label}.</p>
+                    ) : (
+                      stageLeads.map((lead) => {
+                        const prog = calculateLeadActivityProgress(lead.activities);
+                        return (
+                          <article
+                            key={lead.id}
+                            className="bg-white border border-[#E5E5E2] rounded-md p-3.5 hover:border-[#D0D5DD] transition-colors"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openDrawer(lead, 'overview')}
+                              className="text-left w-full"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-[10px] font-semibold text-[#687080]">
+                                  {lead.leadCode || lead.businessUnit || 'ADCA'}
+                                </span>
+                                <span className="font-mono text-[10px] text-[#525866] tabular-nums">
+                                  {prog.done}/{prog.total - prog.na} steps
+                                </span>
+                              </div>
+                              <h3 className="mt-1 text-sm font-semibold text-[#0A0A0A] leading-snug">
+                                {lead.title}
+                              </h3>
+                              <p className="mt-0.5 text-xs text-[#525866] truncate">{lead.company}</p>
+                              <p className="mt-2 font-mono text-sm font-semibold text-[#0A0A0A] tabular-nums">
+                                {formatCurrency(lead.expectedRevenue, 'USD')}
+                              </p>
+                              <p className="mt-1 text-xs text-[#687080] truncate tabular-nums">
+                                {lead.probability}% · {lead.serviceType}
+                              </p>
+                            </button>
+                            <div className="mt-3 pt-2.5 border-t border-[#F0F1F4] flex items-center justify-between gap-2">
+                              <label htmlFor={`move-${lead.id}`} className="sr-only">
+                                Move {lead.title} stage
+                              </label>
+                              <select
+                                id={`move-${lead.id}`}
+                                value={lead.stage}
+                                onChange={(e) => void onMoveStage(lead, e.target.value as LeadStage)}
+                                className="text-xs bg-transparent text-[#525866] hover:text-[#0A0A0A] focus:outline-none cursor-pointer"
+                              >
+                                {PIPELINE_STAGES.map((st) => (
+                                  <option key={st.id} value={st.id}>
+                                    Move to {st.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </article>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+          <table className="w-full text-left border-collapse min-w-[840px]">
+            <thead>
+              <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080]">
+                <th className="py-3 px-4">ID</th>
+                <th className="py-3 px-4">Opportunity</th>
+                <th className="py-3 px-4">Business &amp; Contact</th>
+                <th className="py-3 px-4">Service</th>
+                <th className="py-3 px-4">Stage</th>
+                <th className="py-3 px-4">Activities</th>
+                <th className="py-3 px-4 text-right">Est. Value</th>
+                <th className="py-3 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E5E2] text-sm">
+              {filteredRecords.map((lead) => {
+                const prog = calculateLeadActivityProgress(lead.activities);
+                return (
+                  <tr key={lead.id} className="hover:bg-[#F7F7F5] transition-colors">
+                    <td className="py-3 px-4 font-mono text-xs text-[#687080]">
+                      {lead.leadCode || '—'}
+                    </td>
+                    <td className="py-3 px-4">
+                      <button
+                        type="button"
+                        onClick={() => openDrawer(lead, 'overview')}
+                        className="font-medium text-[#0A0A0A] hover:text-[#8A6D00] text-left"
+                      >
+                        {lead.title}
+                      </button>
+                    </td>
+                    <td className="py-3 px-4 text-[#525866]">
+                      {lead.company}
+                      <span className="text-[#687080]"> · {lead.contactName}</span>
+                    </td>
+                    <td className="py-3 px-4 text-[#525866]">{lead.serviceType}</td>
+                    <td className="py-3 px-4">
+                      <select
+                        aria-label={`Stage for ${lead.title}`}
+                        value={lead.stage}
+                        onChange={(e) => void onMoveStage(lead, e.target.value as LeadStage)}
+                        className="text-xs font-medium text-[#0A0A0A] bg-transparent border border-[#E5E5E2] rounded px-2 py-1"
+                      >
+                        {PIPELINE_STAGES.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="py-3 px-4">
+                      <button
+                        type="button"
+                        onClick={() => openDrawer(lead, 'activities')}
+                        className="font-mono text-xs text-[#0A0A0A] underline underline-offset-2 tabular-nums"
+                      >
+                        {prog.done}/{prog.total - prog.na}
+                      </button>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
+                      {formatCurrency(lead.expectedRevenue, 'USD')}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onDeleteLead(lead)}
+                        aria-label={`Delete opportunity ${lead.title}`}
+                        className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Pipeline Chart (Opportunities view) */}
+      {section === 'opportunities' && opportunities.length > 0 && (
+        <section className="bg-white border border-[#E5E5E2] rounded-lg p-6">
+          <h2 className="text-sm font-semibold text-[#0A0A0A]">Pipeline value by stage</h2>
+          <p className="text-xs text-[#687080] mt-0.5">Active and won opportunity totals (USD)</p>
+          <div className="mt-4 h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <XAxis dataKey="stage" tick={{ fill: '#525866', fontSize: 12 }} axisLine={{ stroke: '#E4E6EB' }} tickLine={false} />
+                <YAxis tick={{ fill: '#687080', fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
+                <Tooltip
+                  formatter={(val) => [formatCurrency(Number(val), 'USD'), 'Total']}
+                  contentStyle={{ borderColor: '#E4E6EB', borderRadius: 6, fontSize: 12 }}
+                />
+                <Bar dataKey="value" fill="#FECD04" radius={[4, 4, 0, 0]} maxBarSize={48} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      )}
+
+      {/* Lead / Opportunity Detail Slide-over Drawer */}
+      {activeSelected && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-[#14161A]/35">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Details for ${activeSelected.company}`}
+            className="w-full max-w-xl bg-white h-full border-l border-[#E5E5E2] overflow-y-auto p-6 flex flex-col"
+          >
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#E5E5E2]">
+              <div className="min-w-0">
+                <p className="text-xs text-[#687080] font-mono">
+                  {activeSelected.leadCode ? `${activeSelected.leadCode} · ` : ''}
+                  {getLeadRecordType(activeSelected) === 'lead' ? 'LEAD' : 'OPPORTUNITY'} ·{' '}
+                  {STAGE_LABELS[activeSelected.stage]}
+                </p>
+                <h2 className="mt-1 font-display text-lg font-semibold text-[#0A0A0A] truncate">
+                  {activeSelected.company}
+                </h2>
+                <p className="text-sm text-[#525866] truncate">{activeSelected.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedLead(null)}
+                aria-label="Close detail panel"
+                className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Drawer Tabs */}
+            <div className="mt-4 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-md">
+              <button
+                type="button"
+                onClick={() => setDrawerTab('overview')}
+                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
+                  drawerTab === 'overview' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+                }`}
+              >
+                Details &amp; Links
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('activities')}
+                className={`py-1.5 text-xs font-semibold rounded transition-colors tabular-nums ${
+                  drawerTab === 'activities' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+                }`}
+              >
+                Activities ({calculateLeadActivityProgress(activeSelected.activities).done}/22)
+              </button>
+            </div>
+
+            <div className="py-5 flex-1 space-y-5">
+              {drawerTab === 'activities' ? (
+                <LeadActivitiesPanel
+                  lead={activeSelected}
+                  isLeadRecord={getLeadRecordType(activeSelected) === 'lead'}
+                  onUpdateActivity={handleUpdateActivity}
+                  onConvertToOpportunity={handleConvertToOpportunity}
+                />
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-4 pb-4 border-b border-[#E5E5E2]">
+                    <div>
+                      <p className="text-xs text-[#687080]">Estimated value</p>
+                      <p className="mt-1 font-mono text-lg font-semibold text-[#0A0A0A] tabular-nums">
+                        {formatCurrency(activeSelected.expectedRevenue, 'USD')}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-[#687080]">Lead owner / Unit</p>
+                      <p className="mt-1 text-sm font-medium text-[#0A0A0A]">
+                        {activeSelected.leadOwner || 'Unassigned'}{' '}
+                        <span className="font-mono text-xs text-[#687080]">
+                          ({activeSelected.businessUnit ?? 'ADCA'})
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <dl className="space-y-2.5 text-sm">
+                    {activeSelected.dateCreated && (
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-[#687080]">Date Created</dt>
+                        <dd className="text-[#0A0A0A] font-mono tabular-nums">{activeSelected.dateCreated}</dd>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-[#687080]">Contact Person</dt>
+                      <dd className="text-[#0A0A0A] text-right">{activeSelected.contactName}</dd>
+                    </div>
+                    {activeSelected.contactPhone && (
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-[#687080]">Primary Mobile</dt>
+                        <dd className="text-[#0A0A0A] font-mono tabular-nums">{activeSelected.contactPhone}</dd>
+                      </div>
+                    )}
+                    {activeSelected.secondaryPhone && (
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-[#687080]">Secondary Mobile</dt>
+                        <dd className="text-[#0A0A0A] font-mono tabular-nums">{activeSelected.secondaryPhone}</dd>
+                      </div>
+                    )}
+                    {activeSelected.contactEmail && (
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-[#687080]">Primary Email</dt>
+                        <dd className="text-[#0A0A0A] text-right break-all">{activeSelected.contactEmail}</dd>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-[#687080]">Source</dt>
+                      <dd className="text-[#0A0A0A]">{activeSelected.source}</dd>
+                    </div>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-[#687080]">Interested Service</dt>
+                      <dd className="text-[#0A0A0A] text-right">{activeSelected.serviceType}</dd>
+                    </div>
+                    {activeSelected.convertedAt && (
+                      <div className="flex justify-between gap-4">
+                        <dt className="text-[#687080]">Converted On</dt>
+                        <dd className="text-[#15803D] font-mono tabular-nums">{activeSelected.convertedAt}</dd>
+                      </div>
+                    )}
+                    {renderLinkItem('Website', activeSelected.website)}
+                    {renderLinkItem('Instagram (IG)', activeSelected.socialIg)}
+                    {renderLinkItem('Facebook (FB)', activeSelected.socialFb)}
+                    {renderLinkItem('Google My Business (GMB)', activeSelected.socialGmb)}
+                    {renderLinkItem('LinkedIn (LN)', activeSelected.socialLn)}
+                  </dl>
+
+                  {activeSelected.notes && (
+                    <div className="pt-4 border-t border-[#E5E5E2]">
+                      <p className="text-xs font-medium text-[#687080] mb-1">Notes</p>
+                      <p className="text-sm text-[#525866] whitespace-pre-wrap leading-relaxed">
+                        {activeSelected.notes}
+                      </p>
+                    </div>
+                  )}
+
+                  {getLeadRecordType(activeSelected) === 'lead' ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleConvertToOpportunity(activeSelected)}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors"
+                    >
+                      Convert Lead to Opportunity
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <div className="pt-4 border-t border-[#E5E5E2] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCreateQuoteForLead(activeSelected);
+                          setSelectedLead(null);
+                        }}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md transition-colors"
+                      >
+                        <FileText className="w-4 h-4" />
+                        Create quotation
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onScheduleMeetForLead(activeSelected);
+                          setSelectedLead(null);
+                        }}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors"
+                      >
+                        <Calendar className="w-4 h-4" />
+                        Schedule Meet
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAddClientForLead(activeSelected);
+                          setSelectedLead(null);
+                        }}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#FFF8D6] rounded-md transition-colors"
+                      >
+                        <Building2 className="w-4 h-4" />
+                        Add to Clients
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onStartProjectForLead(activeSelected);
+                          setSelectedLead(null);
+                        }}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#FFF8D6] rounded-md transition-colors"
+                      >
+                        <FolderKanban className="w-4 h-4" />
+                        Launch Project
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="pt-4 border-t border-[#E5E5E2] flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteLead(activeSelected);
+                  setSelectedLead(null);
+                }}
+                className="text-sm font-medium text-[#DC2626] hover:text-[#B91C1C]"
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openEditModal(activeSelected);
+                  setSelectedLead(null);
+                }}
+                className="px-4 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md"
+              >
+                Edit fields
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Lead or Opportunity Modal */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#14161A]/45 px-4 py-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lead-modal-title"
+        >
+          <div className="w-full max-w-2xl max-h-full overflow-y-auto bg-white border border-[#E5E5E2] rounded-lg p-6">
+            <div className="flex items-center justify-between pb-4 border-b border-[#E5E5E2]">
+              <h2 id="lead-modal-title" className="text-base font-semibold text-[#0A0A0A]">
+                {editingLead
+                  ? `Edit ${form.recordType === 'lead' ? 'lead' : 'opportunity'}`
+                  : form.recordType === 'lead'
+                  ? 'New lead'
+                  : 'New opportunity'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                aria-label="Close modal"
+                className="p-1 text-[#687080] hover:text-[#0A0A0A]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-md">
+              <button
+                type="button"
+                onClick={() => setModalTab('details')}
+                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
+                  modalTab === 'details' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+                }`}
+              >
+                Contact &amp; Deal Details
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('online')}
+                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
+                  modalTab === 'online' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+                }`}
+              >
+                Online Presence &amp; Notes
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSave(e)} className="mt-5 space-y-4">
+              {modalTab === 'details' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="lead-code" className="block text-xs font-medium text-[#525866] mb-1">
+                      Lead ID
+                    </label>
+                    <input
+                      id="lead-code"
+                      type="text"
+                      value={form.leadCode}
+                      onChange={(e) => setForm({ ...form, leadCode: e.target.value })}
+                      placeholder="LD-2026-001"
+                      className="w-full px-3 py-2 text-sm font-mono border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-date-created" className="block text-xs font-medium text-[#525866] mb-1">
+                      Date Created
+                    </label>
+                    <input
+                      id="lead-date-created"
+                      type="date"
+                      value={form.dateCreated}
+                      onChange={(e) => setForm({ ...form, dateCreated: e.target.value })}
+                      className="w-full px-3 py-2 text-sm tabular-nums border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-owner" className="block text-xs font-medium text-[#525866] mb-1">
+                      Lead Owner
+                    </label>
+                    <input
+                      id="lead-owner"
+                      list="lead-owner-suggestions"
+                      type="text"
+                      value={form.leadOwner}
+                      onChange={(e) => setForm({ ...form, leadOwner: e.target.value })}
+                      placeholder="Owner name"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                    {ownerSuggestions.length > 0 && (
+                      <datalist id="lead-owner-suggestions">
+                        {ownerSuggestions.map((name) => (
+                          <option key={name} value={name} />
+                        ))}
+                      </datalist>
+                    )}
+                  </div>
+                  <div>
+                    <label htmlFor="lead-unit" className="block text-xs font-medium text-[#525866] mb-1">
+                      Business Unit
+                    </label>
+                    <select
+                      id="lead-unit"
+                      value={form.businessUnit}
+                      onChange={(e) => setForm({ ...form, businessUnit: e.target.value as BusinessUnit })}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                    >
+                      {BUSINESS_UNITS.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.label} — {u.description}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="lead-company" className="block text-xs font-medium text-[#525866] mb-1">
+                      Business Name *
+                    </label>
+                    <input
+                      id="lead-company"
+                      type="text"
+                      required
+                      value={form.company}
+                      onChange={(e) => setForm({ ...form, company: e.target.value })}
+                      placeholder="Business or studio name"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-contact" className="block text-xs font-medium text-[#525866] mb-1">
+                      Contact Person *
+                    </label>
+                    <input
+                      id="lead-contact"
+                      type="text"
+                      required
+                      value={form.contactName}
+                      onChange={(e) => setForm({ ...form, contactName: e.target.value })}
+                      placeholder="Primary decision maker"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-phone" className="block text-xs font-medium text-[#525866] mb-1">
+                      Primary Mobile Number
+                    </label>
+                    <input
+                      id="lead-phone"
+                      type="text"
+                      value={form.contactPhone}
+                      onChange={(e) => setForm({ ...form, contactPhone: e.target.value })}
+                      placeholder="+91 ..."
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-phone2" className="block text-xs font-medium text-[#525866] mb-1">
+                      Secondary Mobile Number
+                    </label>
+                    <input
+                      id="lead-phone2"
+                      type="text"
+                      value={form.secondaryPhone}
+                      onChange={(e) => setForm({ ...form, secondaryPhone: e.target.value })}
+                      placeholder="Optional backup number"
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="lead-email" className="block text-xs font-medium text-[#525866] mb-1">
+                      Primary Email
+                    </label>
+                    <input
+                      id="lead-email"
+                      type="email"
+                      value={form.contactEmail}
+                      onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+                      placeholder="client@company.com"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-source" className="block text-xs font-medium text-[#525866] mb-1">
+                      Source
+                    </label>
+                    <select
+                      id="lead-source"
+                      value={form.source}
+                      onChange={(e) => setForm({ ...form, source: e.target.value })}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                    >
+                      {LEAD_SOURCES.map((src) => (
+                        <option key={src} value={src}>
+                          {src}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="lead-service" className="block text-xs font-medium text-[#525866] mb-1">
+                      Interested Service
+                    </label>
+                    <select
+                      id="lead-service"
+                      value={form.serviceType}
+                      onChange={(e) => setForm({ ...form, serviceType: e.target.value })}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                    >
+                      {AGENCY_SERVICES.map((svc) => (
+                        <option key={svc} value={svc}>
+                          {svc}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="lead-revenue" className="block text-xs font-medium text-[#525866] mb-1">
+                      Estimated Value (USD)
+                    </label>
+                    <input
+                      id="lead-revenue"
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={form.expectedRevenue}
+                      onChange={(e) => setForm({ ...form, expectedRevenue: e.target.value })}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-stage" className="block text-xs font-medium text-[#525866] mb-1">
+                      Pipeline Stage
+                    </label>
+                    <select
+                      id="lead-stage"
+                      value={form.stage}
+                      onChange={(e) => {
+                        const next = e.target.value as LeadStage;
+                        setForm({
+                          ...form,
+                          stage: next,
+                          probability: String(getDefaultProbabilityForStage(next)),
+                        });
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                    >
+                      {PIPELINE_STAGES.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="lead-title" className="block text-xs font-medium text-[#525866] mb-1">
+                      Opportunity / Campaign Label (optional)
+                    </label>
+                    <input
+                      id="lead-title"
+                      type="text"
+                      value={form.title}
+                      onChange={(e) => setForm({ ...form, title: e.target.value })}
+                      placeholder="Auto-fills from Business Name & Service if blank"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="sm:col-span-2">
+                    <label htmlFor="lead-website" className="block text-xs font-medium text-[#525866] mb-1">
+                      Website
+                    </label>
+                    <input
+                      id="lead-website"
+                      type="text"
+                      value={form.website}
+                      onChange={(e) => setForm({ ...form, website: e.target.value })}
+                      placeholder="https://example.com"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-ig" className="block text-xs font-medium text-[#525866] mb-1">
+                      Instagram (IG)
+                    </label>
+                    <input
+                      id="lead-ig"
+                      type="text"
+                      value={form.socialIg}
+                      onChange={(e) => setForm({ ...form, socialIg: e.target.value })}
+                      placeholder="@handle or URL"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-fb" className="block text-xs font-medium text-[#525866] mb-1">
+                      Facebook (FB)
+                    </label>
+                    <input
+                      id="lead-fb"
+                      type="text"
+                      value={form.socialFb}
+                      onChange={(e) => setForm({ ...form, socialFb: e.target.value })}
+                      placeholder="Page URL or handle"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-gmb" className="block text-xs font-medium text-[#525866] mb-1">
+                      Google My Business (GMB)
+                    </label>
+                    <input
+                      id="lead-gmb"
+                      type="text"
+                      value={form.socialGmb}
+                      onChange={(e) => setForm({ ...form, socialGmb: e.target.value })}
+                      placeholder="Maps / GMB profile link"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-ln" className="block text-xs font-medium text-[#525866] mb-1">
+                      LinkedIn (LN)
+                    </label>
+                    <input
+                      id="lead-ln"
+                      type="text"
+                      value={form.socialLn}
+                      onChange={(e) => setForm({ ...form, socialLn: e.target.value })}
+                      placeholder="LinkedIn profile / company URL"
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="lead-notes" className="block text-xs font-medium text-[#525866] mb-1">
+                      Brief / Notes
+                    </label>
+                    <textarea
+                      id="lead-notes"
+                      rows={4}
+                      value={form.notes}
+                      onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                      placeholder="Verification notes, call summary, budget context..."
+                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {formError && <p className="text-xs text-[#DC2626]">{formError}</p>}
+
+              <div className="pt-3 border-t border-[#E5E5E2] flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-4 py-2 text-sm font-medium text-[#0A0A0A] border border-[#D0D5DD] rounded-md hover:bg-[#F7F7F5]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md disabled:opacity-60"
+                >
+                  {saving
+                    ? 'Saving...'
+                    : editingLead
+                    ? 'Save changes'
+                    : form.recordType === 'lead'
+                    ? 'Create lead'
+                    : 'Create opportunity'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

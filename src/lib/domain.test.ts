@@ -1,0 +1,396 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  bucketTasksByDate,
+  buildInvoiceDocumentText,
+  buildMimeEmail,
+  calculateExecutiveSummary,
+  calculateFinanceSummary,
+  calculateLeadActivityProgress,
+  calculateOrderTotals,
+  calculatePipelineSummary,
+  calculateProjectStats,
+  calculateTeamStructureSummary,
+  calculateTeamWorkload,
+  evaluateWorkflowCondition,
+  FUNCTIONAL_TEAMS,
+  generateNextInvoiceNumber,
+  generateNextLeadCode,
+  generateNextOrderNumber,
+  getDefaultProbabilityForStage,
+  getFunctionalTeamMeta,
+  getLeadRecordType,
+  getMatchingWorkflows,
+  getSafeHttpUrl,
+  isTerminalInvoiceStatus,
+  LEAD_ACTIVITIES,
+  normalizeFunctionalTeam,
+  renderWorkflowTemplate,
+} from './domain';
+import type { AgencyTask, ApprovalItem, Expense, Invoice, Lead, Project, WorkflowRule } from '../types/crm';
+
+function makeLead(overrides: Partial<Lead>): Lead {
+  return {
+    id: 'l1',
+    title: 'Brand Refresh',
+    company: 'Kiran Studio',
+    contactName: 'Riya Patel',
+    contactEmail: 'riya@kiran.studio',
+    contactPhone: '',
+    expectedRevenue: 10000,
+    probability: 50,
+    stage: 'proposal',
+    source: 'Referral',
+    serviceType: 'Brand Identity & Strategy',
+    expectedCloseDate: '2026-12-30',
+    notes: '',
+    ownerId: 'u1',
+    ...overrides,
+  };
+}
+
+test('calculatePipelineSummary computes open, weighted, won, and win rate accurately', () => {
+  const leads: Lead[] = [
+    makeLead({ id: '1', stage: 'proposal', expectedRevenue: 10000, probability: 60 }),
+    makeLead({ id: '2', stage: 'negotiation', expectedRevenue: 20000, probability: 80 }),
+    makeLead({ id: '3', stage: 'won', expectedRevenue: 15000, probability: 100 }),
+    makeLead({ id: '4', stage: 'lost', expectedRevenue: 8000, probability: 0 }),
+  ];
+
+  const summary = calculatePipelineSummary(leads);
+  assert.equal(summary.totalDeals, 4);
+  assert.equal(summary.openDeals, 2);
+  assert.equal(summary.wonDeals, 1);
+  assert.equal(summary.lostDeals, 1);
+  assert.equal(summary.totalPipelineValue, 30000);
+  assert.equal(summary.weightedForecast, 22000);
+  assert.equal(summary.wonValue, 15000);
+  assert.equal(summary.winRatePercent, 50);
+});
+
+test('getDefaultProbabilityForStage maps terminal and active stages', () => {
+  assert.equal(getDefaultProbabilityForStage('won'), 100);
+  assert.equal(getDefaultProbabilityForStage('lost'), 0);
+  assert.equal(getDefaultProbabilityForStage('new'), 15);
+  assert.equal(getDefaultProbabilityForStage('negotiation'), 85);
+});
+
+test('calculateOrderTotals applies discount before tax and rounds cleanly', () => {
+  const totals = calculateOrderTotals(
+    [
+      { quantity: 2, unitPrice: 1500 },
+      { quantity: 1, unitPrice: 2000 },
+    ],
+    10,
+    18
+  );
+  assert.equal(totals.subtotal, 5000);
+  assert.equal(totals.discountAmount, 500);
+  assert.equal(totals.taxableAmount, 4500);
+  assert.equal(totals.taxAmount, 810);
+  assert.equal(totals.total, 5310);
+});
+
+test('generateNextOrderNumber increments highest existing sequence for year', () => {
+  assert.equal(generateNextOrderNumber([], 2026), 'SO-2026-001');
+  assert.equal(
+    generateNextOrderNumber(
+      [{ orderNumber: 'SO-2026-001' }, { orderNumber: 'SO-2026-009' }, { orderNumber: 'SO-2025-040' }],
+      2026
+    ),
+    'SO-2026-010'
+  );
+});
+
+test('workflow condition evaluation and template rendering work accurately', () => {
+  const baseRule: WorkflowRule = {
+    id: 'wf1',
+    name: 'High value follow-up',
+    description: '',
+    triggerEvent: 'lead_created',
+    conditionField: 'expectedRevenue',
+    conditionOperator: 'gte',
+    conditionValue: '15000',
+    actionType: 'create_task',
+    actionTitle: 'Schedule discovery with {{company}}',
+    actionTemplate: 'Deal {{title}} worth {{expectedRevenue}} moved to {{stage}}.',
+    enabled: true,
+    runCount: 0,
+    ownerId: 'u1',
+  };
+
+  assert.equal(evaluateWorkflowCondition(baseRule, { title: 'Website', expectedRevenue: 20000 }), true);
+  assert.equal(evaluateWorkflowCondition(baseRule, { title: 'Logo', expectedRevenue: 5000 }), false);
+  assert.equal(
+    getMatchingWorkflows([{ ...baseRule, enabled: false }], 'lead_created', { title: 'X', expectedRevenue: 50000 }).length,
+    0
+  );
+  assert.equal(
+    renderWorkflowTemplate(baseRule.actionTemplate, {
+      title: 'Web Redesign',
+      company: 'Kiran Studio',
+      expectedRevenue: 20000,
+      stage: 'proposal',
+    }),
+    'Deal Web Redesign worth 20000 moved to Proposal.'
+  );
+});
+
+test('bucketTasksByDate separates overdue, today, upcoming, and completed sorted by priority', () => {
+  const tasks: AgencyTask[] = [
+    { id: '1', title: 'Low today', description: '', dueDate: '2026-12-22', priority: 'low', status: 'todo', linkedLeadId: '', linkedOrderId: '', category: 'Follow-up', ownerId: 'u1' },
+    { id: '2', title: 'High today', description: '', dueDate: '2026-12-22', priority: 'high', status: 'todo', linkedLeadId: '', linkedOrderId: '', category: 'Call', ownerId: 'u1' },
+    { id: '3', title: 'Overdue', description: '', dueDate: '2026-12-20', priority: 'medium', status: 'in_progress', linkedLeadId: '', linkedOrderId: '', category: 'Proposal', ownerId: 'u1' },
+    { id: '4', title: 'Upcoming', description: '', dueDate: '2026-12-29', priority: 'high', status: 'todo', linkedLeadId: '', linkedOrderId: '', category: 'Review', ownerId: 'u1' },
+    { id: '5', title: 'Done', description: '', dueDate: '2026-12-20', priority: 'high', status: 'done', linkedLeadId: '', linkedOrderId: '', category: 'Admin', ownerId: 'u1' },
+  ];
+
+  const buckets = bucketTasksByDate(tasks, '2026-12-22');
+  assert.deepEqual(buckets.overdue.map((t) => t.id), ['3']);
+  assert.deepEqual(buckets.today.map((t) => t.id), ['2', '1']);
+  assert.deepEqual(buckets.upcoming.map((t) => t.id), ['4']);
+  assert.deepEqual(buckets.completed.map((t) => t.id), ['5']);
+});
+
+test('buildMimeEmail encodes safe base64url RFC 2822 headers without CRLF injection', () => {
+  const encoded = buildMimeEmail({
+    to: 'client@example.com\r\nBcc: evil@attacker.test',
+    subject: 'Proposal Ready\nFollow-up',
+    body: 'Hello from Akshar Digital',
+  });
+  const padded = encoded.replace(/-/g, '+').replace(/_/g, '/');
+  const decoded = Buffer.from(padded, 'base64').toString('utf8');
+  assert.ok(decoded.startsWith('To: client@example.com Bcc: evil@attacker.test\r\n'));
+  assert.ok(decoded.includes('Subject: Proposal Ready Follow-up\r\n'));
+  assert.ok(decoded.endsWith('\r\n\r\nHello from Akshar Digital'));
+});
+
+test('generateNextInvoiceNumber and isTerminalInvoiceStatus behave accurately', () => {
+  assert.equal(generateNextInvoiceNumber([], 2026), 'INV-2026-001');
+  assert.equal(
+    generateNextInvoiceNumber(
+      [{ invoiceNumber: 'INV-2026-002' }, { invoiceNumber: 'INV-2026-014' }, { invoiceNumber: 'INV-2025-099' }],
+      2026
+    ),
+    'INV-2026-015'
+  );
+  assert.equal(isTerminalInvoiceStatus('paid'), true);
+  assert.equal(isTerminalInvoiceStatus('void'), true);
+  assert.equal(isTerminalInvoiceStatus('partial'), false);
+  assert.equal(isTerminalInvoiceStatus('sent'), false);
+});
+
+test('calculateFinanceSummary excludes void invoices and computes net profit and margin', () => {
+  const invoices: Invoice[] = [
+    { id: '1', invoiceNumber: 'INV-2026-001', orderId: '', clientName: 'Acme', clientEmail: '', status: 'paid', currency: 'USD', amount: 10000, amountPaid: 10000, issueDate: '2026-12-01', dueDate: '2026-12-15', driveFileId: '', notes: '', ownerId: 'u1' },
+    { id: '2', invoiceNumber: 'INV-2026-002', orderId: '', clientName: 'Beta', clientEmail: '', status: 'partial', currency: 'USD', amount: 6000, amountPaid: 2000, issueDate: '2026-12-05', dueDate: '2026-12-20', driveFileId: '', notes: '', ownerId: 'u1' },
+    { id: '3', invoiceNumber: 'INV-2026-003', orderId: '', clientName: 'Gamma', clientEmail: '', status: 'overdue', currency: 'USD', amount: 4000, amountPaid: 0, issueDate: '2026-11-01', dueDate: '2026-11-15', driveFileId: '', notes: '', ownerId: 'u1' },
+    { id: '4', invoiceNumber: 'INV-2026-004', orderId: '', clientName: 'VoidCo', clientEmail: '', status: 'void', currency: 'USD', amount: 5000, amountPaid: 0, issueDate: '2026-12-01', dueDate: '2026-12-15', driveFileId: '', notes: '', ownerId: 'u1' },
+  ];
+  const expenses: Expense[] = [
+    { id: 'e1', title: 'Figma', vendor: 'Figma Inc', category: 'software', currency: 'USD', amount: 1500, date: '2026-12-02', status: 'approved', billable: false, clientName: '', notes: '', ownerId: 'u1' },
+    { id: 'e2', title: 'Video editor', vendor: 'Freelancer', category: 'freelancers', currency: 'USD', amount: 2500, date: '2026-12-08', status: 'reimbursed', billable: true, clientName: 'Acme', notes: '', ownerId: 'u1' },
+  ];
+
+  const summary = calculateFinanceSummary(invoices, expenses);
+  assert.equal(summary.totalInvoiced, 20000);
+  assert.equal(summary.totalCollected, 12000);
+  assert.equal(summary.outstandingReceivables, 8000);
+  assert.equal(summary.overdueAmount, 4000);
+  assert.equal(summary.totalExpenses, 4000);
+  assert.equal(summary.billableExpenses, 2500);
+  assert.equal(summary.netProfit, 8000);
+  assert.equal(summary.profitMarginPercent, 67);
+  assert.equal(summary.paidCount, 1);
+  assert.equal(summary.overdueCount, 1);
+});
+
+test('calculateProjectStats and calculateTeamWorkload ignore completed/on_hold for active workload', () => {
+  const projects: Project[] = [
+    { id: 'p1', name: 'Website', clientName: 'Acme', clientId: '', orderId: '', serviceType: 'Web', status: 'in_progress', assigneeName: 'Aarav Shah', dueDate: '2026-12-30', budget: 15000, hoursBudgeted: 80, hoursLogged: 30, progress: 50, notes: '', ownerId: 'u1' },
+    { id: 'p2', name: 'Brand Kit', clientName: 'Beta', clientId: '', orderId: '', serviceType: 'Brand', status: 'review', assigneeName: 'aarav shah', dueDate: '2026-12-28', budget: 5000, hoursBudgeted: 20, hoursLogged: 15, progress: 90, notes: '', ownerId: 'u1' },
+    { id: 'p3', name: 'Old Site', clientName: 'Gamma', clientId: '', orderId: '', serviceType: 'Web', status: 'completed', assigneeName: 'Aarav Shah', dueDate: '2026-11-10', budget: 10000, hoursBudgeted: 40, hoursLogged: 40, progress: 100, notes: '', ownerId: 'u1' },
+  ];
+
+  const stats = calculateProjectStats(projects);
+  assert.equal(stats.totalProjects, 3);
+  assert.equal(stats.activeProjects, 2);
+  assert.equal(stats.completedProjects, 1);
+  assert.equal(stats.totalBudget, 30000);
+  assert.equal(stats.totalHoursBudgeted, 140);
+  assert.equal(stats.totalHoursLogged, 85);
+  assert.equal(stats.averageProgressPercent, 80);
+
+  const workload = calculateTeamWorkload([{ id: 'm1', name: 'Aarav Shah', active: true }], projects);
+  assert.equal(workload.m1.activeProjectCount, 2);
+  assert.equal(workload.m1.assignedHoursBudgeted, 100);
+  assert.equal(workload.m1.assignedHoursLogged, 45);
+  assert.equal(workload.m1.remainingHours, 55);
+});
+
+test('buildInvoiceDocumentText includes invoice number, client, balance, and notes', () => {
+  const text = buildInvoiceDocumentText({
+    id: 'i1',
+    invoiceNumber: 'INV-2026-007',
+    orderId: 'o1',
+    clientName: 'Kiran Studio',
+    clientEmail: 'billing@kiran.studio',
+    status: 'sent',
+    currency: 'USD',
+    amount: 5000,
+    amountPaid: 1500,
+    issueDate: '2026-12-01',
+    dueDate: '2026-12-15',
+    driveFileId: '',
+    notes: 'Wire transfer Net 14',
+    ownerId: 'u1',
+  });
+  assert.ok(text.includes('INV-2026-007'));
+  assert.ok(text.includes('Kiran Studio'));
+  assert.ok(text.includes('Balance Due: $3,500'));
+  assert.ok(text.includes('Wire transfer Net 14'));
+});
+
+test('calculateExecutiveSummary matches Akshar OS CSV baseline and groups by ADCA, SB, SBS', () => {
+  const baseline = calculateExecutiveSummary({
+    tasks: [
+      { status: 'todo', dueDate: '2026-12-20', businessUnit: 'ADCA' },
+    ],
+    approvals: [],
+    invoices: [],
+    todayIso: '2026-12-22',
+  });
+  assert.equal(baseline.overall.taskCompletionRate, 0);
+  assert.equal(baseline.overall.overdueTasks, 1);
+  assert.equal(baseline.overall.pendingApprovals, 0);
+  assert.equal(baseline.overall.outstandingRevenue, 0);
+  assert.equal(baseline.byUnit.ADCA.completedTasks, 0);
+  assert.equal(baseline.byUnit.SB.completedTasks, 0);
+  assert.equal(baseline.byUnit.SBS.completedTasks, 0);
+
+  const approvals: Pick<ApprovalItem, 'status' | 'businessUnit'>[] = [
+    { status: 'pending', businessUnit: 'ADCA' },
+    { status: 'revision_requested', businessUnit: 'SB' },
+    { status: 'approved', businessUnit: 'SBS' },
+  ];
+  const populated = calculateExecutiveSummary({
+    tasks: [
+      { status: 'done', dueDate: '2026-12-20', businessUnit: 'ADCA' },
+      { status: 'todo', dueDate: '2026-12-19', businessUnit: 'SB' },
+      { status: 'done', dueDate: '2026-12-22', businessUnit: 'SBS' },
+    ],
+    approvals,
+    invoices: [
+      { status: 'sent', amount: 10000, amountPaid: 2500, businessUnit: 'ADCA' },
+      { status: 'paid', amount: 5000, amountPaid: 5000, businessUnit: 'SB' },
+      { status: 'void', amount: 9000, amountPaid: 0, businessUnit: 'SBS' },
+    ],
+    todayIso: '2026-12-22',
+  });
+  assert.equal(populated.overall.completedTasks, 2);
+  assert.equal(populated.overall.totalTasks, 3);
+  assert.equal(populated.overall.taskCompletionRate, 66.67);
+  assert.equal(populated.overall.overdueTasks, 1);
+  assert.equal(populated.overall.pendingApprovals, 2);
+  assert.equal(populated.overall.outstandingRevenue, 7500);
+  assert.equal(populated.byUnit.ADCA.outstandingRevenue, 7500);
+  assert.equal(populated.byUnit.SB.overdueTasks, 1);
+  assert.equal(populated.byUnit.SBS.completedTasks, 1);
+});
+
+test('FUNCTIONAL_TEAMS defines all 12 Akshar OS teams and calculates org summary accurately', () => {
+  assert.equal(FUNCTIONAL_TEAMS.length, 12);
+  assert.deepEqual(
+    FUNCTIONAL_TEAMS.map((t) => t.label),
+    [
+      'Founding Team',
+      'Operation Team',
+      'Marketing Team',
+      'Ads Team',
+      'Sales Team',
+      'Content Team',
+      'Video Team',
+      'Photo Team',
+      'Design Team',
+      'Finance Team',
+      'SurtieBhaiyo Team',
+      'SurtieBhaiyo Studios Team',
+    ]
+  );
+  assert.equal(getFunctionalTeamMeta('surtiebhaiyo').businessUnit, 'SB');
+  assert.equal(getFunctionalTeamMeta('surtiebhaiyo_studios').businessUnit, 'SBS');
+  assert.equal(getFunctionalTeamMeta('video').businessUnit, 'ADCA');
+
+  // Legacy department normalization
+  assert.equal(normalizeFunctionalTeam('creative'), 'design');
+  assert.equal(normalizeFunctionalTeam('strategy'), 'founding');
+  assert.equal(normalizeFunctionalTeam('accounts'), 'sales');
+  assert.equal(normalizeFunctionalTeam('operations'), 'operation');
+
+  const summary = calculateTeamStructureSummary({
+    members: [
+      { department: 'creative', active: true, weeklyCapacityHours: 40 },
+      { department: 'video', active: true, weeklyCapacityHours: 35 },
+      { department: 'surtiebhaiyo', active: false, weeklyCapacityHours: 40 },
+    ],
+    tasks: [
+      { status: 'todo', dueDate: '2026-12-20', functionalTeam: 'ads', businessUnit: 'ADCA' },
+      { status: 'todo', dueDate: '2026-12-25', businessUnit: 'SBS' },
+      { status: 'done', dueDate: '2026-12-20', functionalTeam: 'design', businessUnit: 'ADCA' },
+    ],
+    projects: [
+      { status: 'in_progress', functionalTeam: 'photo', businessUnit: 'ADCA' },
+      { status: 'completed', functionalTeam: 'photo', businessUnit: 'ADCA' },
+    ],
+    approvals: [
+      { status: 'pending', functionalTeam: 'finance', businessUnit: 'ADCA' },
+      { status: 'revision_requested', businessUnit: 'SB' },
+    ],
+    todayIso: '2026-12-22',
+  });
+
+  assert.equal(summary.design.activeMemberCount, 1);
+  assert.equal(summary.design.openTaskCount, 0);
+  assert.equal(summary.video.weeklyCapacityHours, 35);
+  assert.equal(summary.ads.openTaskCount, 1);
+  assert.equal(summary.ads.overdueTaskCount, 1);
+  assert.equal(summary.surtiebhaiyo_studios.openTaskCount, 1);
+  assert.equal(summary.photo.activeProjectCount, 1);
+  assert.equal(summary.finance.pendingApprovalCount, 1);
+  assert.equal(summary.surtiebhaiyo.pendingApprovalCount, 1);
+  assert.equal(summary.surtiebhaiyo.memberCount, 1);
+  assert.equal(summary.surtiebhaiyo.activeMemberCount, 0);
+});
+
+test('CRM leads support all 22 activities, code generation, conversion defaulting, and safe links', () => {
+  assert.equal(LEAD_ACTIVITIES.length, 22);
+  assert.equal(LEAD_ACTIVITIES[0].label, 'Lead Data Gathering & Verification');
+  assert.equal(LEAD_ACTIVITIES[21].label, 'Prepare Invoice & Collect Payment');
+
+  assert.equal(
+    generateNextLeadCode([{ leadCode: 'LD-2026-004' }, { leadCode: 'LD-2026-011' }]),
+    'LD-2026-012'
+  );
+  assert.equal(getLeadRecordType({ recordType: 'lead' }), 'lead');
+  assert.equal(getLeadRecordType({}), 'opportunity');
+
+  const prog = calculateLeadActivityProgress({
+    data_gathering: 'done',
+    outreach_whatsapp: 'done',
+    outreach_facebook: 'na',
+  });
+  assert.equal(prog.total, 22);
+  assert.equal(prog.done, 2);
+  assert.equal(prog.na, 1);
+  assert.equal(prog.pending, 19);
+  assert.equal(prog.nextPendingLabel, 'Outreach on Instagram');
+
+  assert.equal(getSafeHttpUrl('example.com'), 'https://example.com/');
+  assert.equal(getSafeHttpUrl('https://instagram.com/akshar'), 'https://instagram.com/akshar');
+  assert.equal(getSafeHttpUrl('javascript:alert(1)'), null);
+  assert.equal(getSafeHttpUrl('@akshar_digital'), null);
+});
+
+
+
+

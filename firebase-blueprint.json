@@ -1,0 +1,392 @@
+{
+  "entities": {
+    "Lead": {
+      "title": "Lead / Opportunity",
+      "description": "CRM pipeline opportunity or prospect for Akshar Digital Creative Agency.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contactEmail": { "type": "string", "maxLength": 160, "pattern": "^$|^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "expectedRevenue": { "type": "number" },
+        "probability": { "type": "number" },
+        "stage": {
+          "type": "string",
+          "enum": ["new", "qualified", "discovery", "proposal", "negotiation", "won", "lost"]
+        },
+        "source": { "type": "string", "maxLength": 60 },
+        "serviceType": { "type": "string", "maxLength": 80 },
+        "expectedCloseDate": { "type": "string", "maxLength": 32 },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "recordType": { "type": "string", "enum": ["lead", "opportunity"] },
+        "leadCode": { "type": "string", "maxLength": 40 },
+        "dateCreated": { "type": "string", "maxLength": 32 },
+        "leadOwner": { "type": "string", "maxLength": 100 },
+        "secondaryPhone": { "type": "string", "maxLength": 40 },
+        "website": { "type": "string", "maxLength": 300 },
+        "socialIg": { "type": "string", "maxLength": 300 },
+        "socialFb": { "type": "string", "maxLength": 300 },
+        "socialGmb": { "type": "string", "maxLength": 300 },
+        "socialLn": { "type": "string", "maxLength": 300 },
+        "convertedAt": { "type": "string", "maxLength": 32 },
+        "activities": { "type": "object", "description": "Bounded map of up to 22 CRM activity keys to pending/done/na status." },
+        "activityDates": { "type": "object", "description": "Bounded map of up to 22 CRM activity keys to ISO completion date strings." },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "title", "company", "contactName", "contactEmail", "contactPhone",
+        "expectedRevenue", "probability", "stage", "source", "serviceType",
+        "expectedCloseDate", "notes", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "SalesOrder": {
+      "title": "Sales Quotation / Order",
+      "description": "Agency quotation or confirmed sales order tied to a client and optional opportunity.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leadId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientEmail": { "type": "string", "maxLength": 160, "pattern": "^$|^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "sent", "confirmed", "invoiced", "cancelled"]
+        },
+        "currency": { "type": "string", "enum": ["USD", "INR", "EUR", "GBP"] },
+        "subtotal": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "total": { "type": "number" },
+        "lineItems": { "type": "array" },
+        "validUntil": { "type": "string", "maxLength": 32 },
+        "driveFileId": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "orderNumber", "leadId", "clientName", "clientEmail", "status", "currency",
+        "subtotal", "discountPercent", "taxPercent", "total", "lineItems",
+        "validUntil", "driveFileId", "notes", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "Task": {
+      "title": "My Day Task",
+      "description": "Personal or deal-linked follow-up task displayed in My Day.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "linkedLeadId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "linkedOrderId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "maxLength": 40 },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "functionalTeam": {
+          "type": "string",
+          "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
+        },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "title", "description", "dueDate", "priority", "status",
+        "linkedLeadId", "linkedOrderId", "category", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "WorkflowRule": {
+      "title": "Workflow Automation Rule",
+      "description": "Trigger-condition-action automation rule for CRM and Sales events.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "triggerEvent": {
+          "type": "string",
+          "enum": ["lead_created", "stage_changed", "quote_sent", "quote_confirmed", "meeting_scheduled"]
+        },
+        "conditionField": { "type": "string", "enum": ["none", "expectedRevenue", "stage", "source", "total"] },
+        "conditionOperator": { "type": "string", "enum": ["always", "gte", "lte", "equals"] },
+        "conditionValue": { "type": "string", "maxLength": 80 },
+        "actionType": {
+          "type": "string",
+          "enum": ["create_task", "log_message", "flag_priority"]
+        },
+        "actionTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actionTemplate": { "type": "string", "maxLength": 600 },
+        "enabled": { "type": "boolean" },
+        "runCount": { "type": "number" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "name", "description", "triggerEvent", "conditionField", "conditionOperator",
+        "conditionValue", "actionType", "actionTitle", "actionTemplate",
+        "enabled", "runCount", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "WorkflowLog": {
+      "title": "Workflow Execution Log",
+      "description": "Immutable record of an automated workflow execution.",
+      "type": "object",
+      "properties": {
+        "workflowId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workflowName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "triggerEvent": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "actionSummary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["executed", "skipped"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "workflowId", "workflowName", "triggerEvent", "targetTitle",
+        "actionSummary", "status", "ownerId", "createdAt"
+      ]
+    },
+    "AgencyMessage": {
+      "title": "Agency Chatter Message",
+      "description": "Internal agency note or automated chatter log entry tied to a deal, quotation, or general channel.",
+      "type": "object",
+      "properties": {
+        "channel": { "type": "string", "enum": ["general", "deals", "sales", "automation"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorEmail": { "type": "string", "maxLength": 160 },
+        "linkedLeadId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "linkedOrderId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "channel", "body", "authorName", "authorEmail",
+        "linkedLeadId", "linkedOrderId", "ownerId", "createdAt"
+      ]
+    },
+    "Client": {
+      "title": "Client Account",
+      "description": "Master client / company record for Akshar Digital Creative Agency.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "primaryContact": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160, "pattern": "^$|^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "phone": { "type": "string", "maxLength": 40 },
+        "industry": { "type": "string", "maxLength": 80 },
+        "retainerTier": { "type": "string", "enum": ["project", "growth", "enterprise", "advisory"] },
+        "taxId": { "type": "string", "maxLength": 60 },
+        "billingAddress": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["active", "prospect", "inactive"] },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "name", "primaryContact", "email", "phone", "industry",
+        "retainerTier", "taxId", "billingAddress", "status", "notes",
+        "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "Project": {
+      "title": "Agency Project",
+      "description": "Creative delivery project linked to a client or sales order.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "serviceType": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["planning", "in_progress", "review", "completed", "on_hold"] },
+        "assigneeName": { "type": "string", "maxLength": 100 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "budget": { "type": "number" },
+        "hoursBudgeted": { "type": "number" },
+        "hoursLogged": { "type": "number" },
+        "progress": { "type": "number" },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "functionalTeam": {
+          "type": "string",
+          "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
+        },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "name", "clientName", "clientId", "orderId", "serviceType",
+        "status", "assigneeName", "dueDate", "budget", "hoursBudgeted",
+        "hoursLogged", "progress", "notes", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Client Invoice",
+      "description": "Billing invoice generated from a sales order or created standalone.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientEmail": { "type": "string", "maxLength": 160, "pattern": "^$|^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "status": { "type": "string", "enum": ["draft", "sent", "partial", "paid", "overdue", "void"] },
+        "currency": { "type": "string", "enum": ["USD", "INR", "EUR", "GBP"] },
+        "amount": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "issueDate": { "type": "string", "maxLength": 32 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "driveFileId": { "type": "string", "maxLength": 160 },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "invoiceNumber", "orderId", "clientName", "clientEmail", "status",
+        "currency", "amount", "amountPaid", "issueDate", "dueDate",
+        "driveFileId", "notes", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Agency Expense",
+      "description": "Operational expense, ad spend, software, or contractor cost.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["software", "freelancers", "ad_spend", "production", "office", "travel", "other"] },
+        "currency": { "type": "string", "enum": ["USD", "INR", "EUR", "GBP"] },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "approved", "reimbursed"] },
+        "billable": { "type": "boolean" },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "title", "vendor", "category", "currency", "amount", "date",
+        "status", "billable", "clientName", "notes", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "TeamMember": {
+      "title": "Team Member",
+      "description": "Agency staff or contractor roster member for capacity planning.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160, "pattern": "^$|^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "role": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "department": {
+          "type": "string",
+          "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
+        },
+        "employmentType": { "type": "string", "enum": ["full_time", "part_time", "contractor"] },
+        "hourlyRate": { "type": "number" },
+        "weeklyCapacityHours": { "type": "number" },
+        "active": { "type": "boolean" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "name", "email", "role", "department", "employmentType",
+        "hourlyRate", "weeklyCapacityHours", "active", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "Approval": {
+      "title": "Pending Approval",
+      "description": "Sign-off item across ADCA, SB, and SBS business units tracked in Akshar OS.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "functionalTeam": {
+          "type": "string",
+          "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
+        },
+        "category": { "type": "string", "enum": ["creative", "budget", "proposal", "expense", "hiring", "client_asset"] },
+        "requestedBy": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "approverName": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "INR", "EUR", "GBP"] },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "revision_requested"] },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "title", "businessUnit", "category", "requestedBy", "approverName",
+        "amount", "currency", "dueDate", "status", "notes",
+        "ownerId", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Owner-scoped CRM opportunities and prospects."
+    },
+    "/salesOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/SalesOrder" },
+      "description": "Owner-scoped quotations and sales orders."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Owner-scoped My Day tasks and follow-ups."
+    },
+    "/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/WorkflowRule" },
+      "description": "Owner-scoped workflow automation rules."
+    },
+    "/workflowLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkflowLog" },
+      "description": "Immutable owner-scoped workflow execution audit logs."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AgencyMessage" },
+      "description": "Owner-scoped internal chatter notes and automated notifications."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Owner-scoped master client directory."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Owner-scoped agency creative delivery projects."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Owner-scoped client invoices and payment tracking."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Owner-scoped agency operational expenses."
+    },
+    "/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Owner-scoped agency team roster and capacity."
+    },
+    "/approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/Approval" },
+      "description": "Owner-scoped pending approvals across ADCA, SB, and SBS business units."
+    }
+  }
+}
