@@ -74,6 +74,8 @@ export const leadInputSchema = z.object({
   leadCode: z.string().trim().max(40).optional(),
   dateCreated: z.string().trim().max(32).optional(),
   leadOwner: z.string().trim().max(100).optional(),
+  assignedToUid: optionalIdSchema.optional(),
+  assignedToEmail: optionalEmailSchema.optional(),
   secondaryPhone: z.string().trim().max(40).optional(),
   website: z.string().trim().max(300).optional(),
   socialIg: z.string().trim().max(300).optional(),
@@ -206,6 +208,14 @@ export const teamMemberInputSchema = z.object({
   hourlyRate: z.number().finite().min(0, 'Hourly rate cannot be negative.').max(100_000),
   weeklyCapacityHours: z.number().finite().min(0).max(168),
   active: z.boolean(),
+  linkedUserId: optionalIdSchema.optional(),
+  employeeCode: z.string().trim().max(32).optional(),
+  managerName: z.string().trim().max(100).optional(),
+  joiningDate: z.string().trim().max(32).optional(),
+  workMode: z.enum(['office', 'remote', 'hybrid']).optional(),
+  phone: z.string().trim().max(40).optional(),
+  monthlySalary: z.number().finite().min(0).max(100_000_000).optional(),
+  notes: z.string().trim().max(1000).optional(),
 });
 
 export const approvalInputSchema = z.object({
@@ -246,4 +256,107 @@ export const leaveRequestInputSchema = z.object({
   businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
   functionalTeam: functionalTeamSchema,
   reason: z.string().trim().max(600),
+});
+
+export const leadActivityItemInputSchema = z.object({
+  leadId: z.string().trim().min(1, 'Select a lead.').max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  leadCode: z.string().trim().max(40),
+  company: z.string().trim().min(1).max(120),
+  leadTitle: z.string().trim().min(1).max(140),
+  title: z.string().trim().min(1, 'Activity title is required.').max(160),
+  activityType: z.enum([
+    'call',
+    'whatsapp',
+    'email',
+    'instagram',
+    'facebook',
+    'meeting',
+    'pitch_deck',
+    'quote',
+    'followup',
+    'task',
+    'other',
+  ]),
+  status: z.enum(['todo', 'in_progress', 'done', 'cancelled']),
+  assignedToUid: optionalIdSchema,
+  assignedToName: z.string().trim().max(100),
+  assignedToEmail: optionalEmailSchema,
+  dueDate: z.string().trim().max(32),
+  notes: z.string().trim().max(1000),
+  businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
+});
+
+export const notificationInputSchema = z.object({
+  channel: z.enum(['notification', 'inmail']),
+  category: z.enum([
+    'lead_assigned',
+    'activity_assigned',
+    'leave_update',
+    'timesheet_update',
+    'payroll_update',
+    'message',
+    'system',
+  ]),
+  title: z.string().trim().min(1, 'Subject / title is required.').max(160),
+  body: z.string().trim().min(1, 'Message cannot be empty.').max(2000),
+  recipientUid: optionalIdSchema,
+  recipientEmail: optionalEmailSchema,
+  recipientName: z.string().trim().max(100),
+  linkedLeadId: optionalIdSchema,
+  linkedActivityId: optionalIdSchema,
+});
+
+export const timesheetInputSchema = z.object({
+  userId: optionalIdSchema,
+  memberId: z.string().trim().min(1, 'Select a team member.').max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  memberName: z.string().trim().min(1).max(100),
+  date: z.string().trim().min(1, 'Date is required.').max(32),
+  source: z.enum(['shift', 'activity_timer', 'manual']),
+  workMode: z.enum(['office', 'remote', 'hybrid']),
+  checkInTime: z.string().trim().max(16),
+  checkOutTime: z.string().trim().max(16),
+  hours: z.number().finite().min(0, 'Hours cannot be negative.').max(24),
+  businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
+  functionalTeam: functionalTeamSchema,
+  notes: z.string().trim().max(600),
+});
+
+export const payrollInputSchema = z.object({
+  memberId: z.string().trim().min(1, 'Select an employee.').max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  memberName: z.string().trim().min(1).max(100),
+  employeeUid: optionalIdSchema,
+  month: z.string().trim().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM month format.'),
+  currency: z.enum(['USD', 'INR', 'EUR', 'GBP']),
+  baseSalary: z.number().finite().min(0).max(100_000_000),
+  workingDays: z.number().finite().min(1).max(31),
+  presentDays: z.number().finite().min(0).max(31),
+  paidLeaveDays: z.number().finite().min(0).max(31),
+  unpaidLeaveDays: z.number().finite().min(0).max(31),
+  absentDays: z.number().finite().min(0).max(31),
+  overtimeHours: z.number().finite().min(0).max(200),
+  allowances: z.number().finite().min(0).max(100_000_000),
+  deductions: z.number().finite().min(0).max(100_000_000),
+  status: z.enum(['draft', 'processed', 'paid']),
+  businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
+  functionalTeam: functionalTeamSchema,
+  notes: z.string().trim().max(600),
+});
+
+export const holidayInputSchema = z.object({
+  name: z.string().trim().min(1, 'Holiday name is required.').max(120),
+  date: z.string().trim().min(1, 'Date is required.').max(32),
+  type: z.enum(['public', 'company', 'optional']),
+  businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
+  notes: z.string().trim().max(400),
+});
+
+export const hrDocumentInputSchema = z.object({
+  memberId: z.string().trim().min(1, 'Select an employee.').max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  memberName: z.string().trim().min(1).max(100),
+  employeeUid: optionalIdSchema,
+  title: z.string().trim().min(1, 'Document title is required.').max(140),
+  docType: z.enum(['offer_letter', 'contract', 'nda', 'id_proof', 'policy', 'other']),
+  fileUrl: z.string().trim().max(500),
+  issuedDate: z.string().trim().max(32),
+  notes: z.string().trim().max(500),
 });

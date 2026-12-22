@@ -7,13 +7,18 @@ import {
   buildInvoiceDocumentText,
   buildLeadsCsv,
   buildMimeEmail,
+  buildSafeMailtoUrl,
+  buildTimesheetsCsv,
+  calculateAttendanceFromCheckInOut,
   calculateCrmOverviewStats,
   calculateExecutiveSummary,
   calculateFinanceSummary,
   calculateLeadActivityProgress,
+  calculateLeaveBalances,
   calculateLeaveDays,
   calculateMemberCrmWorkload,
   calculateOrderTotals,
+  calculatePayrollBreakdown,
   calculatePipelineSummary,
   calculateProjectStats,
   calculateTeamStructureSummary,
@@ -21,10 +26,12 @@ import {
   calculateWorkforceSummary,
   CRM_CSV_HEADERS,
   evaluateWorkflowCondition,
+  formatDurationSeconds,
   FUNCTIONAL_TEAMS,
   generateNextInvoiceNumber,
   generateNextLeadCode,
   generateNextOrderNumber,
+  getActivityElapsedSeconds,
   getDefaultProbabilityForStage,
   getFunctionalTeamMeta,
   getLeadRecordType,
@@ -34,6 +41,7 @@ import {
   LEAD_ACTIVITIES,
   normalizeFunctionalTeam,
   renderWorkflowTemplate,
+  TIMESHEET_CSV_HEADERS,
 } from './domain';
 import type {
   AgencyTask,
@@ -640,6 +648,151 @@ test('buildAttendanceCsv exports 9 headers with RFC 4180 escaping and formula ne
   assert.ok(lines[1].includes('SurtieBhaiyo Studios Team'));
   assert.ok(lines[1].includes('Half day'));
   assert.ok(lines[1].includes('"Shoot, ""Outdoor"""'));
+});
+
+test('calculateAttendanceFromCheckInOut classifies open shift, absent, half_day, remote, late, and present accurately', () => {
+  // Active open shift before grace cutoff
+  const openOnTime = calculateAttendanceFromCheckInOut({
+    checkInTime: '09:45',
+    checkOutTime: '',
+    workMode: 'office',
+  });
+  assert.equal(openOnTime.status, 'present');
+  assert.equal(openOnTime.isLate, false);
+
+  // Active open shift after 10:00 AM grace cutoff
+  const openLate = calculateAttendanceFromCheckInOut({
+    checkInTime: '10:20',
+    checkOutTime: '',
+    workMode: 'office',
+  });
+  assert.equal(openLate.status, 'late');
+  assert.equal(openLate.isLate, true);
+
+  // Very short shift (< 0.25h) -> absent
+  const shortShift = calculateAttendanceFromCheckInOut({
+    checkInTime: '09:30',
+    checkOutTime: '09:35',
+    workMode: 'office',
+    durationSeconds: 300,
+  });
+  assert.equal(shortShift.status, 'absent');
+
+  // Half day (< 7.5h)
+  const halfDay = calculateAttendanceFromCheckInOut({
+    checkInTime: '09:30',
+    checkOutTime: '14:00',
+    workMode: 'office',
+  });
+  assert.equal(halfDay.status, 'half_day');
+  assert.equal(halfDay.hoursWorked, 4.5);
+
+  // Remote full day (>= 7.5h)
+  const remoteFull = calculateAttendanceFromCheckInOut({
+    checkInTime: '10:30',
+    checkOutTime: '18:30',
+    workMode: 'remote',
+  });
+  assert.equal(remoteFull.status, 'remote');
+  assert.equal(remoteFull.hoursWorked, 8);
+  assert.equal(remoteFull.isLate, true);
+
+  // Office full day late
+  const lateFull = calculateAttendanceFromCheckInOut({
+    checkInTime: '10:15',
+    checkOutTime: '18:15',
+    workMode: 'office',
+  });
+  assert.equal(lateFull.status, 'late');
+  assert.equal(lateFull.hoursWorked, 8);
+
+  // Office full day on time
+  const presentFull = calculateAttendanceFromCheckInOut({
+    checkInTime: '09:30',
+    checkOutTime: '17:30',
+    workMode: 'office',
+  });
+  assert.equal(presentFull.status, 'present');
+  assert.equal(presentFull.hoursWorked, 8);
+  assert.equal(presentFull.isLate, false);
+});
+
+test('formatDurationSeconds and getActivityElapsedSeconds calculate live elapsed time cleanly', () => {
+  assert.equal(formatDurationSeconds(0), '00:00:00');
+  assert.equal(formatDurationSeconds(3665), '01:01:05');
+  assert.equal(formatDurationSeconds(-12), '00:00:00');
+
+  assert.equal(getActivityElapsedSeconds({ accumulatedSeconds: 120, timerStartedAtMs: null }, 50000), 120);
+  assert.equal(getActivityElapsedSeconds({ accumulatedSeconds: 60, timerStartedAtMs: 10000 }, 25000), 75);
+});
+
+test('calculateLeaveBalances deducts only approved non-unpaid leave requests for the member', () => {
+  const requests: LeaveRequest[] = [
+    { id: '1', memberId: 'm1', memberName: 'Meet', functionalTeam: 'sales', businessUnit: 'ADCA', leaveType: 'annual', startDate: '2026-12-01', endDate: '2026-12-03', days: 3, reason: 'Trip', status: 'approved', ownerId: 'u1' },
+    { id: '2', memberId: 'm1', memberName: 'Meet', functionalTeam: 'sales', businessUnit: 'ADCA', leaveType: 'annual', startDate: '2026-12-10', endDate: '2026-12-11', days: 2, reason: 'Pending', status: 'pending', ownerId: 'u1' },
+    { id: '3', memberId: 'm1', memberName: 'Meet', functionalTeam: 'sales', businessUnit: 'ADCA', leaveType: 'sick', startDate: '2026-12-05', endDate: '2026-12-05', days: 1, reason: 'Flu', status: 'rejected', ownerId: 'u1' },
+    { id: '4', memberId: 'm1', memberName: 'Meet', functionalTeam: 'sales', businessUnit: 'ADCA', leaveType: 'unpaid', startDate: '2026-12-06', endDate: '2026-12-06', days: 1, reason: 'Personal', status: 'approved', ownerId: 'u1' },
+    { id: '5', memberId: 'm2', memberName: 'Riya', functionalTeam: 'video', businessUnit: 'ADCA', leaveType: 'casual', startDate: '2026-12-07', endDate: '2026-12-07', days: 1, reason: 'Errand', status: 'approved', ownerId: 'u1' },
+  ];
+
+  const balances = calculateLeaveBalances('m1', requests);
+  assert.equal(balances.annual.used, 3);
+  assert.equal(balances.annual.remaining, 15);
+  assert.equal(balances.sick.used, 0);
+  assert.equal(balances.casual.used, 0);
+});
+
+test('calculatePayrollBreakdown prorates unpaid/absent days and applies overtime, allowances, and deductions', () => {
+  const result = calculatePayrollBreakdown({
+    baseSalary: 22000,
+    workingDays: 22,
+    unpaidLeaveDays: 1,
+    absentDays: 1,
+    overtimeHours: 5,
+    hourlyRate: 200,
+    allowances: 1500,
+    deductions: 500,
+  });
+  assert.equal(result.proratedDeduction, 2000);
+  assert.equal(result.overtimePay, 1000);
+  assert.equal(result.netPay, 22000);
+});
+
+test('buildSafeMailtoUrl encodes safely, strips CRLF, and rejects invalid emails', () => {
+  assert.equal(buildSafeMailtoUrl({ to: 'not-an-email', subject: 'Hi', body: 'Test' }), null);
+  assert.equal(buildSafeMailtoUrl({ to: '', subject: 'Hi', body: 'Test' }), null);
+
+  const url = buildSafeMailtoUrl({
+    to: 'team@akshardigital.com\r\n',
+    subject: 'Lead\r\nAssigned',
+    body: 'Line 1\r\nLine 2',
+  });
+  assert.ok(url?.startsWith('mailto:team%40akshardigital.com?subject=Lead%20Assigned&body=Line%201%0ALine%202'));
+});
+
+test('buildTimesheetsCsv exports 11 headers with formula neutralization', () => {
+  assert.equal(TIMESHEET_CSV_HEADERS.length, 11);
+  const csv = buildTimesheetsCsv([
+    {
+      date: '2026-12-22',
+      memberName: '=SUM(1,2)',
+      functionalTeam: 'ads',
+      source: 'activity_timer',
+      workMode: 'remote',
+      checkInTime: '10:00',
+      checkOutTime: '12:30',
+      hours: 2.5,
+      status: 'submitted',
+      activityTitle: 'Follow-Up, "Urgent"',
+      notes: '',
+    },
+  ]);
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].startsWith('Date,Member Name,Functional Team,Source,'));
+  assert.ok(lines[1].includes("'=SUM(1,2)"));
+  assert.ok(lines[1].includes('Ads Team'));
+  assert.ok(lines[1].includes('"Follow-Up, ""Urgent"""'));
 });
 
 

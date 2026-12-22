@@ -450,7 +450,28 @@
     },
     "/leaveRequests/{requestId}": {
       "schema": { "$ref": "#/entities/LeaveRequest" },
-      "description": "Owner-scoped leave and WFH requests for workforce members."
+      "description": "Leave and WFH requests shared between HR owner and employee."
+    },
+    "/users/{uid}": {
+      "description": "Connected Firebase Auth user directory linked to Workforce teamMembers."
+    },
+    "/leadActivities/{activityId}": {
+      "description": "Custom lead activities created per lead with assignee and live timer state."
+    },
+    "/notifications/{notificationId}": {
+      "description": "In-app notifications and internal In-Mail messages between workspace users."
+    },
+    "/timesheets/{entryId}": {
+      "description": "Check-in/check-out shift logs, activity timer logs, and manual timesheet entries."
+    },
+    "/payrollRecords/{recordId}": {
+      "description": "Monthly employee payroll records and payslip breakdowns."
+    },
+    "/hrHolidays/{holidayId}": {
+      "description": "Company holiday calendar visible across authenticated agency users."
+    },
+    "/hrDocuments/{docId}": {
+      "description": "Employee HR document links and records."
     }
   }
 }

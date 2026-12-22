@@ -1,311 +1,434 @@
-import { useMemo, useState } from 'react';
-import { Check, Minus, Search } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  calculateLeadActivityProgress,
-  getLeadRecordType,
+  Check,
+  Clock,
+  Mail,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  buildSafeMailtoUrl,
+  CUSTOM_ACTIVITY_STATUSES,
+  CUSTOM_ACTIVITY_TYPES,
+  formatDurationSeconds,
+  getActivityElapsedSeconds,
   LEAD_ACTIVITIES,
-  LEAD_ACTIVITY_GROUPS,
-  type LeadActivityMeta,
 } from '../lib/domain';
-import type { Lead, LeadActivityKey, LeadActivityStatus } from '../types/crm';
+import { leadActivityItemInputSchema } from '../lib/validation';
+import type {
+  CustomActivityStatus,
+  CustomActivityType,
+  Lead,
+  LeadActivityItem,
+} from '../types/crm';
+
+interface AssignableOption {
+  uid: string;
+  name: string;
+  email: string;
+}
 
 interface CrmActivitiesViewProps {
   leads: Lead[];
-  onUpdateLead: (
-    leadId: string,
-    data: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+  activities: LeadActivityItem[];
+  assignableUsers: AssignableOption[];
+  currentUserUid: string;
+  currentUserName: string;
+  onCreateActivity: (
+    data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+    notifyAssignee: boolean
   ) => Promise<void>;
+  onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
+  onStartTimer: (item: LeadActivityItem) => Promise<void>;
+  onStopTimer: (item: LeadActivityItem) => Promise<void>;
+  onDeleteActivity: (item: LeadActivityItem) => void;
 }
 
-export function CrmActivitiesView({ leads, onUpdateLead }: CrmActivitiesViewProps) {
+export function CrmActivitiesView({
+  leads,
+  activities,
+  assignableUsers,
+  currentUserUid,
+  currentUserName,
+  onCreateActivity,
+  onUpdateActivityStatus,
+  onStartTimer,
+  onStopTimer,
+  onDeleteActivity,
+}: CrmActivitiesViewProps) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const [search, setSearch] = useState('');
-  const [recordFilter, setRecordFilter] = useState<'all' | 'lead' | 'opportunity'>('all');
-  const [groupFilter, setGroupFilter] = useState<'all' | LeadActivityMeta['group']>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | LeadActivityStatus>('pending');
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'running'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | CustomActivityStatus>('all');
+  const [assigneeFilter, setAssigneeFilter] = useState('all');
+  const [showModal, setShowModal] = useState(false);
+  const [leadId, setLeadId] = useState('');
+  const [title, setTitle] = useState('');
+  const [activityType, setActivityType] = useState<CustomActivityType>('call');
+  const [assignedToUid, setAssignedToUid] = useState(currentUserUid);
+  const [dueDate, setDueDate] = useState(todayIso);
+  const [notes, setNotes] = useState('');
+  const [notifyAssignee, setNotifyAssignee] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const visibleSteps = useMemo(
-    () =>
-      groupFilter === 'all'
-        ? LEAD_ACTIVITIES
-        : LEAD_ACTIVITIES.filter((a) => a.group === groupFilter),
-    [groupFilter]
+  const hasRunning = useMemo(
+    () => activities.some((a) => typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0),
+    [activities]
   );
 
-  const filteredLeads = useMemo(() => {
+  useEffect(() => {
+    if (!hasRunning) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunning]);
+
+  const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return leads.filter((lead) => {
-      const kind = getLeadRecordType(lead);
-      if (recordFilter !== 'all' && kind !== recordFilter) return false;
-      if (!q) return true;
-      return (
-        lead.company.toLowerCase().includes(q) ||
-        lead.contactName.toLowerCase().includes(q) ||
-        (lead.leadCode || '').toLowerCase().includes(q) ||
-        (lead.leadOwner || '').toLowerCase().includes(q)
-      );
-    });
-  }, [leads, recordFilter, search]);
-
-  const rows = useMemo(() => {
-    const result: {
-      lead: Lead;
-      step: LeadActivityMeta;
-      status: LeadActivityStatus;
-      completedDate: string;
-    }[] = [];
-
-    for (const lead of filteredLeads) {
-      for (const step of visibleSteps) {
-        const status: LeadActivityStatus = lead.activities?.[step.key] ?? 'pending';
-        if (statusFilter !== 'all' && status !== statusFilter) continue;
-        result.push({
-          lead,
-          step,
-          status,
-          completedDate: lead.activityDates?.[step.key] || '',
-        });
-      }
-    }
-
-    return result;
-  }, [filteredLeads, visibleSteps, statusFilter]);
-
-  const summary = useMemo(() => {
-    let done = 0;
-    let na = 0;
-    let pending = 0;
-    for (const lead of leads) {
-      const p = calculateLeadActivityProgress(lead.activities);
-      done += p.done;
-      na += p.na;
-      pending += p.pending;
-    }
-    return { done, na, pending };
-  }, [leads]);
-
-  const handleToggle = async (
-    lead: Lead,
-    key: LeadActivityKey,
-    nextStatus: LeadActivityStatus
-  ) => {
-    const token = `${lead.id}:${key}`;
-    setBusyKey(token);
-    try {
-      const nextActivities = { ...(lead.activities ?? {}), [key]: nextStatus };
-      const nextDates = { ...(lead.activityDates ?? {}) };
-      if (nextStatus === 'done') {
-        nextDates[key] = todayIso;
-      } else {
-        delete nextDates[key];
-      }
-      await onUpdateLead(lead.id, {
-        activities: nextActivities,
-        activityDates: nextDates,
+    return [...activities]
+      .filter((a) => {
+        if (scopeFilter === 'mine' && a.assignedToUid !== currentUserUid) return false;
+        if (scopeFilter === 'running' && !a.timerStartedAtMs) return false;
+        if (statusFilter !== 'all' && a.status !== statusFilter) return false;
+        if (assigneeFilter !== 'all' && a.assignedToUid !== assigneeFilter) return false;
+        if (!q) return true;
+        return (
+          a.title.toLowerCase().includes(q) ||
+          a.company.toLowerCase().includes(q) ||
+          a.assignedToName.toLowerCase().includes(q) ||
+          a.leadCode.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aRun = a.timerStartedAtMs ? 1 : 0;
+        const bRun = b.timerStartedAtMs ? 1 : 0;
+        if (aRun !== bRun) return bRun - aRun;
+        return (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
       });
+  }, [activities, scopeFilter, statusFilter, assigneeFilter, search, currentUserUid]);
+
+  const totals = useMemo(() => {
+    const runningCount = activities.filter((a) => Boolean(a.timerStartedAtMs)).length;
+    const openCount = activities.filter((a) => a.status === 'todo' || a.status === 'in_progress').length;
+    const doneCount = activities.filter((a) => a.status === 'done').length;
+    const totalSeconds = activities.reduce((sum, a) => sum + getActivityElapsedSeconds(a, nowMs), 0);
+    return { runningCount, openCount, doneCount, totalSeconds };
+  }, [activities, nowMs]);
+
+  const openCreate = () => {
+    setFormError(null);
+    setLeadId(leads[0]?.id || '');
+    setTitle('');
+    setNotes('');
+    setDueDate(todayIso);
+    setAssignedToUid(currentUserUid);
+    setShowModal(true);
+  };
+
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    const parentLead = leads.find((l) => l.id === leadId);
+    if (!parentLead) {
+      setFormError('Select a lead to attach this activity to.');
+      return;
+    }
+    const assignee = assignableUsers.find((u) => u.uid === assignedToUid) ?? {
+      uid: currentUserUid,
+      name: currentUserName,
+      email: '',
+    };
+    const parsed = leadActivityItemInputSchema.safeParse({
+      leadId: parentLead.id,
+      leadCode: parentLead.leadCode || '',
+      company: parentLead.company,
+      leadTitle: parentLead.title,
+      title,
+      activityType,
+      status: 'todo',
+      assignedToUid: assignee.uid,
+      assignedToName: assignee.name,
+      assignedToEmail: assignee.email,
+      dueDate,
+      notes,
+      businessUnit: parentLead.businessUnit ?? 'ADCA',
+    });
+    if (!parsed.success) {
+      setFormError(parsed.error.issues[0]?.message || 'Check activity details.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await onCreateActivity(
+        {
+          ...parsed.data,
+          timerStartedAtMs: null,
+          accumulatedSeconds: 0,
+        },
+        notifyAssignee
+      );
+      setShowModal(false);
     } finally {
-      setBusyKey(null);
+      setSaving(false);
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#0A0A0A]">
-            22-Step Activity Tracker
+            Activities &amp; Timers
           </h1>
-          <p className="mt-1 text-sm text-[#687080] tabular-nums">
-            {summary.pending} pending · {summary.done} completed · {summary.na} N/A across{' '}
-            {leads.length} CRM record{leads.length === 1 ? '' : 's'}
+          <p className="mt-1 text-sm text-[#687080]">
+            Custom lead activities assigned across users — stopping a timer automatically logs to Timesheets.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openCreate}
+          disabled={leads.length === 0}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap disabled:opacity-50 self-start md:self-auto"
+        >
+          <Plus className="w-4 h-4" />
+          New activity
+        </button>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-xs font-medium text-[#687080]">Open activities</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+            {totals.openCount}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-xs font-medium text-[#687080]">Running timers</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-[#8A6D00] tabular-nums">
+            {totals.runningCount}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-xs font-medium text-[#687080]">Completed</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-[#15803D] tabular-nums">
+            {totals.doneCount}
+          </p>
+        </div>
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-xs font-medium text-[#687080]">Total logged time</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+            {formatDurationSeconds(totals.totalSeconds)}
           </p>
         </div>
       </div>
 
       {/* Filters */}
       <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
+        <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md">
+          {(
+            [
+              ['all', 'All'],
+              ['mine', 'Assigned to me'],
+              ['running', 'Active timers'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setScopeFilter(id)}
+              className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                scopeFilter === id
+                  ? 'bg-[#0A0A0A] text-white'
+                  : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         <div className="relative flex-1 min-w-[200px] max-w-xs">
-          <Search
-            className="w-4 h-4 text-[#687080] absolute left-3 top-1/2 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <label htmlFor="activity-search" className="sr-only">
-            Search activities
-          </label>
+          <Search className="w-4 h-4 text-[#687080] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
-            id="activity-search"
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search lead ID, business, owner..."
-            className="w-full pl-9 pr-3 py-1.5 text-sm border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45 focus:border-[#0A0A0A]"
+            placeholder="Search activity, lead, assignee..."
+            className="w-full pl-9 pr-3 py-1.5 text-sm border border-[#D0D5DD] rounded-md"
           />
         </div>
 
-        <label htmlFor="activity-record-filter" className="sr-only">
-          Filter record type
-        </label>
         <select
-          id="activity-record-filter"
-          value={recordFilter}
-          onChange={(e) => setRecordFilter(e.target.value as 'all' | 'lead' | 'opportunity')}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          aria-label="Filter by status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | CustomActivityStatus)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
-          <option value="all">Leads &amp; Opportunities</option>
-          <option value="lead">Leads only</option>
-          <option value="opportunity">Opportunities only</option>
-        </select>
-
-        <label htmlFor="activity-group-filter" className="sr-only">
-          Filter activity group
-        </label>
-        <select
-          id="activity-group-filter"
-          value={groupFilter}
-          onChange={(e) =>
-            setGroupFilter(e.target.value as 'all' | LeadActivityMeta['group'])
-          }
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
-        >
-          <option value="all">All 4 groups (22 steps)</option>
-          {LEAD_ACTIVITY_GROUPS.map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.label}
+          <option value="all">All statuses</option>
+          {CUSTOM_ACTIVITY_STATUSES.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.label}
             </option>
           ))}
         </select>
 
-        <label htmlFor="activity-status-filter" className="sr-only">
-          Filter status
-        </label>
         <select
-          id="activity-status-filter"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as 'all' | LeadActivityStatus)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          aria-label="Filter by assignee"
+          value={assigneeFilter}
+          onChange={(e) => setAssigneeFilter(e.target.value)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
-          <option value="pending">Pending</option>
-          <option value="done">Completed</option>
-          <option value="na">N/A</option>
-          <option value="all">All statuses</option>
+          <option value="all">All assignees</option>
+          {assignableUsers.map((u) => (
+            <option key={u.uid} value={u.uid}>
+              {u.name}
+            </option>
+          ))}
         </select>
       </div>
 
       {/* Table */}
-      <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
-        {leads.length === 0 ? (
-          <div className="py-16 px-6 text-center">
-            <h2 className="text-base font-semibold text-[#0A0A0A]">No CRM records yet</h2>
-            <p className="mt-1 text-sm text-[#687080]">
-              Add a lead to start tracking all 22 verification, outreach, follow-up, and closing steps.
-            </p>
-          </div>
-        ) : rows.length === 0 ? (
-          <div className="py-12 px-6 text-center text-sm text-[#687080]">
-            No activity items match your current filters.
-          </div>
-        ) : (
-          <table className="w-full text-left border-collapse min-w-[780px]">
+      {filtered.length === 0 ? (
+        <div className="bg-white border border-[#E5E5E2] rounded-lg py-14 px-6 text-center">
+          <Clock className="w-7 h-7 text-[#8A92A0] mx-auto" />
+          <p className="mt-2 text-sm font-semibold text-[#0A0A0A]">No activities found</p>
+          <p className="mt-1 text-xs text-[#687080]">
+            {leads.length === 0
+              ? 'Create a lead first, then attach custom activities to it.'
+              : 'Create an activity inside any lead or click "New activity" above to assign tasks and track time.'}
+          </p>
+        </div>
+      ) : (
+        <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
+          <table className="w-full text-left border-collapse min-w-[920px]">
             <thead>
-              <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080] bg-[#FAF9F7]">
-                <th className="py-3 px-4">Step</th>
-                <th className="py-3 px-4">Lead / Opportunity</th>
-                <th className="py-3 px-4">Owner / Unit</th>
+              <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080]">
+                <th className="py-3 px-4">Activity</th>
+                <th className="py-3 px-4">Lead / Company</th>
+                <th className="py-3 px-4">Assignee</th>
+                <th className="py-3 px-4">Due</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Mark</th>
+                <th className="py-3 px-4">Timer</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E5E2] text-sm">
-              {rows.slice(0, 150).map(({ lead, step, status, completedDate }) => {
-                const isDone = status === 'done';
-                const isNa = status === 'na';
-                const isBusy = busyKey === `${lead.id}:${step.key}`;
-                const kind = getLeadRecordType(lead);
+              {filtered.map((item) => {
+                const isRunning = Boolean(item.timerStartedAtMs);
+                const elapsed = getActivityElapsedSeconds(item, nowMs);
+                const isDone = item.status === 'done';
+                const statusMeta =
+                  CUSTOM_ACTIVITY_STATUSES.find((s) => s.id === item.status) ??
+                  CUSTOM_ACTIVITY_STATUSES[0];
+                const mailtoUrl = item.assignedToEmail
+                  ? buildSafeMailtoUrl({
+                      to: item.assignedToEmail,
+                      subject: `Activity Update: ${item.title} (${item.company})`,
+                      body: `Hi ${item.assignedToName},\n\nActivity: ${item.title}\nLead: ${item.company}\nDue: ${item.dueDate || '—'}\nTime logged: ${formatDurationSeconds(elapsed)}\nStatus: ${statusMeta.label}`,
+                    })
+                  : null;
 
                 return (
                   <tr
-                    key={`${lead.id}-${step.key}`}
-                    className="hover:bg-[#F7F7F5] transition-colors"
+                    key={item.id}
+                    className={isRunning ? 'bg-[#FFFDF2]' : 'hover:bg-[#F7F7F5]'}
                   >
                     <td className="py-3 px-4">
-                      <p className="text-xs font-medium text-[#0A0A0A]">
-                        <span className="font-mono text-[#687080] mr-1.5 tabular-nums">
-                          {String(step.order).padStart(2, '0')}.
-                        </span>
-                        {step.label}
+                      <p className={`font-medium ${isDone ? 'line-through text-[#687080]' : 'text-[#0A0A0A]'}`}>
+                        {item.title}
+                      </p>
+                      <p className="text-[11px] text-[#687080]">
+                        {CUSTOM_ACTIVITY_TYPES.find((t) => t.id === item.activityType)?.label ??
+                          item.activityType}
                       </p>
                     </td>
                     <td className="py-3 px-4">
-                      <p className="text-xs font-semibold text-[#0A0A0A]">
-                        {lead.company}
-                        <span className="ml-2 font-mono text-[10px] font-normal text-[#687080] uppercase">
-                          {kind}
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-[#687080]">
-                        {lead.leadCode ? `${lead.leadCode} · ` : ''}
-                        {lead.contactName}
+                      <p className="text-[#0A0A0A] font-medium">{item.company}</p>
+                      <p className="font-mono text-[10px] text-[#687080]">
+                        {item.leadCode || item.businessUnit}
                       </p>
                     </td>
-                    <td className="py-3 px-4 text-xs text-[#525866]">
-                      {lead.leadOwner || '—'}
-                      <span className="block font-mono text-[10px] text-[#687080]">
-                        {lead.businessUnit ?? 'ADCA'}
-                      </span>
+                    <td className="py-3 px-4 text-xs text-[#0A0A0A]">
+                      {item.assignedToName || 'Unassigned'}
+                      {mailtoUrl && (
+                        <a
+                          href={mailtoUrl}
+                          title={`Email ${item.assignedToName}`}
+                          className="ml-1.5 inline-flex align-middle text-[#687080] hover:text-[#0A0A0A]"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs text-[#525866] tabular-nums">
+                      {item.dueDate || '—'}
                     </td>
                     <td className="py-3 px-4">
                       <span
-                        className={`text-xs font-medium ${
-                          isDone
-                            ? 'text-[#15803D]'
-                            : isNa
-                            ? 'text-[#687080]'
-                            : 'text-[#8A6D00]'
-                        }`}
+                        className={`px-2 py-0.5 text-[11px] font-semibold rounded ${statusMeta.bgClass} ${statusMeta.textClass}`}
                       >
-                        {isDone
-                          ? completedDate
-                            ? `Done (${completedDate})`
-                            : 'Done'
-                          : isNa
-                          ? 'N/A'
-                          : 'Pending'}
+                        {statusMeta.label}
                       </span>
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        <span
+                          className={`font-mono text-xs font-semibold tabular-nums px-2 py-1 rounded ${
+                            isRunning ? 'bg-[#FECD04] text-[#0A0A0A]' : 'bg-[#F2F2EE] text-[#525866]'
+                          }`}
+                        >
+                          {formatDurationSeconds(elapsed)}
+                        </span>
+                        {!isDone && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void (isRunning ? onStopTimer(item) : onStartTimer(item))
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded ${
+                              isRunning
+                                ? 'bg-[#0A0A0A] text-white'
+                                : 'bg-white border border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5]'
+                            }`}
+                          >
+                            {isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                            {isRunning ? 'Stop' : 'Start'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={isBusy}
                           onClick={() =>
-                            void handleToggle(lead, step.key, isDone ? 'pending' : 'done')
+                            void onUpdateActivityStatus(item, isDone ? 'todo' : 'done')
                           }
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded transition-colors disabled:opacity-50 ${
+                          aria-label={isDone ? 'Mark pending' : 'Mark done'}
+                          className={`p-1.5 rounded border ${
                             isDone
-                              ? 'bg-[#DCFCE7] text-[#15803D]'
-                              : 'bg-[#F2F2EE] text-[#0A0A0A] hover:bg-[#FECD04]'
+                              ? 'bg-[#16A34A] border-[#16A34A] text-white'
+                              : 'border-[#D0D5DD] text-[#525866] hover:text-[#0A0A0A]'
                           }`}
                         >
-                          <Check className="w-3 h-3" />
-                          Done
+                          <Check className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void handleToggle(lead, step.key, isNa ? 'pending' : 'na')
-                          }
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded transition-colors disabled:opacity-50 ${
-                            isNa
-                              ? 'bg-[#0A0A0A] text-white'
-                              : 'text-[#687080] hover:bg-[#F2F2EE]'
-                          }`}
-                        >
-                          <Minus className="w-3 h-3" />
-                          N/A
-                        </button>
+                        {item.ownerId === currentUserUid && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteActivity(item)}
+                            aria-label={`Delete ${item.title}`}
+                            className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -313,13 +436,137 @@ export function CrmActivitiesView({ leads, onUpdateLead }: CrmActivitiesViewProp
               })}
             </tbody>
           </table>
-        )}
-        {rows.length > 150 && (
-          <p className="px-4 py-3 text-xs text-[#687080] border-t border-[#E5E5E2]">
-            Showing first 150 of {rows.length} matching activity items. Filter by group or search to narrow down.
-          </p>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* Create Activity Modal */}
+      {showModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0A]/45 px-4 py-6"
+        >
+          <div className="w-full max-w-lg bg-white border border-[#E5E5E2] rounded-lg p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E2]">
+              <h2 className="text-base font-semibold text-[#0A0A0A]">New lead activity</h2>
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="p-1 text-[#687080] hover:text-[#0A0A0A]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleCreate(e)} className="mt-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-[#525866] mb-1">Lead *</label>
+                <select
+                  value={leadId}
+                  onChange={(e) => setLeadId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                >
+                  {leads.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.company} {l.leadCode ? `(${l.leadCode})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#525866] mb-1">
+                  Activity title *
+                </label>
+                <input
+                  list="global-act-templates"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Pick a template or enter custom activity..."
+                  className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                />
+                <datalist id="global-act-templates">
+                  {LEAD_ACTIVITIES.map((s) => (
+                    <option key={s.key} value={s.label} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#525866] mb-1">Type</label>
+                  <select
+                    value={activityType}
+                    onChange={(e) => setActivityType(e.target.value as CustomActivityType)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                  >
+                    {CUSTOM_ACTIVITY_TYPES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#525866] mb-1">Due date</label>
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#525866] mb-1">Assign to</label>
+                <select
+                  value={assignedToUid}
+                  onChange={(e) => setAssignedToUid(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                >
+                  {assignableUsers.map((u) => (
+                    <option key={u.uid} value={u.uid}>
+                      {u.name} {u.email ? `(${u.email})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#525866] mb-1">Notes</label>
+                <textarea
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-[#525866]">
+                <input
+                  type="checkbox"
+                  checked={notifyAssignee}
+                  onChange={(e) => setNotifyAssignee(e.target.checked)}
+                />
+                Notify assignee in-app (and prepare email alert)
+              </label>
+              {formError && <p className="text-xs text-[#DC2626]">{formError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="px-4 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-[#0A0A0A] rounded-md disabled:opacity-60"
+                >
+                  {saving ? 'Saving...' : 'Create activity'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

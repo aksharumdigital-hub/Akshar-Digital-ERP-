@@ -1371,3 +1371,303 @@ export function buildAttendanceCsv(records: AttendanceRecord[]): string {
   return rows.join('\r\n');
 }
 
+// --- Custom Lead Activities, Timers, Check-In/Out Attendance, Timesheets, HRMS & Notifications ---
+
+export const CUSTOM_ACTIVITY_TYPES: { id: string; label: string }[] = [
+  { id: 'call', label: 'Cold / Follow-Up Call' },
+  { id: 'whatsapp', label: 'WhatsApp' },
+  { id: 'email', label: 'Email' },
+  { id: 'instagram', label: 'Instagram DM' },
+  { id: 'facebook', label: 'Facebook Message' },
+  { id: 'meeting', label: 'Meeting / Pitch' },
+  { id: 'pitch_deck', label: 'Pitch Deck' },
+  { id: 'quote', label: 'Quote / Proposal' },
+  { id: 'followup', label: 'Follow-Up' },
+  { id: 'task', label: 'Task / Verification' },
+  { id: 'other', label: 'Other' },
+];
+
+export const CUSTOM_ACTIVITY_STATUSES: {
+  id: 'todo' | 'in_progress' | 'done' | 'cancelled';
+  label: string;
+  textClass: string;
+  bgClass: string;
+}[] = [
+  { id: 'todo', label: 'To Do', textClass: 'text-[#525866]', bgClass: 'bg-[#F2F2EE]' },
+  { id: 'in_progress', label: 'In Progress', textClass: 'text-[#8A6D00]', bgClass: 'bg-[#FFF8D6]' },
+  { id: 'done', label: 'Done', textClass: 'text-[#15803D]', bgClass: 'bg-[#DCFCE7]' },
+  { id: 'cancelled', label: 'Cancelled', textClass: 'text-[#DC2626]', bgClass: 'bg-[#FEE2E2]' },
+];
+
+export const DEFAULT_LEAVE_ALLOWANCE: Record<LeaveType, number> = {
+  annual: 18,
+  sick: 10,
+  casual: 8,
+  wfh: 24,
+  unpaid: 365,
+};
+
+export function formatDurationSeconds(totalSeconds: number): string {
+  const safe = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatHoursCompact(hours: number): string {
+  const safe = Number.isFinite(hours) ? Math.max(0, hours) : 0;
+  const rounded = Math.round(safe * 100) / 100;
+  return `${rounded.toFixed(rounded % 1 === 0 ? 0 : 2)}h`;
+}
+
+export function getActivityElapsedSeconds(
+  activity: { accumulatedSeconds?: number; timerStartedAtMs?: number | null },
+  nowMs: number = Date.now()
+): number {
+  const base = Number.isFinite(activity.accumulatedSeconds)
+    ? Math.max(0, Number(activity.accumulatedSeconds))
+    : 0;
+  if (typeof activity.timerStartedAtMs === 'number' && activity.timerStartedAtMs > 0) {
+    return base + Math.max(0, Math.floor((nowMs - activity.timerStartedAtMs) / 1000));
+  }
+  return base;
+}
+
+export function parseTimeToMinutes(hhmm: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+/**
+ * Pure attendance calculation from Check-In and Check-Out times.
+ * Grace cutoff is 10:00 AM (600 mins) for marking 'late' on full-day office shifts.
+ */
+export function calculateAttendanceFromCheckInOut(params: {
+  checkInTime: string;
+  checkOutTime: string;
+  workMode: 'office' | 'remote' | 'hybrid';
+  durationSeconds?: number;
+  graceCutoffTime?: string;
+}): { status: AttendanceStatus; hoursWorked: number; isLate: boolean } {
+  let hoursWorked = 0;
+  if (typeof params.durationSeconds === 'number' && Number.isFinite(params.durationSeconds)) {
+    hoursWorked = Math.max(0, Math.min(24, params.durationSeconds / 3600));
+  } else {
+    const inMin = parseTimeToMinutes(params.checkInTime);
+    const outMin = parseTimeToMinutes(params.checkOutTime);
+    if (inMin !== null && outMin !== null && outMin >= inMin) {
+      hoursWorked = Math.min(24, (outMin - inMin) / 60);
+    }
+  }
+  hoursWorked = Math.round(hoursWorked * 100) / 100;
+
+  const inMin = parseTimeToMinutes(params.checkInTime);
+  const cutoffMin = parseTimeToMinutes(params.graceCutoffTime ?? '10:00') ?? 600;
+  const isLate = inMin !== null && inMin > cutoffMin;
+
+  if (!params.checkOutTime && hoursWorked === 0) {
+    // Active open shift right after check-in
+    const status: AttendanceStatus =
+      params.workMode === 'remote' ? 'remote' : isLate ? 'late' : 'present';
+    return { status, hoursWorked: 0, isLate };
+  }
+
+  if (hoursWorked < 0.25) {
+    return { status: 'absent', hoursWorked, isLate };
+  }
+  if (hoursWorked < 7.5) {
+    return { status: 'half_day', hoursWorked, isLate };
+  }
+  if (params.workMode === 'remote') {
+    return { status: 'remote', hoursWorked, isLate };
+  }
+  if (isLate) {
+    return { status: 'late', hoursWorked, isLate };
+  }
+  return { status: 'present', hoursWorked, isLate };
+}
+
+export function calculateLeaveBalances(
+  memberId: string,
+  leaveRequests: LeaveRequest[]
+): Record<Exclude<LeaveType, 'unpaid'>, { allowance: number; used: number; remaining: number }> {
+  const used: Record<Exclude<LeaveType, 'unpaid'>, number> = {
+    annual: 0,
+    sick: 0,
+    casual: 0,
+    wfh: 0,
+  };
+  for (const lv of leaveRequests) {
+    if (lv.memberId !== memberId || lv.status !== 'approved') continue;
+    if (lv.leaveType === 'unpaid') continue;
+    used[lv.leaveType] += Number.isFinite(lv.days) ? Math.max(0, lv.days) : 0;
+  }
+  return {
+    annual: {
+      allowance: DEFAULT_LEAVE_ALLOWANCE.annual,
+      used: used.annual,
+      remaining: Math.max(0, DEFAULT_LEAVE_ALLOWANCE.annual - used.annual),
+    },
+    sick: {
+      allowance: DEFAULT_LEAVE_ALLOWANCE.sick,
+      used: used.sick,
+      remaining: Math.max(0, DEFAULT_LEAVE_ALLOWANCE.sick - used.sick),
+    },
+    casual: {
+      allowance: DEFAULT_LEAVE_ALLOWANCE.casual,
+      used: used.casual,
+      remaining: Math.max(0, DEFAULT_LEAVE_ALLOWANCE.casual - used.casual),
+    },
+    wfh: {
+      allowance: DEFAULT_LEAVE_ALLOWANCE.wfh,
+      used: used.wfh,
+      remaining: Math.max(0, DEFAULT_LEAVE_ALLOWANCE.wfh - used.wfh),
+    },
+  };
+}
+
+export function calculatePayrollBreakdown(params: {
+  baseSalary: number;
+  workingDays: number;
+  unpaidLeaveDays: number;
+  absentDays: number;
+  overtimeHours: number;
+  hourlyRate: number;
+  allowances: number;
+  deductions: number;
+}): { proratedDeduction: number; overtimePay: number; netPay: number } {
+  const base = Math.max(0, Number.isFinite(params.baseSalary) ? params.baseSalary : 0);
+  const workDays = Math.max(1, Number.isFinite(params.workingDays) ? params.workingDays : 22);
+  const unpaid = Math.max(0, Number.isFinite(params.unpaidLeaveDays) ? params.unpaidLeaveDays : 0);
+  const absent = Math.max(0, Number.isFinite(params.absentDays) ? params.absentDays : 0);
+  const otHours = Math.max(0, Number.isFinite(params.overtimeHours) ? params.overtimeHours : 0);
+  const rate = Math.max(0, Number.isFinite(params.hourlyRate) ? params.hourlyRate : 0);
+  const allowances = Math.max(0, Number.isFinite(params.allowances) ? params.allowances : 0);
+  const deductions = Math.max(0, Number.isFinite(params.deductions) ? params.deductions : 0);
+
+  const dayRate = base / workDays;
+  const proratedDeduction = Math.round(Math.min(base, (unpaid + absent) * dayRate) * 100) / 100;
+  const overtimePay = Math.round(otHours * rate * 100) / 100;
+  const netPay = Math.max(
+    0,
+    Math.round((base - proratedDeduction + overtimePay + allowances - deductions) * 100) / 100
+  );
+  return { proratedDeduction, overtimePay, netPay };
+}
+
+export function buildPayslipText(record: {
+  memberName: string;
+  month: string;
+  currency: CurrencyCode;
+  baseSalary: number;
+  workingDays: number;
+  presentDays: number;
+  paidLeaveDays: number;
+  unpaidLeaveDays: number;
+  absentDays: number;
+  overtimeHours: number;
+  allowances: number;
+  deductions: number;
+  netPay: number;
+  status: string;
+  functionalTeam: FunctionalTeam;
+  notes: string;
+}): string {
+  const teamLabel = getFunctionalTeamMeta(record.functionalTeam).label;
+  return [
+    'AKSHAR DIGITAL CREATIVE AGENCY — PAYSLIP',
+    '========================================',
+    `Employee: ${record.memberName}`,
+    `Team: ${teamLabel}`,
+    `Pay Period: ${record.month}`,
+    `Status: ${record.status.toUpperCase()}`,
+    '',
+    'ATTENDANCE SUMMARY',
+    `Working Days: ${record.workingDays}`,
+    `Present Days: ${record.presentDays}`,
+    `Paid Leave: ${record.paidLeaveDays}`,
+    `Unpaid Leave: ${record.unpaidLeaveDays}`,
+    `Absent Days: ${record.absentDays}`,
+    `Overtime Hours: ${record.overtimeHours}`,
+    '',
+    'COMPENSATION BREAKDOWN',
+    `Base Salary: ${formatCurrency(record.baseSalary, record.currency)}`,
+    `Allowances: ${formatCurrency(record.allowances, record.currency)}`,
+    `Deductions: -${formatCurrency(record.deductions, record.currency)}`,
+    '----------------------------------------',
+    `NET PAY: ${formatCurrency(record.netPay, record.currency)}`,
+    record.notes ? `\nNotes: ${record.notes}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function buildSafeMailtoUrl(params: {
+  to: string;
+  subject: string;
+  body: string;
+}): string | null {
+  const cleanTo = params.to.replace(/[\r\n]/g, '').trim();
+  if (!cleanTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) return null;
+  const cleanSubject = params.subject.replace(/[\r\n]+/g, ' ').trim();
+  const cleanBody = params.body.replace(/\r\n/g, '\n').trim();
+  return `mailto:${encodeURIComponent(cleanTo)}?subject=${encodeURIComponent(cleanSubject)}&body=${encodeURIComponent(cleanBody)}`;
+}
+
+export const TIMESHEET_CSV_HEADERS: string[] = [
+  'Date',
+  'Member Name',
+  'Functional Team',
+  'Source',
+  'Work Mode',
+  'Check In',
+  'Check Out',
+  'Hours',
+  'Status',
+  'Activity',
+  'Notes',
+];
+
+export function buildTimesheetsCsv(
+  entries: {
+    date: string;
+    memberName: string;
+    functionalTeam: FunctionalTeam;
+    source: string;
+    workMode: string;
+    checkInTime: string;
+    checkOutTime: string;
+    hours: number;
+    status: string;
+    activityTitle: string;
+    notes: string;
+  }[]
+): string {
+  const rows: string[] = [TIMESHEET_CSV_HEADERS.map(escapeCsvCell).join(',')];
+  for (const e of entries) {
+    rows.push(
+      [
+        e.date,
+        e.memberName,
+        getFunctionalTeamMeta(e.functionalTeam).label,
+        e.source,
+        e.workMode,
+        e.checkInTime,
+        e.checkOutTime,
+        Number.isFinite(e.hours) ? e.hours : 0,
+        e.status,
+        e.activityTitle,
+        e.notes,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  return rows.join('\r\n');
+}
+

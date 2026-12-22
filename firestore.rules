@@ -75,9 +75,10 @@ service cloud.firestore {
           'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
           'expectedRevenue', 'probability', 'stage', 'source', 'serviceType',
           'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
-          'dateCreated', 'leadOwner', 'secondaryPhone', 'website', 'socialIg',
-          'socialFb', 'socialGmb', 'socialLn', 'convertedAt', 'activities',
-          'activityDates', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+          'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
+          'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
+          'socialLn', 'convertedAt', 'activities', 'activityDates', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 120
@@ -95,6 +96,8 @@ service cloud.firestore {
         && isOptionalString(data, 'leadCode', 40)
         && isOptionalString(data, 'dateCreated', 32)
         && isOptionalString(data, 'leadOwner', 100)
+        && (!('assignedToUid' in data) || isOptionalId(data.assignedToUid))
+        && (!('assignedToEmail' in data) || isOptionalEmail(data.assignedToEmail))
         && isOptionalString(data, 'secondaryPhone', 40)
         && isOptionalString(data, 'website', 300)
         && isOptionalString(data, 'socialIg', 300)
@@ -106,7 +109,6 @@ service cloud.firestore {
         && (!('activityDates' in data) || isValidLeadActivityMap(data.activityDates))
         && data.notes is string && data.notes.size() <= 2000
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -358,7 +360,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'email', 'role', 'department', 'employmentType',
-          'hourlyRate', 'weeklyCapacityHours', 'active', 'ownerId', 'createdAt', 'updatedAt'
+          'hourlyRate', 'weeklyCapacityHours', 'active',
+          'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
+          'workMode', 'phone', 'monthlySalary', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && isOptionalEmail(data.email)
@@ -372,10 +377,30 @@ service cloud.firestore {
         && data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 100000
         && data.weeklyCapacityHours is number && data.weeklyCapacityHours >= 0 && data.weeklyCapacityHours <= 168
         && data.active is bool
+        && (!('linkedUserId' in data) || isOptionalId(data.linkedUserId))
+        && isOptionalString(data, 'employeeCode', 32)
+        && isOptionalString(data, 'managerName', 100)
+        && isOptionalString(data, 'joiningDate', 32)
+        && (!('workMode' in data) || (data.workMode is string && data.workMode in ['office', 'remote', 'hybrid']))
+        && isOptionalString(data, 'phone', 40)
+        && (!('monthlySalary' in data) || (data.monthlySalary is number && data.monthlySalary >= 0 && data.monthlySalary <= 100000000))
+        && isOptionalString(data, 'notes', 1000)
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isTeamMemberEditableByCaller(data) {
+      return data.ownerId == request.auth.uid
+        || ('linkedUserId' in data && data.linkedUserId == request.auth.uid)
+        || (
+          (!('linkedUserId' in data) || data.linkedUserId == '')
+          && 'email' in data
+          && data.email is string
+          && data.email != ''
+          && request.auth.token.email is string
+          && data.email.lower() == request.auth.token.email.lower()
+        );
     }
 
     function isValidApproval(data) {
@@ -413,17 +438,20 @@ service cloud.firestore {
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'memberId', 'memberName', 'date', 'status', 'checkIn', 'checkOut',
-          'hoursWorked', 'businessUnit', 'functionalTeam', 'notes',
+          'memberId', 'memberName', 'memberUserId', 'date', 'status', 'checkIn', 'checkOut',
+          'hoursWorked', 'workMode', 'calculatedFromShift', 'businessUnit', 'functionalTeam', 'notes',
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.memberId)
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && (!('memberUserId' in data) || isOptionalId(data.memberUserId))
         && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
         && data.status is string && data.status in ['present', 'remote', 'half_day', 'late', 'absent', 'on_leave']
         && data.checkIn is string && data.checkIn.size() <= 16
         && data.checkOut is string && data.checkOut.size() <= 16
         && data.hoursWorked is number && data.hoursWorked >= 0 && data.hoursWorked <= 24
+        && (!('workMode' in data) || (data.workMode is string && data.workMode in ['office', 'remote', 'hybrid']))
+        && (!('calculatedFromShift' in data) || data.calculatedFromShift is bool)
         && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
         && data.functionalTeam is string && data.functionalTeam in [
           'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
@@ -431,7 +459,6 @@ service cloud.firestore {
         ]
         && data.notes is string && data.notes.size() <= 500
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -443,12 +470,13 @@ service cloud.firestore {
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'memberId', 'memberName', 'leaveType', 'startDate', 'endDate', 'days',
+          'memberId', 'memberName', 'memberUserId', 'leaveType', 'startDate', 'endDate', 'days',
           'status', 'businessUnit', 'functionalTeam', 'reason',
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.memberId)
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && (!('memberUserId' in data) || isOptionalId(data.memberUserId))
         && data.leaveType is string && data.leaveType in ['annual', 'sick', 'casual', 'wfh', 'unpaid']
         && data.startDate is string && data.startDate.size() >= 1 && data.startDate.size() <= 32
         && data.endDate is string && data.endDate.size() >= 1 && data.endDate.size() <= 32
@@ -461,7 +489,221 @@ service cloud.firestore {
         ]
         && data.reason is string && data.reason.size() <= 600
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceUser(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'role', 'functionalTeam', 'businessUnit',
+          'memberId', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'role', 'functionalTeam', 'businessUnit',
+          'memberId', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isOptionalEmail(data.email)
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 80
+        && data.functionalTeam is string && data.functionalTeam in [
+          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
+        ]
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && isOptionalId(data.memberId)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeadActivityItem(data) {
+      return data.keys().hasAll([
+          'leadId', 'leadCode', 'company', 'leadTitle', 'title', 'activityType',
+          'status', 'assignedToUid', 'assignedToName', 'assignedToEmail',
+          'dueDate', 'notes', 'timerStartedAtMs', 'accumulatedSeconds',
+          'businessUnit', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'leadId', 'leadCode', 'company', 'leadTitle', 'title', 'activityType',
+          'status', 'assignedToUid', 'assignedToName', 'assignedToEmail',
+          'dueDate', 'notes', 'timerStartedAtMs', 'accumulatedSeconds',
+          'businessUnit', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.leadId)
+        && data.leadCode is string && data.leadCode.size() <= 40
+        && data.company is string && data.company.size() >= 1 && data.company.size() <= 120
+        && data.leadTitle is string && data.leadTitle.size() >= 1 && data.leadTitle.size() <= 140
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.activityType is string && data.activityType in [
+          'call', 'whatsapp', 'email', 'instagram', 'facebook', 'meeting',
+          'pitch_deck', 'quote', 'followup', 'task', 'other'
+        ]
+        && data.status is string && data.status in ['todo', 'in_progress', 'done', 'cancelled']
+        && isOptionalId(data.assignedToUid)
+        && data.assignedToName is string && data.assignedToName.size() <= 100
+        && isOptionalEmail(data.assignedToEmail)
+        && data.dueDate is string && data.dueDate.size() <= 32
+        && data.notes is string && data.notes.size() <= 1000
+        && (data.timerStartedAtMs == null || (data.timerStartedAtMs is number && data.timerStartedAtMs > 0))
+        && data.accumulatedSeconds is number && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 36000000
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'channel', 'category', 'title', 'body', 'recipientUid', 'recipientEmail',
+          'recipientName', 'senderUid', 'senderName', 'senderEmail',
+          'linkedLeadId', 'linkedActivityId', 'read', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'channel', 'category', 'title', 'body', 'recipientUid', 'recipientEmail',
+          'recipientName', 'senderUid', 'senderName', 'senderEmail',
+          'linkedLeadId', 'linkedActivityId', 'read', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.channel is string && data.channel in ['notification', 'inmail']
+        && data.category is string && data.category in [
+          'lead_assigned', 'activity_assigned', 'leave_update',
+          'timesheet_update', 'payroll_update', 'message', 'system'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && isOptionalId(data.recipientUid)
+        && isOptionalEmail(data.recipientEmail)
+        && data.recipientName is string && data.recipientName.size() <= 100
+        && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() <= 100
+        && isOptionalEmail(data.senderEmail)
+        && isOptionalId(data.linkedLeadId)
+        && isOptionalId(data.linkedActivityId)
+        && data.read is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimesheetEntry(data) {
+      return data.keys().hasAll([
+          'userId', 'memberId', 'memberName', 'date', 'source', 'workMode',
+          'checkInIso', 'checkOutIso', 'checkInTime', 'checkOutTime',
+          'durationSeconds', 'hours', 'status', 'linkedLeadId', 'linkedActivityId',
+          'activityTitle', 'businessUnit', 'functionalTeam', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'memberId', 'memberName', 'date', 'source', 'workMode',
+          'checkInIso', 'checkOutIso', 'checkInTime', 'checkOutTime',
+          'durationSeconds', 'hours', 'status', 'linkedLeadId', 'linkedActivityId',
+          'activityTitle', 'businessUnit', 'functionalTeam', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isOptionalId(data.userId)
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
+        && data.source is string && data.source in ['shift', 'activity_timer', 'manual']
+        && data.workMode is string && data.workMode in ['office', 'remote', 'hybrid']
+        && data.checkInIso is string && data.checkInIso.size() <= 40
+        && data.checkOutIso is string && data.checkOutIso.size() <= 40
+        && data.checkInTime is string && data.checkInTime.size() <= 16
+        && data.checkOutTime is string && data.checkOutTime.size() <= 16
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.hours is number && data.hours >= 0 && data.hours <= 24
+        && data.status is string && data.status in ['open', 'submitted', 'approved', 'rejected']
+        && isOptionalId(data.linkedLeadId)
+        && isOptionalId(data.linkedActivityId)
+        && data.activityTitle is string && data.activityTitle.size() <= 160
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.functionalTeam is string && data.functionalTeam in [
+          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
+        ]
+        && data.notes is string && data.notes.size() <= 600
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayrollRecord(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'employeeUid', 'month', 'currency',
+          'baseSalary', 'workingDays', 'presentDays', 'paidLeaveDays',
+          'unpaidLeaveDays', 'absentDays', 'overtimeHours', 'allowances',
+          'deductions', 'netPay', 'status', 'businessUnit', 'functionalTeam',
+          'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'memberName', 'employeeUid', 'month', 'currency',
+          'baseSalary', 'workingDays', 'presentDays', 'paidLeaveDays',
+          'unpaidLeaveDays', 'absentDays', 'overtimeHours', 'allowances',
+          'deductions', 'netPay', 'status', 'businessUnit', 'functionalTeam',
+          'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && isOptionalId(data.employeeUid)
+        && data.month is string && data.month.matches('^\\d{4}-\\d{2}$')
+        && data.currency is string && data.currency in ['USD', 'INR', 'EUR', 'GBP']
+        && data.baseSalary is number && data.baseSalary >= 0 && data.baseSalary <= 100000000
+        && data.workingDays is number && data.workingDays >= 1 && data.workingDays <= 31
+        && data.presentDays is number && data.presentDays >= 0 && data.presentDays <= 31
+        && data.paidLeaveDays is number && data.paidLeaveDays >= 0 && data.paidLeaveDays <= 31
+        && data.unpaidLeaveDays is number && data.unpaidLeaveDays >= 0 && data.unpaidLeaveDays <= 31
+        && data.absentDays is number && data.absentDays >= 0 && data.absentDays <= 31
+        && data.overtimeHours is number && data.overtimeHours >= 0 && data.overtimeHours <= 200
+        && data.allowances is number && data.allowances >= 0 && data.allowances <= 100000000
+        && data.deductions is number && data.deductions >= 0 && data.deductions <= 100000000
+        && data.netPay is number && data.netPay >= 0 && data.netPay <= 200000000
+        && data.status is string && data.status in ['draft', 'processed', 'paid']
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.functionalTeam is string && data.functionalTeam in [
+          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
+        ]
+        && data.notes is string && data.notes.size() <= 600
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHrHoliday(data) {
+      return data.keys().hasAll([
+          'name', 'date', 'type', 'businessUnit', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'date', 'type', 'businessUnit', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
+        && data.type is string && data.type in ['public', 'company', 'optional']
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.notes is string && data.notes.size() <= 400
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHrDocument(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'employeeUid', 'title', 'docType',
+          'fileUrl', 'issuedDate', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'memberName', 'employeeUid', 'title', 'docType',
+          'fileUrl', 'issuedDate', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && isOptionalId(data.employeeUid)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.docType is string && data.docType in ['offer_letter', 'contract', 'nda', 'id_proof', 'policy', 'other']
+        && data.fileUrl is string && data.fileUrl.size() <= 500
+        && data.issuedDate is string && data.issuedDate.size() <= 32
+        && data.notes is string && data.notes.size() <= 500
+        && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -469,17 +711,24 @@ service cloud.firestore {
     // --- Collection Rules ---
 
     match /leads/{leadId} {
-      allow get: if isVerified() && isValidId(leadId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(leadId) && (
+        existing().ownerId == request.auth.uid
+        || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
+      );
       allow create: if isVerified()
         && isValidId(leadId)
         && isValidLead(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(leadId)
         && isValidLead(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid))
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -491,9 +740,9 @@ service cloud.firestore {
             'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
             'expectedRevenue', 'probability', 'stage', 'source', 'serviceType',
             'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
-            'dateCreated', 'leadOwner', 'secondaryPhone', 'website', 'socialIg',
-            'socialFb', 'socialGmb', 'socialLn', 'convertedAt', 'activities',
-            'activityDates', 'notes', 'updatedAt'
+            'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
+            'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
+            'socialLn', 'convertedAt', 'activities', 'activityDates', 'notes', 'updatedAt'
           ])
         );
       allow delete: if isVerified() && isValidId(leadId) && existing().ownerId == request.auth.uid;
@@ -706,25 +955,29 @@ service cloud.firestore {
     }
 
     match /teamMembers/{memberId} {
-      allow get: if isVerified() && isValidId(memberId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(memberId);
+      allow list: if isVerified();
       allow create: if isVerified()
         && isValidId(memberId)
         && isValidTeamMember(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(memberId)
         && isValidTeamMember(incoming())
-        && existing().ownerId == request.auth.uid
+        && isTeamMemberEditableByCaller(existing())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'email', 'role', 'department', 'employmentType',
-            'hourlyRate', 'weeklyCapacityHours', 'active', 'updatedAt'
+            'hourlyRate', 'weeklyCapacityHours', 'active',
+            'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
+            'workMode', 'phone', 'monthlySalary', 'notes', 'updatedAt'
           ])
         );
       allow delete: if isVerified() && isValidId(memberId) && existing().ownerId == request.auth.uid;
@@ -756,38 +1009,48 @@ service cloud.firestore {
     }
 
     match /attendance/{recordId} {
-      allow get: if isVerified() && isValidId(recordId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(recordId) && (
+        existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
+      );
       allow create: if isVerified()
         && isValidId(recordId)
         && isValidAttendanceRecord(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(recordId)
         && isValidAttendanceRecord(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid))
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'checkIn', 'checkOut', 'hoursWorked', 'notes', 'updatedAt'
+          'status', 'checkIn', 'checkOut', 'hoursWorked', 'workMode', 'calculatedFromShift', 'notes', 'updatedAt'
         ]);
       allow delete: if isVerified() && isValidId(recordId) && existing().ownerId == request.auth.uid;
     }
 
     match /leaveRequests/{requestId} {
-      allow get: if isVerified() && isValidId(requestId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(requestId) && (
+        existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
+      );
       allow create: if isVerified()
         && isValidId(requestId)
         && isValidLeaveRequest(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(requestId)
         && isValidLeaveRequest(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid))
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -798,6 +1061,164 @@ service cloud.firestore {
           ])
         );
       allow delete: if isVerified() && isValidId(requestId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{uid} {
+      allow get: if isVerified() && isValidId(uid);
+      allow list: if isVerified();
+      allow create: if isVerified()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidWorkspaceUser(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidWorkspaceUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /leadActivities/{activityId} {
+      allow get: if isVerified() && isValidId(activityId) && (
+        existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.assignedToUid == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(activityId)
+        && isValidLeadActivityItem(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(activityId)
+        && isValidLeadActivityItem(incoming())
+        && (existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(activityId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isVerified() && isValidId(notificationId) && (
+        existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.recipientUid == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && (existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(notificationId) && (
+        existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid
+      );
+    }
+
+    match /timesheets/{entryId} {
+      allow get: if isVerified() && isValidId(entryId) && (
+        existing().ownerId == request.auth.uid || existing().userId == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(entryId)
+        && isValidTimesheetEntry(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(entryId)
+        && isValidTimesheetEntry(incoming())
+        && (existing().ownerId == request.auth.uid || existing().userId == request.auth.uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(entryId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /payrollRecords/{recordId} {
+      allow get: if isVerified() && isValidId(recordId) && (
+        existing().ownerId == request.auth.uid || existing().employeeUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.employeeUid == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(recordId)
+        && isValidPayrollRecord(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(recordId)
+        && isValidPayrollRecord(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /hrHolidays/{holidayId} {
+      allow get: if isVerified() && isValidId(holidayId);
+      allow list: if isVerified();
+      allow create: if isVerified()
+        && isValidId(holidayId)
+        && isValidHrHoliday(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(holidayId)
+        && isValidHrHoliday(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(holidayId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /hrDocuments/{docId} {
+      allow get: if isVerified() && isValidId(docId) && (
+        existing().ownerId == request.auth.uid || existing().employeeUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.employeeUid == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(docId)
+        && isValidHrDocument(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(docId)
+        && isValidHrDocument(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(docId) && existing().ownerId == request.auth.uid;
     }
   }
 }

@@ -23,10 +23,11 @@ import {
 import {
   AGENCY_SERVICES,
   BUSINESS_UNITS,
-  calculateLeadActivityProgress,
   calculatePipelineSummary,
   formatCurrency,
+  formatDurationSeconds,
   generateNextLeadCode,
+  getActivityElapsedSeconds,
   getDefaultProbabilityForStage,
   getLeadRecordType,
   getSafeHttpUrl,
@@ -38,16 +39,27 @@ import { leadInputSchema } from '../lib/validation';
 import { LeadActivitiesPanel } from './LeadActivitiesPanel';
 import type {
   BusinessUnit,
+  CustomActivityStatus,
   Lead,
-  LeadActivityKey,
-  LeadActivityStatus,
+  LeadActivityItem,
   LeadRecordType,
   LeadStage,
 } from '../types/crm';
 
+export interface AssignableUserOption {
+  uid: string;
+  name: string;
+  email: string;
+  role?: string;
+}
+
 interface CrmModuleProps {
   leads: Lead[];
   allLeads?: Lead[];
+  leadActivities: LeadActivityItem[];
+  assignableUsers: AssignableUserOption[];
+  currentUserUid: string;
+  currentUserName: string;
   activeView: 'leads' | 'opportunities';
   onChangeView: (view: 'leads' | 'opportunities') => void;
   defaultUnit?: BusinessUnit;
@@ -55,6 +67,8 @@ interface CrmModuleProps {
   suggestedOwners?: string[];
   autoOpenCreate?: 'lead' | 'opportunity' | null;
   onClearAutoOpen?: () => void;
+  focusLeadId?: string | null;
+  onClearFocusLead?: () => void;
   onExportCsv: () => void;
   onCreateLead: (data: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateLead: (
@@ -63,6 +77,15 @@ interface CrmModuleProps {
   ) => Promise<void>;
   onMoveStage: (lead: Lead, nextStage: LeadStage) => Promise<void>;
   onDeleteLead: (lead: Lead) => void;
+  onCreateActivity: (
+    data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+    notifyAssignee: boolean
+  ) => Promise<void>;
+  onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
+  onStartTimer: (item: LeadActivityItem) => Promise<void>;
+  onStopTimer: (item: LeadActivityItem) => Promise<void>;
+  onReassignActivity: (item: LeadActivityItem, assignee: AssignableUserOption) => Promise<void>;
+  onDeleteActivity: (item: LeadActivityItem) => void;
 }
 
 const EMPTY_FORM = {
@@ -70,6 +93,8 @@ const EMPTY_FORM = {
   leadCode: '',
   dateCreated: '',
   leadOwner: '',
+  assignedToUid: '',
+  assignedToEmail: '',
   title: '',
   company: '',
   contactName: '',
@@ -94,6 +119,10 @@ const EMPTY_FORM = {
 export function CrmModule({
   leads,
   allLeads,
+  leadActivities,
+  assignableUsers,
+  currentUserUid,
+  currentUserName,
   activeView,
   onChangeView,
   defaultUnit = 'ADCA',
@@ -101,17 +130,26 @@ export function CrmModule({
   suggestedOwners = [],
   autoOpenCreate = null,
   onClearAutoOpen,
+  focusLeadId = null,
+  onClearFocusLead,
   onExportCsv,
   onCreateLead,
   onUpdateLead,
   onMoveStage,
   onDeleteLead,
+  onCreateActivity,
+  onUpdateActivityStatus,
+  onStartTimer,
+  onStopTimer,
+  onReassignActivity,
+  onDeleteActivity,
 }: CrmModuleProps) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const section = activeView;
   const setSection = onChangeView;
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [search, setSearch] = useState('');
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'created'>('all');
   const [stageFilter, setStageFilter] = useState<'all' | LeadStage>('all');
   const [ownerFilter, setOwnerFilter] = useState<string>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -148,9 +186,24 @@ export function CrmModule({
 
   const activeCollection = section === 'leads' ? rawLeads : opportunities;
 
+  const activityStatsByLead = useMemo(() => {
+    const map = new Map<string, { total: number; done: number; running: boolean; seconds: number }>();
+    for (const act of leadActivities) {
+      const prev = map.get(act.leadId) ?? { total: 0, done: 0, running: false, seconds: 0 };
+      prev.total += 1;
+      if (act.status === 'done') prev.done += 1;
+      if (act.timerStartedAtMs) prev.running = true;
+      prev.seconds += getActivityElapsedSeconds(act);
+      map.set(act.leadId, prev);
+    }
+    return map;
+  }, [leadActivities]);
+
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeCollection.filter((lead) => {
+      if (scopeFilter === 'mine' && lead.assignedToUid !== currentUserUid) return false;
+      if (scopeFilter === 'created' && lead.ownerId !== currentUserUid) return false;
       if (stageFilter !== 'all' && lead.stage !== stageFilter) return false;
       if (ownerFilter !== 'all' && (lead.leadOwner || '').trim() !== ownerFilter) return false;
       if (!q) return true;
@@ -164,7 +217,7 @@ export function CrmModule({
         lead.contactPhone.toLowerCase().includes(q)
       );
     });
-  }, [activeCollection, search, stageFilter, ownerFilter]);
+  }, [activeCollection, scopeFilter, currentUserUid, search, stageFilter, ownerFilter]);
 
   const summary = useMemo(() => calculatePipelineSummary(opportunities), [opportunities]);
 
@@ -197,6 +250,8 @@ export function CrmModule({
       leadCode: generateNextLeadCode(allLeads ?? leads),
       dateCreated: todayIso,
       leadOwner: defaultOwnerName,
+      assignedToUid: currentUserUid,
+      assignedToEmail: assignableUsers.find((u) => u.uid === currentUserUid)?.email || '',
       businessUnit: defaultUnit,
       stage: defaultStage,
       probability: String(getDefaultProbabilityForStage(defaultStage)),
@@ -211,6 +266,17 @@ export function CrmModule({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoOpenCreate]);
 
+  useEffect(() => {
+    if (!focusLeadId) return;
+    const match = (allLeads ?? leads).find((l) => l.id === focusLeadId);
+    if (match) {
+      setDrawerTab('activities');
+      setSelectedLead(match);
+    }
+    onClearFocusLead?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusLeadId]);
+
   const openEditModal = (lead: Lead) => {
     setEditingLead(lead);
     setFormError(null);
@@ -220,6 +286,8 @@ export function CrmModule({
       leadCode: lead.leadCode || '',
       dateCreated: lead.dateCreated || todayIso,
       leadOwner: lead.leadOwner || defaultOwnerName,
+      assignedToUid: lead.assignedToUid || '',
+      assignedToEmail: lead.assignedToEmail || '',
       title: lead.title,
       company: lead.company,
       contactName: lead.contactName,
@@ -278,24 +346,6 @@ export function CrmModule({
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleUpdateActivity = async (
-    lead: Lead,
-    key: LeadActivityKey,
-    status: LeadActivityStatus
-  ) => {
-    const nextActivities = { ...(lead.activities ?? {}), [key]: status };
-    const nextDates = { ...(lead.activityDates ?? {}) };
-    if (status === 'done') {
-      nextDates[key] = todayIso;
-    } else {
-      delete nextDates[key];
-    }
-    await onUpdateLead(lead.id, {
-      activities: nextActivities,
-      activityDates: nextDates,
-    });
   };
 
   const handleConvertToOpportunity = async (lead: Lead) => {
@@ -362,7 +412,7 @@ export function CrmModule({
           </h1>
           <p className="mt-1 text-sm text-[#687080] tabular-nums">
             {section === 'leads'
-              ? `${rawLeads.length} active lead${rawLeads.length === 1 ? '' : 's'} · Run outreach & 22-step checklist, then convert to Opportunity`
+              ? `${rawLeads.length} active lead${rawLeads.length === 1 ? '' : 's'} · Assign owners, create custom timed activities & convert to Opportunity`
               : `${summary.openDeals} open · ${formatCurrency(summary.totalPipelineValue, 'USD')} total · ${formatCurrency(summary.weightedForecast, 'USD')} weighted forecast`}
           </p>
         </div>
@@ -463,6 +513,17 @@ export function CrmModule({
               </option>
             ))}
           </select>
+
+          <select
+            aria-label="Filter by assignment scope"
+            value={scopeFilter}
+            onChange={(e) => setScopeFilter(e.target.value as 'all' | 'mine' | 'created')}
+            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          >
+            <option value="all">All visible</option>
+            <option value="mine">Assigned to me</option>
+            <option value="created">Created by me</option>
+          </select>
         </div>
 
         {section === 'opportunities' && (
@@ -519,7 +580,7 @@ export function CrmModule({
                   <th className="py-3 px-4">Source / Service</th>
                   <th className="py-3 px-4">Channels</th>
                   <th className="py-3 px-4 text-right">Est. Value</th>
-                  <th className="py-3 px-4">Activities (22)</th>
+                  <th className="py-3 px-4">Activities &amp; Time</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -532,7 +593,13 @@ export function CrmModule({
                   </tr>
                 ) : (
                   filteredRecords.map((lead) => {
-                    const prog = calculateLeadActivityProgress(lead.activities);
+                    const prog = activityStatsByLead.get(lead.id) ?? {
+                      total: 0,
+                      done: 0,
+                      running: false,
+                      seconds: 0,
+                    };
+                    const pct = prog.total > 0 ? Math.round((prog.done / prog.total) * 100) : 0;
                     const hasChannels = [
                       ['Web', lead.website],
                       ['IG', lead.socialIg],
@@ -619,13 +686,22 @@ export function CrmModule({
                           >
                             <CheckSquare className="w-3.5 h-3.5 text-[#525866]" />
                             <div>
-                              <span className="font-mono text-xs font-semibold text-[#0A0A0A] tabular-nums">
-                                {prog.done}/{prog.total - prog.na}
+                              <span
+                                className={`font-mono text-xs font-semibold tabular-nums ${
+                                  prog.running ? 'text-[#8A6D00]' : 'text-[#0A0A0A]'
+                                }`}
+                              >
+                                {prog.total === 0 ? 'Add' : `${prog.done}/${prog.total}`}
+                                {prog.seconds > 0 && (
+                                  <span className="ml-1 font-normal text-[#687080]">
+                                    · {formatDurationSeconds(prog.seconds)}
+                                  </span>
+                                )}
                               </span>
                               <div className="w-16 h-1 bg-[#E5E5E2] rounded-full overflow-hidden mt-0.5">
                                 <div
                                   className="h-full bg-[#FECD04]"
-                                  style={{ width: `${prog.percent}%` }}
+                                  style={{ width: `${pct}%` }}
                                 />
                               </div>
                             </div>
@@ -641,14 +717,16 @@ export function CrmModule({
                               Convert
                               <ArrowRight className="w-3 h-3" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteLead(lead)}
-                              aria-label={`Delete lead ${lead.company}`}
-                              className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {lead.ownerId === currentUserUid && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteLead(lead)}
+                                aria-label={`Delete lead ${lead.company}`}
+                                className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -708,7 +786,12 @@ export function CrmModule({
                       <p className="text-xs text-[#687080] px-1 py-4">No deals in {stage.label}.</p>
                     ) : (
                       stageLeads.map((lead) => {
-                        const prog = calculateLeadActivityProgress(lead.activities);
+                        const prog = activityStatsByLead.get(lead.id) ?? {
+                          total: 0,
+                          done: 0,
+                          running: false,
+                          seconds: 0,
+                        };
                         return (
                           <article
                             key={lead.id}
@@ -724,7 +807,8 @@ export function CrmModule({
                                   {lead.leadCode || lead.businessUnit || 'ADCA'}
                                 </span>
                                 <span className="font-mono text-[10px] text-[#525866] tabular-nums">
-                                  {prog.done}/{prog.total - prog.na} steps
+                                  {prog.done}/{prog.total} act.
+                                  {prog.seconds > 0 ? ` · ${formatDurationSeconds(prog.seconds)}` : ''}
                                 </span>
                               </div>
                               <h3 className="mt-1 text-sm font-semibold text-[#0A0A0A] leading-snug">
@@ -782,7 +866,12 @@ export function CrmModule({
             </thead>
             <tbody className="divide-y divide-[#E5E5E2] text-sm">
               {filteredRecords.map((lead) => {
-                const prog = calculateLeadActivityProgress(lead.activities);
+                const prog = activityStatsByLead.get(lead.id) ?? {
+                  total: 0,
+                  done: 0,
+                  running: false,
+                  seconds: 0,
+                };
                 return (
                   <tr key={lead.id} className="hover:bg-[#F7F7F5] transition-colors">
                     <td className="py-3 px-4 font-mono text-xs text-[#687080]">
@@ -822,21 +911,23 @@ export function CrmModule({
                         onClick={() => openDrawer(lead, 'activities')}
                         className="font-mono text-xs text-[#0A0A0A] underline underline-offset-2 tabular-nums"
                       >
-                        {prog.done}/{prog.total - prog.na}
+                        {prog.done}/{prog.total}
                       </button>
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
                       {formatCurrency(lead.expectedRevenue, 'USD')}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onDeleteLead(lead)}
-                        aria-label={`Delete opportunity ${lead.title}`}
-                        className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {lead.ownerId === currentUserUid && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLead(lead)}
+                          aria-label={`Delete opportunity ${lead.title}`}
+                          className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
@@ -916,7 +1007,7 @@ export function CrmModule({
                   drawerTab === 'activities' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
                 }`}
               >
-                Activities ({calculateLeadActivityProgress(activeSelected.activities).done}/22)
+                Activities ({activityStatsByLead.get(activeSelected.id)?.total ?? 0})
               </button>
             </div>
 
@@ -925,7 +1016,16 @@ export function CrmModule({
                 <LeadActivitiesPanel
                   lead={activeSelected}
                   isLeadRecord={getLeadRecordType(activeSelected) === 'lead'}
-                  onUpdateActivity={handleUpdateActivity}
+                  activities={leadActivities.filter((a) => a.leadId === activeSelected.id)}
+                  assignableUsers={assignableUsers}
+                  currentUserUid={currentUserUid}
+                  currentUserName={currentUserName}
+                  onCreateActivity={onCreateActivity}
+                  onUpdateActivityStatus={onUpdateActivityStatus}
+                  onStartTimer={onStartTimer}
+                  onStopTimer={onStopTimer}
+                  onReassignActivity={onReassignActivity}
+                  onDeleteActivity={onDeleteActivity}
                   onConvertToOpportunity={handleConvertToOpportunity}
                 />
               ) : (
@@ -1042,7 +1142,7 @@ export function CrmModule({
                           className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors"
                         >
                           <CheckSquare className="w-3.5 h-3.5" />
-                          Open 22-step activities
+                          Manage activities &amp; timer
                         </button>
                         <button
                           type="button"
@@ -1060,16 +1160,20 @@ export function CrmModule({
             </div>
 
             <div className="pt-4 border-t border-[#E5E5E2] flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  onDeleteLead(activeSelected);
-                  setSelectedLead(null);
-                }}
-                className="text-sm font-medium text-[#DC2626] hover:text-[#B91C1C]"
-              >
-                Delete
-              </button>
+              {activeSelected.ownerId === currentUserUid ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteLead(activeSelected);
+                    setSelectedLead(null);
+                  }}
+                  className="text-sm font-medium text-[#DC2626] hover:text-[#B91C1C]"
+                >
+                  Delete
+                </button>
+              ) : (
+                <span className="text-xs text-[#687080]">Assigned to you (managed by creator)</span>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1163,17 +1267,47 @@ export function CrmModule({
                   </div>
                   <div>
                     <label htmlFor="lead-owner" className="block text-xs font-medium text-[#525866] mb-1">
-                      Lead Owner
+                      Assign Lead Owner (Connected Users)
                     </label>
-                    <input
+                    <select
                       id="lead-owner"
-                      list="lead-owner-suggestions"
-                      type="text"
-                      value={form.leadOwner}
-                      onChange={(e) => setForm({ ...form, leadOwner: e.target.value })}
-                      placeholder="Owner name"
-                      className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
-                    />
+                      value={form.assignedToUid}
+                      onChange={(e) => {
+                        const selected = assignableUsers.find((u) => u.uid === e.target.value);
+                        if (selected) {
+                          setForm({
+                            ...form,
+                            assignedToUid: selected.uid,
+                            assignedToEmail: selected.email,
+                            leadOwner: selected.name,
+                          });
+                        } else {
+                          setForm({
+                            ...form,
+                            assignedToUid: '',
+                            assignedToEmail: '',
+                          });
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                    >
+                      <option value="">Unassigned / Custom</option>
+                      {assignableUsers.map((u) => (
+                        <option key={u.uid} value={u.uid}>
+                          {u.name} {u.email ? `(${u.email})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    {ownerSuggestions.length > 0 && !form.assignedToUid && (
+                      <input
+                        type="text"
+                        list="lead-owner-suggestions"
+                        value={form.leadOwner}
+                        onChange={(e) => setForm({ ...form, leadOwner: e.target.value })}
+                        placeholder="Custom owner name"
+                        className="mt-1.5 w-full px-3 py-1.5 text-xs border border-[#D0D5DD] rounded-md"
+                      />
+                    )}
                     {ownerSuggestions.length > 0 && (
                       <datalist id="lead-owner-suggestions">
                         {ownerSuggestions.map((name) => (

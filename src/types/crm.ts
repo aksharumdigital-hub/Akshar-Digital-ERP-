@@ -52,6 +52,8 @@ export interface Lead {
   leadCode?: string;
   dateCreated?: string;
   leadOwner?: string;
+  assignedToUid?: string;
+  assignedToEmail?: string;
   secondaryPhone?: string;
   website?: string;
   socialIg?: string;
@@ -339,6 +341,8 @@ export type Department = FunctionalTeam | LegacyDepartment;
 
 export type EmploymentType = 'full_time' | 'part_time' | 'contractor';
 
+export type WorkMode = 'office' | 'remote' | 'hybrid';
+
 export interface TeamMember {
   id: string;
   name: string;
@@ -349,6 +353,14 @@ export interface TeamMember {
   hourlyRate: number;
   weeklyCapacityHours: number;
   active: boolean;
+  linkedUserId?: string;
+  employeeCode?: string;
+  managerName?: string;
+  joiningDate?: string;
+  workMode?: WorkMode;
+  phone?: string;
+  monthlySalary?: number;
+  notes?: string;
   ownerId: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -396,11 +408,14 @@ export interface AttendanceRecord {
   id: string;
   memberId: string;
   memberName: string;
+  memberUserId?: string;
   date: string;
   status: AttendanceStatus;
   checkIn: string;
   checkOut: string;
   hoursWorked: number;
+  workMode?: WorkMode;
+  calculatedFromShift?: boolean;
   businessUnit: BusinessUnit;
   functionalTeam: FunctionalTeam;
   notes: string;
@@ -416,6 +431,7 @@ export interface LeaveRequest {
   id: string;
   memberId: string;
   memberName: string;
+  memberUserId?: string;
   leaveType: LeaveType;
   startDate: string;
   endDate: string;
@@ -429,10 +445,188 @@ export interface LeaveRequest {
   updatedAt?: unknown;
 }
 
+// --- Connected Users Directory ---
+
+export interface WorkspaceUser {
+  id: string; // matches Firebase Auth uid
+  uid: string;
+  displayName: string;
+  email: string;
+  role: string;
+  functionalTeam: FunctionalTeam;
+  businessUnit: BusinessUnit;
+  memberId: string;
+  active: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- Custom Lead Activities (Created, Not Pre-Assigned, with Assignee & Timer) ---
+
+export type CustomActivityType =
+  | 'call'
+  | 'whatsapp'
+  | 'email'
+  | 'instagram'
+  | 'facebook'
+  | 'meeting'
+  | 'pitch_deck'
+  | 'quote'
+  | 'followup'
+  | 'task'
+  | 'other';
+
+export type CustomActivityStatus = 'todo' | 'in_progress' | 'done' | 'cancelled';
+
+export interface LeadActivityItem {
+  id: string;
+  leadId: string;
+  leadCode: string;
+  company: string;
+  leadTitle: string;
+  title: string;
+  activityType: CustomActivityType;
+  status: CustomActivityStatus;
+  assignedToUid: string;
+  assignedToName: string;
+  assignedToEmail: string;
+  dueDate: string;
+  notes: string;
+  timerStartedAtMs: number | null;
+  accumulatedSeconds: number;
+  businessUnit: BusinessUnit;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- Notifications & Internal In-Mail ---
+
+export type NotificationChannel = 'notification' | 'inmail';
+export type NotificationCategory =
+  | 'lead_assigned'
+  | 'activity_assigned'
+  | 'leave_update'
+  | 'timesheet_update'
+  | 'payroll_update'
+  | 'message'
+  | 'system';
+
+export interface AppNotification {
+  id: string;
+  channel: NotificationChannel;
+  category: NotificationCategory;
+  title: string;
+  body: string;
+  recipientUid: string;
+  recipientEmail: string;
+  recipientName: string;
+  senderUid: string;
+  senderName: string;
+  senderEmail: string;
+  linkedLeadId: string;
+  linkedActivityId: string;
+  read: boolean;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- Check-In / Check-Out & Timesheets ---
+
+export type TimesheetSource = 'shift' | 'activity_timer' | 'manual';
+export type TimesheetStatus = 'open' | 'submitted' | 'approved' | 'rejected';
+
+export interface TimesheetEntry {
+  id: string;
+  userId: string;
+  memberId: string;
+  memberName: string;
+  date: string;
+  source: TimesheetSource;
+  workMode: WorkMode;
+  checkInIso: string;
+  checkOutIso: string;
+  checkInTime: string;
+  checkOutTime: string;
+  durationSeconds: number;
+  hours: number;
+  status: TimesheetStatus;
+  linkedLeadId: string;
+  linkedActivityId: string;
+  activityTitle: string;
+  businessUnit: BusinessUnit;
+  functionalTeam: FunctionalTeam;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- HRMS: Payroll, Holidays & Documents ---
+
+export type PayrollStatus = 'draft' | 'processed' | 'paid';
+
+export interface PayrollRecord {
+  id: string;
+  memberId: string;
+  memberName: string;
+  employeeUid: string;
+  month: string; // YYYY-MM
+  currency: CurrencyCode;
+  baseSalary: number;
+  workingDays: number;
+  presentDays: number;
+  paidLeaveDays: number;
+  unpaidLeaveDays: number;
+  absentDays: number;
+  overtimeHours: number;
+  allowances: number;
+  deductions: number;
+  netPay: number;
+  status: PayrollStatus;
+  businessUnit: BusinessUnit;
+  functionalTeam: FunctionalTeam;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface HrHoliday {
+  id: string;
+  name: string;
+  date: string;
+  type: 'public' | 'company' | 'optional';
+  businessUnit: BusinessUnit;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type HrDocumentType = 'offer_letter' | 'contract' | 'nda' | 'id_proof' | 'policy' | 'other';
+
+export interface HrDocument {
+  id: string;
+  memberId: string;
+  memberName: string;
+  employeeUid: string;
+  title: string;
+  docType: HrDocumentType;
+  fileUrl: string;
+  issuedDate: string;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type AppModuleId =
   | 'my-day'
   | 'crm'
   | 'workforce'
+  | 'notifications'
   | 'sales'
   | 'clients'
   | 'projects'
