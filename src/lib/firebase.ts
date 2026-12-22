@@ -1,83 +1,92 @@
 import { initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
-  GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const WORKSPACE_SCOPES = [
-  'https://www.googleapis.com/auth/calendar.events',
-  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
-  'https://www.googleapis.com/auth/meetings.space.created',
-  'https://www.googleapis.com/auth/meetings.space.readonly',
-  'https://www.googleapis.com/auth/gmail.readonly',
-  'https://www.googleapis.com/auth/gmail.send',
-  'https://www.googleapis.com/auth/drive.readonly',
-  'https://www.googleapis.com/auth/drive.file',
-] as const;
-
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-for (const scope of WORKSPACE_SCOPES) {
-  provider.addScope(scope);
-}
-provider.setCustomParameters({ prompt: 'select_account' });
-
-// Strictly in-memory OAuth access token cache — never stored in localStorage/sessionStorage.
-let isSigningIn = false;
-let cachedAccessToken: string | null = null;
-
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthSuccess?: (user: User) => void,
   onAuthFailure?: () => void
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure?.();
-      }
+      onAuthSuccess?.(user);
     } else {
-      cachedAccessToken = null;
       onAuthFailure?.();
     }
   });
 };
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Could not obtain Google Workspace access token. Please try again.');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
-  } finally {
-    isSigningIn = false;
-  }
+export const emailSignIn = async (
+  email: string,
+  password: string
+): Promise<{ user: User }> => {
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return { user: result.user };
 };
 
-export const getAccessToken = (): string | null => cachedAccessToken;
+export const emailSignUp = async (
+  fullName: string,
+  email: string,
+  password: string
+): Promise<{ user: User }> => {
+  const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const cleanName = fullName.trim();
+  if (cleanName) {
+    await updateProfile(result.user, { displayName: cleanName });
+    await result.user.reload();
+  }
+  return { user: auth.currentUser ?? result.user };
+};
 
-export const clearAccessToken = () => {
-  cachedAccessToken = null;
+export const sendResetEmail = async (email: string): Promise<void> => {
+  await sendPasswordResetEmail(auth, email.trim());
 };
 
 export const logout = async () => {
   await auth.signOut();
-  cachedAccessToken = null;
 };
+
+export function formatAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+
+  switch (code) {
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return 'Incorrect email or password. Please try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error. Check your internet connection and try again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method).';
+    default:
+      return error instanceof Error && error.message
+        ? 'Could not complete authentication. Please check your details and try again.'
+        : 'Authentication failed. Please try again.';
+  }
+}
 
 // Startup Firestore connectivity check (non-blocking)
 export async function testConnection(): Promise<void> {

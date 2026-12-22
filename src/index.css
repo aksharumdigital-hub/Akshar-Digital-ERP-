@@ -36,65 +36,6 @@
   }
 }
 
-/* Official Google Sign-In Material button styles */
-.gsi-material-button {
-  -moz-user-select: none;
-  -webkit-user-select: none;
-  -ms-user-select: none;
-  -webkit-appearance: none;
-  background-color: #FFFFFF;
-  background-image: none;
-  border: 1px solid #141414;
-  border-radius: 6px;
-  box-sizing: border-box;
-  color: #0A0A0A;
-  cursor: pointer;
-  font-family: var(--font-sans);
-  font-size: 14px;
-  font-weight: 600;
-  height: 46px;
-  letter-spacing: 0.005em;
-  outline: none;
-  overflow: hidden;
-  padding: 0 20px;
-  position: relative;
-  text-align: center;
-  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
-  vertical-align: middle;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.gsi-material-button:hover:not(:disabled) {
-  background-color: #FFF8D6;
-  border-color: #0A0A0A;
-}
-
-.gsi-material-button:focus-visible {
-  outline: 2px solid #FECD04;
-  outline-offset: 2px;
-}
-
-.gsi-material-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-.gsi-material-button-content-wrapper {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
-
-.gsi-material-button-icon {
-  height: 18px;
-  width: 18px;
-  min-width: 18px;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   bucketTasksByDate,
   buildInvoiceDocumentText,
+  buildLeadsCsv,
   buildMimeEmail,
+  calculateCrmOverviewStats,
   calculateExecutiveSummary,
   calculateFinanceSummary,
   calculateLeadActivityProgress,
@@ -12,6 +14,7 @@ import {
   calculateProjectStats,
   calculateTeamStructureSummary,
   calculateTeamWorkload,
+  CRM_CSV_HEADERS,
   evaluateWorkflowCondition,
   FUNCTIONAL_TEAMS,
   generateNextInvoiceNumber,
@@ -389,6 +392,102 @@ test('CRM leads support all 22 activities, code generation, conversion defaultin
   assert.equal(getSafeHttpUrl('https://instagram.com/akshar'), 'https://instagram.com/akshar');
   assert.equal(getSafeHttpUrl('javascript:alert(1)'), null);
   assert.equal(getSafeHttpUrl('@akshar_digital'), null);
+});
+
+test('buildLeadsCsv exports all 39 headers with RFC 4180 quoting and formula neutralization', () => {
+  assert.equal(CRM_CSV_HEADERS.length, 39);
+  assert.equal(CRM_CSV_HEADERS[0], 'Lead ID');
+  assert.equal(CRM_CSV_HEADERS[16], 'Pipeline Stage');
+  assert.equal(CRM_CSV_HEADERS[17], 'Lead Data Gathering & Verification');
+  assert.equal(CRM_CSV_HEADERS[38], 'Prepare Invoice & Collect Payment');
+
+  const csv = buildLeadsCsv([
+    makeLead({
+      leadCode: 'LD-2026-001',
+      dateCreated: '2026-12-22',
+      leadOwner: 'Meet Shah',
+      company: '=SUM(A1:A2), "Studio"',
+      contactName: 'Riya Patel',
+      contactPhone: '+91 9876543210',
+      secondaryPhone: '',
+      website: 'https://kiran.studio',
+      socialIg: '@kiran',
+      stage: 'proposal',
+      expectedRevenue: 12500,
+      activities: {
+        data_gathering: 'done',
+        outreach_whatsapp: 'na',
+      },
+      activityDates: {
+        data_gathering: '2026-12-22',
+      },
+    }),
+  ]);
+
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].startsWith('Lead ID,Date Created,Lead Owner,Business Name,'));
+  assert.ok(lines[1].includes('"\'=SUM(A1:A2), ""Studio"""'));
+  assert.ok(lines[1].includes("'+91 9876543210"));
+  assert.ok(lines[1].includes("'@kiran"));
+  assert.ok(lines[1].includes('Done (2026-12-22)'));
+  assert.ok(lines[1].includes('N/A'));
+  assert.ok(lines[1].includes('Pending'));
+});
+
+test('calculateCrmOverviewStats computes leads/opps split, unit breakdown, and activity funnel', () => {
+  const leads: Lead[] = [
+    makeLead({
+      id: 'l1',
+      recordType: 'lead',
+      businessUnit: 'ADCA',
+      stage: 'new',
+      expectedRevenue: 5000,
+      activities: {
+        data_gathering: 'done',
+        outreach_whatsapp: 'done',
+        outreach_facebook: 'na',
+      },
+    }),
+    makeLead({
+      id: 'o1',
+      recordType: 'opportunity',
+      businessUnit: 'SB',
+      stage: 'proposal',
+      expectedRevenue: 10000,
+      probability: 60,
+      activities: {
+        data_gathering: 'done',
+      },
+    }),
+    makeLead({
+      id: 'o2',
+      recordType: 'opportunity',
+      businessUnit: 'SBS',
+      stage: 'won',
+      expectedRevenue: 20000,
+      probability: 100,
+    }),
+  ];
+
+  const stats = calculateCrmOverviewStats(leads);
+  assert.equal(stats.totalRecords, 3);
+  assert.equal(stats.totalLeads, 1);
+  assert.equal(stats.totalOpportunities, 2);
+  assert.equal(stats.conversionRatePercent, 67);
+  assert.equal(stats.pipeline.openDeals, 1);
+  assert.equal(stats.pipeline.totalPipelineValue, 10000);
+  assert.equal(stats.pipeline.weightedForecast, 6000);
+  assert.equal(stats.pipeline.wonValue, 20000);
+  assert.equal(stats.totalDoneSteps, 3);
+  assert.equal(stats.totalPendingSteps, 62);
+  assert.equal(stats.byUnit.ADCA.leads, 1);
+  assert.equal(stats.byUnit.SB.openPipelineValue, 10000);
+  assert.equal(stats.byUnit.SBS.wonValue, 20000);
+  assert.equal(stats.activityFunnel.length, 4);
+  assert.equal(stats.activityFunnel[0].label, 'Verification & Outreach');
+  assert.equal(stats.activityFunnel[0].doneChecks, 3);
+  assert.equal(stats.activityFunnel[0].naChecks, 1);
 });
 
 

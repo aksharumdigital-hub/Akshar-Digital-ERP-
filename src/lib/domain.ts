@@ -918,4 +918,217 @@ export function calculateExecutiveSummary(params: {
   return { overall, byUnit };
 }
 
+// --- CRM Overview & CSV Export Helpers ---
 
+export const CRM_CSV_HEADERS: string[] = [
+  'Lead ID',
+  'Date Created',
+  'Lead Owner',
+  'Business Name',
+  'Contact Person',
+  'Primary Mobile Number',
+  'Secondary Mobile Number',
+  'Primary Email',
+  'Website',
+  'IG',
+  'FB',
+  'GMB',
+  'LN',
+  'Source',
+  'Interested Service',
+  'Estimated Value',
+  'Pipeline Stage',
+  ...LEAD_ACTIVITIES.map((a) => a.label),
+];
+
+function escapeCsvCell(raw: unknown): string {
+  const str = raw === null || raw === undefined ? '' : String(raw);
+  const trimmedStart = str.replace(/^\s+/, '');
+  const safe =
+    trimmedStart.length > 0 && ['=', '+', '-', '@', '\t', '\r'].includes(trimmedStart[0])
+      ? `'${str}`
+      : str;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+export function buildLeadsCsv(leads: Lead[]): string {
+  const rows: string[] = [CRM_CSV_HEADERS.map(escapeCsvCell).join(',')];
+
+  for (const lead of leads) {
+    const activityCells = LEAD_ACTIVITIES.map((step) => {
+      const status = lead.activities?.[step.key] ?? 'pending';
+      if (status === 'done') {
+        const dt = lead.activityDates?.[step.key];
+        return dt ? `Done (${dt})` : 'Done';
+      }
+      if (status === 'na') return 'N/A';
+      return 'Pending';
+    });
+
+    const row = [
+      lead.leadCode || '',
+      lead.dateCreated || '',
+      lead.leadOwner || '',
+      lead.company || '',
+      lead.contactName || '',
+      lead.contactPhone || '',
+      lead.secondaryPhone || '',
+      lead.contactEmail || '',
+      lead.website || '',
+      lead.socialIg || '',
+      lead.socialFb || '',
+      lead.socialGmb || '',
+      lead.socialLn || '',
+      lead.source || '',
+      lead.serviceType || '',
+      Number.isFinite(lead.expectedRevenue) ? lead.expectedRevenue : 0,
+      STAGE_LABELS[lead.stage] ?? lead.stage,
+      ...activityCells,
+    ];
+
+    rows.push(row.map(escapeCsvCell).join(','));
+  }
+
+  return rows.join('\r\n');
+}
+
+export interface CrmUnitBreakdownRow {
+  unit: BusinessUnit;
+  leads: number;
+  opportunities: number;
+  openPipelineValue: number;
+  wonValue: number;
+  pendingSteps: number;
+}
+
+export interface CrmActivityGroupFunnelRow {
+  id: LeadActivityMeta['group'];
+  label: string;
+  totalChecks: number;
+  doneChecks: number;
+  naChecks: number;
+  pendingChecks: number;
+  percent: number;
+}
+
+export interface CrmOverviewStats {
+  totalRecords: number;
+  totalLeads: number;
+  totalOpportunities: number;
+  conversionRatePercent: number;
+  pipeline: PipelineSummary;
+  totalPendingSteps: number;
+  totalDoneSteps: number;
+  activityCompletionPercent: number;
+  byUnit: Record<BusinessUnit, CrmUnitBreakdownRow>;
+  activityFunnel: CrmActivityGroupFunnelRow[];
+}
+
+export function calculateCrmOverviewStats(leads: Lead[]): CrmOverviewStats {
+  const leadRecords = leads.filter((l) => getLeadRecordType(l) === 'lead');
+  const oppRecords = leads.filter((l) => getLeadRecordType(l) === 'opportunity');
+  const pipeline = calculatePipelineSummary(oppRecords);
+
+  const makeUnit = (unit: BusinessUnit): CrmUnitBreakdownRow => ({
+    unit,
+    leads: 0,
+    opportunities: 0,
+    openPipelineValue: 0,
+    wonValue: 0,
+    pendingSteps: 0,
+  });
+
+  const byUnit: Record<BusinessUnit, CrmUnitBreakdownRow> = {
+    ADCA: makeUnit('ADCA'),
+    SB: makeUnit('SB'),
+    SBS: makeUnit('SBS'),
+  };
+
+  let totalPendingSteps = 0;
+  let totalDoneSteps = 0;
+  let totalApplicableSteps = 0;
+
+  const groupCounters = new Map<
+    LeadActivityMeta['group'],
+    { total: number; done: number; na: number; pending: number }
+  >();
+  for (const g of LEAD_ACTIVITY_GROUPS) {
+    groupCounters.set(g.id, { total: 0, done: 0, na: 0, pending: 0 });
+  }
+
+  for (const record of leads) {
+    const unit: BusinessUnit = record.businessUnit ?? 'ADCA';
+    const isLead = getLeadRecordType(record) === 'lead';
+    const rev = Number.isFinite(record.expectedRevenue) ? Math.max(0, record.expectedRevenue) : 0;
+
+    if (isLead) {
+      byUnit[unit].leads += 1;
+    } else {
+      byUnit[unit].opportunities += 1;
+      if (record.stage === 'won') {
+        byUnit[unit].wonValue += rev;
+      } else if (record.stage !== 'lost') {
+        byUnit[unit].openPipelineValue += rev;
+      }
+    }
+
+    for (const step of LEAD_ACTIVITIES) {
+      const status = record.activities?.[step.key] ?? 'pending';
+      const bucket = groupCounters.get(step.group)!;
+      bucket.total += 1;
+      if (status === 'done') {
+        bucket.done += 1;
+        totalDoneSteps += 1;
+        totalApplicableSteps += 1;
+      } else if (status === 'na') {
+        bucket.na += 1;
+      } else {
+        bucket.pending += 1;
+        totalPendingSteps += 1;
+        totalApplicableSteps += 1;
+        byUnit[unit].pendingSteps += 1;
+      }
+    }
+  }
+
+  for (const unit of ['ADCA', 'SB', 'SBS'] as BusinessUnit[]) {
+    byUnit[unit].openPipelineValue = Math.round(byUnit[unit].openPipelineValue * 100) / 100;
+    byUnit[unit].wonValue = Math.round(byUnit[unit].wonValue * 100) / 100;
+  }
+
+  const activityFunnel: CrmActivityGroupFunnelRow[] = LEAD_ACTIVITY_GROUPS.map((g) => {
+    const c = groupCounters.get(g.id)!;
+    const applicable = c.total - c.na;
+    return {
+      id: g.id,
+      label: g.label,
+      totalChecks: c.total,
+      doneChecks: c.done,
+      naChecks: c.na,
+      pendingChecks: c.pending,
+      percent: applicable > 0 ? Math.round((c.done / applicable) * 100) : 0,
+    };
+  });
+
+  const conversionRatePercent =
+    leads.length > 0 ? Math.round((oppRecords.length / leads.length) * 100) : 0;
+
+  const activityCompletionPercent =
+    totalApplicableSteps > 0 ? Math.round((totalDoneSteps / totalApplicableSteps) * 100) : 0;
+
+  return {
+    totalRecords: leads.length,
+    totalLeads: leadRecords.length,
+    totalOpportunities: oppRecords.length,
+    conversionRatePercent,
+    pipeline,
+    totalPendingSteps,
+    totalDoneSteps,
+    activityCompletionPercent,
+    byUnit,
+    activityFunnel,
+  };
+}

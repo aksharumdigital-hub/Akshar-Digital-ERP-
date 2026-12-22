@@ -1,86 +1,292 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { AksharLogo } from './AksharLogo';
-import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface SignedOutLandingProps {
-  onSignIn: () => void;
-  isSigningIn: boolean;
+  onSignIn: (email: string, password: string) => Promise<void>;
+  onSignUp: (fullName: string, email: string, password: string) => Promise<void>;
+  onResetPassword: (email: string) => Promise<void>;
+  isSubmitting: boolean;
   notice: string | null;
+  successNotice: string | null;
+  onClearNotices: () => void;
 }
 
-export function SignedOutLanding({ onSignIn, isSigningIn, notice }: SignedOutLandingProps) {
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+export function SignedOutLanding({
+  onSignIn,
+  onSignUp,
+  onResetPassword,
+  isSubmitting,
+  notice,
+  successNotice,
+  onClearNotices,
+}: SignedOutLandingProps) {
+  const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const switchMode = (next: 'signin' | 'signup' | 'reset') => {
+    setMode(next);
+    setLocalError(null);
+    onClearNotices();
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    onClearNotices();
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setLocalError('Please enter a valid email address.');
+      return;
+    }
+
+    if (mode === 'reset') {
+      await onResetPassword(cleanEmail);
+      return;
+    }
+
+    if (password.length < 6) {
+      setLocalError('Password must be at least 6 characters long.');
+      return;
+    }
+
+    if (mode === 'signup') {
+      if (!fullName.trim()) {
+        setLocalError('Please enter your full name.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setLocalError('Passwords do not match.');
+        return;
+      }
+      await onSignUp(fullName.trim(), cleanEmail, password);
+      return;
+    }
+
+    await onSignIn(cleanEmail, password);
+  };
+
+  const errorMessage = localError || notice;
 
   return (
     <div className="min-h-screen bg-[#F7F7F5] text-[#0A0A0A] flex flex-col items-center justify-center px-5 py-10">
       <main className="w-full max-w-[420px]">
         <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
           <div className="h-1 w-full bg-[#FECD04]" aria-hidden="true" />
-          <div className="px-8 pt-6 pb-8">
+          <div className="px-7 sm:px-8 pt-6 pb-8">
             <div className="flex justify-center">
-              <AksharLogo variant="light" className="w-[176px] h-[58px]" />
+              <AksharLogo variant="light" className="w-[172px] h-[56px]" />
             </div>
 
-            <div
-              role="tablist"
-              aria-label="Account access"
-              className="mt-6 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-md"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'signin'}
-                onClick={() => setMode('signin')}
-                className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
-                  mode === 'signin'
-                    ? 'bg-[#0A0A0A] text-white'
-                    : 'text-[#525252] hover:text-[#0A0A0A]'
-                }`}
+            {mode !== 'reset' && (
+              <div
+                role="tablist"
+                aria-label="Account access"
+                className="mt-6 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-md"
               >
-                Sign in
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'signup'}
-                onClick={() => setMode('signup')}
-                className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
-                  mode === 'signup'
-                    ? 'bg-[#0A0A0A] text-white'
-                    : 'text-[#525252] hover:text-[#0A0A0A]'
-                }`}
-              >
-                Create account
-              </button>
-            </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'signin'}
+                  onClick={() => switchMode('signin')}
+                  className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
+                    mode === 'signin'
+                      ? 'bg-[#0A0A0A] text-white'
+                      : 'text-[#525252] hover:text-[#0A0A0A]'
+                  }`}
+                >
+                  Sign in
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'signup'}
+                  onClick={() => switchMode('signup')}
+                  className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
+                    mode === 'signup'
+                      ? 'bg-[#0A0A0A] text-white'
+                      : 'text-[#525252] hover:text-[#0A0A0A]'
+                  }`}
+                >
+                  Create account
+                </button>
+              </div>
+            )}
 
             <div className="mt-6 text-center">
               <h1 className="font-display text-xl font-semibold tracking-tight text-[#0A0A0A]">
-                {mode === 'signin' ? 'Welcome back' : 'Create your workspace'}
-              </h1>
-              <p className="mt-1.5 text-sm text-[#525252] leading-relaxed">
                 {mode === 'signin'
-                  ? 'Access Akshar OS for ADCA, SB, and SBS.'
-                  : 'Sign up with Google to activate your agency OS.'}
+                  ? 'Welcome back'
+                  : mode === 'signup'
+                  ? 'Create your account'
+                  : 'Reset password'}
+              </h1>
+              <p className="mt-1 text-sm text-[#525252] leading-relaxed">
+                {mode === 'signin'
+                  ? 'Sign in to access Akshar Digital CRM.'
+                  : mode === 'signup'
+                  ? 'Set up your account to manage leads and opportunities.'
+                  : 'Enter your email and we will send a reset link.'}
               </p>
             </div>
 
-            <div className="mt-6 flex justify-center">
-              <GoogleSignInButton
-                onClick={onSignIn}
-                disabled={isSigningIn}
-                label={mode === 'signin' ? 'Sign in with Google' : 'Sign up with Google'}
-              />
-            </div>
+            <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
+              {mode === 'signup' && (
+                <div>
+                  <label
+                    htmlFor="auth-fullname"
+                    className="block text-xs font-medium text-[#525252] mb-1.5"
+                  >
+                    Full name
+                  </label>
+                  <input
+                    id="auth-fullname"
+                    type="text"
+                    autoComplete="name"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Your name"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                  />
+                </div>
+              )}
 
-            {notice && (
-              <p role="alert" className="mt-4 text-center text-xs text-[#B91C1C]">
-                {notice}
-              </p>
-            )}
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="block text-xs font-medium text-[#525252] mb-1.5"
+                >
+                  Email address
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@company.com"
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                />
+              </div>
+
+              {mode !== 'reset' && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label
+                      htmlFor="auth-password"
+                      className="block text-xs font-medium text-[#525252]"
+                    >
+                      Password
+                    </label>
+                    {mode === 'signin' && (
+                      <button
+                        type="button"
+                        onClick={() => switchMode('reset')}
+                        className="text-xs font-medium text-[#525252] hover:text-[#0A0A0A] underline underline-offset-2"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={mode === 'signup' ? 'Minimum 6 characters' : 'Enter your password'}
+                      className="w-full pl-3 pr-10 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#666666] hover:text-[#0A0A0A] rounded"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mode === 'signup' && (
+                <div>
+                  <label
+                    htmlFor="auth-confirm-password"
+                    className="block text-xs font-medium text-[#525252] mb-1.5"
+                  >
+                    Confirm password
+                  </label>
+                  <input
+                    id="auth-confirm-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your password"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                  />
+                </div>
+              )}
+
+              {errorMessage && (
+                <p
+                  role="alert"
+                  className="text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-3 py-2 leading-relaxed"
+                >
+                  {errorMessage}
+                </p>
+              )}
+
+              {successNotice && (
+                <p
+                  role="status"
+                  className="text-xs text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md px-3 py-2 leading-relaxed"
+                >
+                  {successNotice}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] focus-visible:ring-offset-2 disabled:opacity-60"
+              >
+                {isSubmitting
+                  ? 'Please wait...'
+                  : mode === 'signin'
+                  ? 'Sign in'
+                  : mode === 'signup'
+                  ? 'Create account'
+                  : 'Send reset link'}
+              </button>
+
+              {mode === 'reset' && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('signin')}
+                  className="w-full py-2 text-xs font-medium text-[#525252] hover:text-[#0A0A0A]"
+                >
+                  Back to sign in
+                </button>
+              )}
+            </form>
 
             <p className="mt-6 pt-5 border-t border-[#ECECE8] text-center text-[11px] leading-relaxed text-[#666666]">
-              Connects Google Calendar, Meet, Gmail &amp; Drive for your active session only.
+              Secured with Firebase Authentication &amp; Firestore.
             </p>
           </div>
         </div>

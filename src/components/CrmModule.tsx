@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Bar,
   BarChart,
@@ -8,14 +8,12 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  ArrowLeft,
   ArrowRight,
-  Building2,
-  Calendar,
   CheckSquare,
   Columns3,
+  Download,
   ExternalLink,
-  FileText,
-  FolderKanban,
   List,
   Plus,
   Search,
@@ -45,13 +43,18 @@ import type {
   LeadActivityStatus,
   LeadRecordType,
   LeadStage,
-  TeamMember,
 } from '../types/crm';
 
 interface CrmModuleProps {
   leads: Lead[];
-  teamMembers?: TeamMember[];
+  allLeads?: Lead[];
+  activeView: 'leads' | 'opportunities';
+  onChangeView: (view: 'leads' | 'opportunities') => void;
+  defaultUnit?: BusinessUnit;
   defaultOwnerName?: string;
+  autoOpenCreate?: 'lead' | 'opportunity' | null;
+  onClearAutoOpen?: () => void;
+  onExportCsv: () => void;
   onCreateLead: (data: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateLead: (
     leadId: string,
@@ -59,10 +62,6 @@ interface CrmModuleProps {
   ) => Promise<void>;
   onMoveStage: (lead: Lead, nextStage: LeadStage) => Promise<void>;
   onDeleteLead: (lead: Lead) => void;
-  onCreateQuoteForLead: (lead: Lead) => void;
-  onScheduleMeetForLead: (lead: Lead) => void;
-  onAddClientForLead: (lead: Lead) => void;
-  onStartProjectForLead: (lead: Lead) => void;
 }
 
 const EMPTY_FORM = {
@@ -93,22 +92,26 @@ const EMPTY_FORM = {
 
 export function CrmModule({
   leads,
-  teamMembers = [],
+  allLeads,
+  activeView,
+  onChangeView,
+  defaultUnit = 'ADCA',
   defaultOwnerName = '',
+  autoOpenCreate = null,
+  onClearAutoOpen,
+  onExportCsv,
   onCreateLead,
   onUpdateLead,
   onMoveStage,
   onDeleteLead,
-  onCreateQuoteForLead,
-  onScheduleMeetForLead,
-  onAddClientForLead,
-  onStartProjectForLead,
 }: CrmModuleProps) {
   const todayIso = new Date().toISOString().slice(0, 10);
-  const [section, setSection] = useState<'leads' | 'opportunities'>('leads');
+  const section = activeView;
+  const setSection = onChangeView;
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<'all' | LeadStage>('all');
+  const [ownerFilter, setOwnerFilter] = useState<string>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [modalTab, setModalTab] = useState<'details' | 'online'>('details');
   const [drawerTab, setDrawerTab] = useState<'overview' | 'activities'>('overview');
@@ -127,12 +130,23 @@ export function CrmModule({
     [leads]
   );
 
+  const ownerOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of allLeads ?? leads) {
+      const name = (l.leadOwner || '').trim();
+      if (name) set.add(name);
+    }
+    if (defaultOwnerName.trim()) set.add(defaultOwnerName.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [allLeads, leads, defaultOwnerName]);
+
   const activeCollection = section === 'leads' ? rawLeads : opportunities;
 
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeCollection.filter((lead) => {
       if (stageFilter !== 'all' && lead.stage !== stageFilter) return false;
+      if (ownerFilter !== 'all' && (lead.leadOwner || '').trim() !== ownerFilter) return false;
       if (!q) return true;
       return (
         lead.title.toLowerCase().includes(q) ||
@@ -144,7 +158,7 @@ export function CrmModule({
         lead.contactPhone.toLowerCase().includes(q)
       );
     });
-  }, [activeCollection, search, stageFilter]);
+  }, [activeCollection, search, stageFilter, ownerFilter]);
 
   const summary = useMemo(() => calculatePipelineSummary(opportunities), [opportunities]);
 
@@ -174,14 +188,22 @@ export function CrmModule({
     setForm({
       ...EMPTY_FORM,
       recordType: targetType,
-      leadCode: generateNextLeadCode(leads),
+      leadCode: generateNextLeadCode(allLeads ?? leads),
       dateCreated: todayIso,
       leadOwner: defaultOwnerName,
+      businessUnit: defaultUnit,
       stage: defaultStage,
       probability: String(getDefaultProbabilityForStage(defaultStage)),
     });
     setShowCreateModal(true);
   };
+
+  useEffect(() => {
+    if (!autoOpenCreate) return;
+    openNewModal(autoOpenCreate, autoOpenCreate === 'lead' ? 'new' : 'qualified');
+    onClearAutoOpen?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpenCreate]);
 
   const openEditModal = (lead: Lead) => {
     setEditingLead(lead);
@@ -284,6 +306,19 @@ export function CrmModule({
     setSelectedLead(null);
   };
 
+  const handleMoveBackToLead = async (lead: Lead) => {
+    await onUpdateLead(lead.id, {
+      recordType: 'lead',
+      stage: lead.stage === 'won' || lead.stage === 'lost' ? 'new' : lead.stage,
+      probability:
+        lead.stage === 'won' || lead.stage === 'lost'
+          ? getDefaultProbabilityForStage('new')
+          : lead.probability,
+    });
+    setSection('leads');
+    setSelectedLead(null);
+  };
+
   const renderLinkItem = (label: string, value?: string) => {
     if (!value || !value.trim()) return null;
     const safeUrl = getSafeHttpUrl(value);
@@ -309,7 +344,7 @@ export function CrmModule({
     );
   };
 
-  const ownerSuggestions = teamMembers.filter((m) => m.active).map((m) => m.name);
+  const ownerSuggestions = ownerOptions;
 
   return (
     <div className="space-y-6">
@@ -325,14 +360,25 @@ export function CrmModule({
               : `${summary.openDeals} open · ${formatCurrency(summary.totalPipelineValue, 'USD')} total · ${formatCurrency(summary.weightedForecast, 'USD')} weighted forecast`}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => openNewModal(section === 'leads' ? 'lead' : 'opportunity')}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md transition-colors whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          {section === 'leads' ? 'New lead' : 'New opportunity'}
-        </button>
+        <div className="flex items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={onExportCsv}
+            disabled={(allLeads ?? leads).length === 0}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => openNewModal(section === 'leads' ? 'lead' : 'opportunity')}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            {section === 'leads' ? 'New lead' : 'New opportunity'}
+          </button>
+        </div>
       </div>
 
       {/* Leads vs Opportunities Segmented Switch + Filters */}
@@ -391,6 +437,23 @@ export function CrmModule({
             {PIPELINE_STAGES.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.label}
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor="crm-owner-filter" className="sr-only">
+            Filter by lead owner
+          </label>
+          <select
+            id="crm-owner-filter"
+            value={ownerFilter}
+            onChange={(e) => setOwnerFilter(e.target.value)}
+            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          >
+            <option value="all">All owners</option>
+            {ownerOptions.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
               </option>
             ))}
           </select>
@@ -948,51 +1011,42 @@ export function CrmModule({
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   ) : (
-                    <div className="pt-4 border-t border-[#E5E5E2] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onCreateQuoteForLead(activeSelected);
-                          setSelectedLead(null);
-                        }}
-                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md transition-colors"
-                      >
-                        <FileText className="w-4 h-4" />
-                        Create quotation
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onScheduleMeetForLead(activeSelected);
-                          setSelectedLead(null);
-                        }}
-                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors"
-                      >
-                        <Calendar className="w-4 h-4" />
-                        Schedule Meet
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onAddClientForLead(activeSelected);
-                          setSelectedLead(null);
-                        }}
-                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#FFF8D6] rounded-md transition-colors"
-                      >
-                        <Building2 className="w-4 h-4" />
-                        Add to Clients
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onStartProjectForLead(activeSelected);
-                          setSelectedLead(null);
-                        }}
-                        className="inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#FFF8D6] rounded-md transition-colors"
-                      >
-                        <FolderKanban className="w-4 h-4" />
-                        Launch Project
-                      </button>
+                    <div className="pt-4 border-t border-[#E5E5E2] space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <label htmlFor="drawer-stage-select" className="text-xs font-medium text-[#525866]">
+                          Pipeline stage
+                        </label>
+                        <select
+                          id="drawer-stage-select"
+                          value={activeSelected.stage}
+                          onChange={(e) => void onMoveStage(activeSelected, e.target.value as LeadStage)}
+                          className="px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] rounded-md"
+                        >
+                          {PIPELINE_STAGES.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.label} ({st.defaultProbability}%)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setDrawerTab('activities')}
+                          className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors"
+                        >
+                          <CheckSquare className="w-3.5 h-3.5" />
+                          Open 22-step activities
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleMoveBackToLead(activeSelected)}
+                          className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          Move back to Lead
+                        </button>
+                      </div>
                     </div>
                   )}
                 </>
