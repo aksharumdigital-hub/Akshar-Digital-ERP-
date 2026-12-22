@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ATTENDANCE_CSV_HEADERS,
   bucketTasksByDate,
+  buildAttendanceCsv,
   buildInvoiceDocumentText,
   buildLeadsCsv,
   buildMimeEmail,
@@ -9,11 +11,14 @@ import {
   calculateExecutiveSummary,
   calculateFinanceSummary,
   calculateLeadActivityProgress,
+  calculateLeaveDays,
+  calculateMemberCrmWorkload,
   calculateOrderTotals,
   calculatePipelineSummary,
   calculateProjectStats,
   calculateTeamStructureSummary,
   calculateTeamWorkload,
+  calculateWorkforceSummary,
   CRM_CSV_HEADERS,
   evaluateWorkflowCondition,
   FUNCTIONAL_TEAMS,
@@ -30,7 +35,18 @@ import {
   normalizeFunctionalTeam,
   renderWorkflowTemplate,
 } from './domain';
-import type { AgencyTask, ApprovalItem, Expense, Invoice, Lead, Project, WorkflowRule } from '../types/crm';
+import type {
+  AgencyTask,
+  ApprovalItem,
+  AttendanceRecord,
+  Expense,
+  Invoice,
+  Lead,
+  LeaveRequest,
+  Project,
+  TeamMember,
+  WorkflowRule,
+} from '../types/crm';
 
 function makeLead(overrides: Partial<Lead>): Lead {
   return {
@@ -488,6 +504,142 @@ test('calculateCrmOverviewStats computes leads/opps split, unit breakdown, and a
   assert.equal(stats.activityFunnel[0].label, 'Verification & Outreach');
   assert.equal(stats.activityFunnel[0].doneChecks, 3);
   assert.equal(stats.activityFunnel[0].naChecks, 1);
+});
+
+test('calculateLeaveDays counts inclusive date spans and defaults invalid or reversed ranges to 1', () => {
+  assert.equal(calculateLeaveDays('2026-12-22', '2026-12-22'), 1);
+  assert.equal(calculateLeaveDays('2026-12-20', '2026-12-24'), 5);
+  assert.equal(calculateLeaveDays('2026-12-24', '2026-12-20'), 1);
+  assert.equal(calculateLeaveDays('', '2026-12-20'), 1);
+  assert.equal(calculateLeaveDays('not-a-date', '2026-12-20'), 1);
+});
+
+test('calculateMemberCrmWorkload matches leadOwner case-insensitively and excludes won/lost from open pipeline', () => {
+  const members = [
+    { id: 'm1', name: 'Meet Shah' },
+    { id: 'm2', name: 'Priya Mehta' },
+  ];
+  const leads: Lead[] = [
+    makeLead({
+      id: 'l1',
+      leadOwner: 'meet shah',
+      recordType: 'lead',
+      stage: 'new',
+      expectedRevenue: 5000,
+      activities: { data_gathering: 'done', outreach_whatsapp: 'done' },
+    }),
+    makeLead({
+      id: 'o1',
+      leadOwner: 'Meet Shah',
+      recordType: 'opportunity',
+      stage: 'proposal',
+      expectedRevenue: 15000,
+      activities: { data_gathering: 'done' },
+    }),
+    makeLead({
+      id: 'o2',
+      leadOwner: 'MEET SHAH',
+      recordType: 'opportunity',
+      stage: 'won',
+      expectedRevenue: 25000,
+    }),
+    makeLead({
+      id: 'o3',
+      leadOwner: 'Meet Shah',
+      recordType: 'opportunity',
+      stage: 'lost',
+      expectedRevenue: 9000,
+    }),
+  ];
+
+  const workload = calculateMemberCrmWorkload(members, leads);
+  assert.equal(workload.m1.leadsCount, 1);
+  assert.equal(workload.m1.opportunitiesCount, 3);
+  assert.equal(workload.m1.openPipelineValue, 15000);
+  assert.equal(workload.m1.pendingActivities, 85);
+  assert.equal(workload.m2.leadsCount, 0);
+  assert.equal(workload.m2.opportunitiesCount, 0);
+  assert.equal(workload.m2.openPipelineValue, 0);
+});
+
+test('calculateWorkforceSummary aggregates headcount, 12-team capacity, today attendance, and leave counts', () => {
+  const members: TeamMember[] = [
+    { id: 'm1', name: 'Meet Shah', email: 'meet@akshar.test', role: 'Founder', department: 'founding', employmentType: 'full_time', hourlyRate: 80, weeklyCapacityHours: 40, active: true, ownerId: 'u1' },
+    { id: 'm2', name: 'Riya Patel', email: 'riya@akshar.test', role: 'Video Lead', department: 'video', employmentType: 'full_time', hourlyRate: 50, weeklyCapacityHours: 35, active: true, ownerId: 'u1' },
+    { id: 'm3', name: 'Dev Joshi', email: 'dev@akshar.test', role: 'Designer', department: 'creative', employmentType: 'contractor', hourlyRate: 40, weeklyCapacityHours: 20, active: false, ownerId: 'u1' },
+  ];
+  const attendance: AttendanceRecord[] = [
+    { id: 'a1', memberId: 'm1', memberName: 'Meet Shah', functionalTeam: 'founding', businessUnit: 'ADCA', date: '2026-12-22', status: 'present', checkIn: '09:30', checkOut: '18:00', hoursWorked: 8.5, notes: '', ownerId: 'u1' },
+    { id: 'a2', memberId: 'm2', memberName: 'Riya Patel', functionalTeam: 'video', businessUnit: 'ADCA', date: '2026-12-22', status: 'remote', checkIn: '10:00', checkOut: '17:30', hoursWorked: 7.5, notes: '', ownerId: 'u1' },
+    { id: 'a3', memberId: 'm1', memberName: 'Meet Shah', functionalTeam: 'founding', businessUnit: 'ADCA', date: '2026-12-21', status: 'absent', checkIn: '', checkOut: '', hoursWorked: 0, notes: '', ownerId: 'u1' },
+  ];
+  const leaveRequests: LeaveRequest[] = [
+    { id: 'lv1', memberId: 'm2', memberName: 'Riya Patel', functionalTeam: 'video', businessUnit: 'ADCA', leaveType: 'casual', startDate: '2026-12-28', endDate: '2026-12-29', days: 2, reason: 'Family', status: 'pending', ownerId: 'u1' },
+    { id: 'lv2', memberId: 'm1', memberName: 'Meet Shah', functionalTeam: 'founding', businessUnit: 'ADCA', leaveType: 'annual', startDate: '2026-12-30', endDate: '2026-12-31', days: 2, reason: 'Year end', status: 'approved', ownerId: 'u1' },
+  ];
+
+  const summary = calculateWorkforceSummary({
+    members,
+    attendance,
+    leaveRequests,
+    todayIso: '2026-12-22',
+  });
+
+  assert.equal(summary.totalMembers, 3);
+  assert.equal(summary.activeMembers, 2);
+  assert.equal(summary.inactiveMembers, 1);
+  assert.equal(summary.weeklyCapacityHours, 75);
+  assert.equal(summary.presentToday, 1);
+  assert.equal(summary.remoteToday, 1);
+  assert.equal(summary.absentToday, 0);
+  assert.equal(summary.onLeaveToday, 0);
+  assert.equal(summary.hoursLoggedToday, 16);
+  assert.equal(summary.pendingLeaves, 1);
+  assert.equal(summary.approvedLeaves, 1);
+  assert.equal(summary.capacityByTeam.length, 12);
+  assert.equal(summary.capacityByTeam.find((t) => t.teamId === 'founding')?.weeklyCapacityHours, 40);
+  assert.equal(summary.capacityByTeam.find((t) => t.teamId === 'video')?.activeMembers, 1);
+  assert.equal(summary.capacityByTeam.find((t) => t.teamId === 'design')?.activeMembers, 0);
+});
+
+test('buildAttendanceCsv exports 9 headers with RFC 4180 escaping and formula neutralization', () => {
+  assert.equal(ATTENDANCE_CSV_HEADERS.length, 9);
+  assert.deepEqual(ATTENDANCE_CSV_HEADERS, [
+    'Date',
+    'Member Name',
+    'Functional Team',
+    'Business Unit',
+    'Status',
+    'Check In',
+    'Check Out',
+    'Hours Worked',
+    'Notes',
+  ]);
+
+  const csv = buildAttendanceCsv([
+    {
+      id: 'a1',
+      memberId: 'm1',
+      memberName: '=CMD|calc',
+      functionalTeam: 'surtiebhaiyo_studios',
+      businessUnit: 'SBS',
+      date: '2026-12-22',
+      status: 'half_day',
+      checkIn: '09:30',
+      checkOut: '13:30',
+      hoursWorked: 4,
+      notes: 'Shoot, "Outdoor"',
+      ownerId: 'u1',
+    },
+  ]);
+
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].startsWith('Date,Member Name,Functional Team,'));
+  assert.ok(lines[1].includes("'=CMD|calc"));
+  assert.ok(lines[1].includes('SurtieBhaiyo Studios Team'));
+  assert.ok(lines[1].includes('Half day'));
+  assert.ok(lines[1].includes('"Shoot, ""Outdoor"""'));
 });
 
 

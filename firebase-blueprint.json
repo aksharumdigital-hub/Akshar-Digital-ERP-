@@ -337,6 +337,62 @@
         "amount", "currency", "dueDate", "status", "notes",
         "ownerId", "createdAt", "updatedAt"
       ]
+    },
+    "AttendanceRecord": {
+      "title": "Attendance Record",
+      "description": "Daily attendance and working hours record for a team member.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "date": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["present", "remote", "half_day", "late", "absent", "on_leave"] },
+        "checkIn": { "type": "string", "maxLength": 16 },
+        "checkOut": { "type": "string", "maxLength": 16 },
+        "hoursWorked": { "type": "number" },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "functionalTeam": {
+          "type": "string",
+          "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
+        },
+        "notes": { "type": "string", "maxLength": 500 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "memberId", "memberName", "date", "status", "checkIn", "checkOut",
+        "hoursWorked", "businessUnit", "functionalTeam", "notes",
+        "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "LeaveRequest": {
+      "title": "Leave Request",
+      "description": "Time-off or WFH request submitted for a team member.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "leaveType": { "type": "string", "enum": ["annual", "sick", "casual", "wfh", "unpaid"] },
+        "startDate": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "endDate": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "days": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "functionalTeam": {
+          "type": "string",
+          "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
+        },
+        "reason": { "type": "string", "maxLength": 600 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "memberId", "memberName", "leaveType", "startDate", "endDate", "days",
+        "status", "businessUnit", "functionalTeam", "reason",
+        "ownerId", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -387,6 +443,15 @@
     "/approvals/{approvalId}": {
       "schema": { "$ref": "#/entities/Approval" },
       "description": "Owner-scoped pending approvals across ADCA, SB, and SBS business units."
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Owner-scoped daily attendance logs for workforce members."
+    },
+    "/leaveRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Owner-scoped leave and WFH requests for workforce members."
     }
   }
 }
+

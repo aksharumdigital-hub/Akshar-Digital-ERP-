@@ -52,6 +52,7 @@ interface CrmModuleProps {
   onChangeView: (view: 'leads' | 'opportunities') => void;
   defaultUnit?: BusinessUnit;
   defaultOwnerName?: string;
+  suggestedOwners?: string[];
   autoOpenCreate?: 'lead' | 'opportunity' | null;
   onClearAutoOpen?: () => void;
   onExportCsv: () => void;
@@ -97,6 +98,7 @@ export function CrmModule({
   onChangeView,
   defaultUnit = 'ADCA',
   defaultOwnerName = '',
+  suggestedOwners = [],
   autoOpenCreate = null,
   onClearAutoOpen,
   onExportCsv,
@@ -132,13 +134,17 @@ export function CrmModule({
 
   const ownerOptions = useMemo(() => {
     const set = new Set<string>();
+    for (const name of suggestedOwners) {
+      const trimmed = name.trim();
+      if (trimmed) set.add(trimmed);
+    }
     for (const l of allLeads ?? leads) {
       const name = (l.leadOwner || '').trim();
       if (name) set.add(name);
     }
     if (defaultOwnerName.trim()) set.add(defaultOwnerName.trim());
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [allLeads, leads, defaultOwnerName]);
+  }, [suggestedOwners, allLeads, leads, defaultOwnerName]);
 
   const activeCollection = section === 'leads' ? rawLeads : opportunities;
 

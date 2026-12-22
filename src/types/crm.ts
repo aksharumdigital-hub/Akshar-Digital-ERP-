@@ -384,9 +384,55 @@ export interface ApprovalItem {
   updatedAt?: unknown;
 }
 
+export type AttendanceStatus =
+  | 'present'
+  | 'remote'
+  | 'half_day'
+  | 'late'
+  | 'absent'
+  | 'on_leave';
+
+export interface AttendanceRecord {
+  id: string;
+  memberId: string;
+  memberName: string;
+  date: string;
+  status: AttendanceStatus;
+  checkIn: string;
+  checkOut: string;
+  hoursWorked: number;
+  businessUnit: BusinessUnit;
+  functionalTeam: FunctionalTeam;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type LeaveType = 'annual' | 'sick' | 'casual' | 'wfh' | 'unpaid';
+export type LeaveStatus = 'pending' | 'approved' | 'rejected';
+
+export interface LeaveRequest {
+  id: string;
+  memberId: string;
+  memberName: string;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  days: number;
+  status: LeaveStatus;
+  businessUnit: BusinessUnit;
+  functionalTeam: FunctionalTeam;
+  reason: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type AppModuleId =
   | 'my-day'
   | 'crm'
+  | 'workforce'
   | 'sales'
   | 'clients'
   | 'projects'
@@ -397,4 +443,3 @@ export type AppModuleId =
   | 'messages'
   | 'meetings'
   | 'workspace';
-

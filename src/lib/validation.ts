@@ -222,3 +222,28 @@ export const approvalInputSchema = z.object({
   notes: z.string().trim().max(1500),
 });
 
+export const attendanceInputSchema = z.object({
+  memberId: z.string().trim().min(1, 'Select a team member.').max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  memberName: z.string().trim().min(1).max(100),
+  date: z.string().trim().min(1, 'Date is required.').max(32),
+  status: z.enum(['present', 'remote', 'half_day', 'late', 'absent', 'on_leave']),
+  checkIn: z.string().trim().max(16),
+  checkOut: z.string().trim().max(16),
+  hoursWorked: z.number().finite().min(0, 'Hours cannot be negative.').max(24),
+  businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
+  functionalTeam: functionalTeamSchema,
+  notes: z.string().trim().max(500),
+});
+
+export const leaveRequestInputSchema = z.object({
+  memberId: z.string().trim().min(1, 'Select a team member.').max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  memberName: z.string().trim().min(1).max(100),
+  leaveType: z.enum(['annual', 'sick', 'casual', 'wfh', 'unpaid']),
+  startDate: z.string().trim().min(1, 'Start date is required.').max(32),
+  endDate: z.string().trim().min(1, 'End date is required.').max(32),
+  days: z.number().finite().min(0.5, 'Leave duration must be at least 0.5 day.').max(365),
+  status: z.enum(['pending', 'approved', 'rejected']),
+  businessUnit: z.enum(['ADCA', 'SB', 'SBS']),
+  functionalTeam: functionalTeamSchema,
+  reason: z.string().trim().max(600),
+});

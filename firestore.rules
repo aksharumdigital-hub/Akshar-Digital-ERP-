@@ -406,6 +406,66 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'date', 'status', 'checkIn', 'checkOut',
+          'hoursWorked', 'businessUnit', 'functionalTeam', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'memberName', 'date', 'status', 'checkIn', 'checkOut',
+          'hoursWorked', 'businessUnit', 'functionalTeam', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
+        && data.status is string && data.status in ['present', 'remote', 'half_day', 'late', 'absent', 'on_leave']
+        && data.checkIn is string && data.checkIn.size() <= 16
+        && data.checkOut is string && data.checkOut.size() <= 16
+        && data.hoursWorked is number && data.hoursWorked >= 0 && data.hoursWorked <= 24
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.functionalTeam is string && data.functionalTeam in [
+          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
+        ]
+        && data.notes is string && data.notes.size() <= 500
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'leaveType', 'startDate', 'endDate', 'days',
+          'status', 'businessUnit', 'functionalTeam', 'reason',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'memberName', 'leaveType', 'startDate', 'endDate', 'days',
+          'status', 'businessUnit', 'functionalTeam', 'reason',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && data.leaveType is string && data.leaveType in ['annual', 'sick', 'casual', 'wfh', 'unpaid']
+        && data.startDate is string && data.startDate.size() >= 1 && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() >= 1 && data.endDate.size() <= 32
+        && data.days is number && data.days >= 0.5 && data.days <= 365
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.functionalTeam is string && data.functionalTeam in [
+          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
+        ]
+        && data.reason is string && data.reason.size() <= 600
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /leads/{leadId} {
@@ -693,6 +753,51 @@ service cloud.firestore {
           ])
         );
       allow delete: if isVerified() && isValidId(approvalId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /attendance/{recordId} {
+      allow get: if isVerified() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(recordId)
+        && isValidAttendanceRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(recordId)
+        && isValidAttendanceRecord(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'checkIn', 'checkOut', 'hoursWorked', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /leaveRequests/{requestId} {
+      allow get: if isVerified() && isValidId(requestId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(requestId)
+        && isValidLeaveRequest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(requestId)
+        && isValidLeaveRequest(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'leaveType', 'startDate', 'endDate', 'days', 'status', 'reason', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerified() && isValidId(requestId) && existing().ownerId == request.auth.uid;
     }
   }
 }

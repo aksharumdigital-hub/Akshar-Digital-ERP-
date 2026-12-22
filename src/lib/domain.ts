@@ -2,6 +2,8 @@ import type {
   AgencyTask,
   ApprovalCategory,
   ApprovalItem,
+  AttendanceRecord,
+  AttendanceStatus,
   BusinessUnit,
   CurrencyCode,
   Department,
@@ -15,6 +17,9 @@ import type {
   LeadActivityStatus,
   LeadRecordType,
   LeadStage,
+  LeaveRequest,
+  LeaveStatus,
+  LeaveType,
   OrderLineItem,
   Project,
   ProjectStatus,
@@ -1132,3 +1137,237 @@ export function calculateCrmOverviewStats(leads: Lead[]): CrmOverviewStats {
     activityFunnel,
   };
 }
+
+// --- Workforce Management Helpers ---
+
+export const ATTENDANCE_STATUSES: {
+  id: AttendanceStatus;
+  label: string;
+  textClass: string;
+  bgClass: string;
+}[] = [
+  { id: 'present', label: 'Present', textClass: 'text-[#15803D]', bgClass: 'bg-[#DCFCE7]' },
+  { id: 'remote', label: 'Remote', textClass: 'text-[#0369A1]', bgClass: 'bg-[#E0F2FE]' },
+  { id: 'half_day', label: 'Half day', textClass: 'text-[#B45309]', bgClass: 'bg-[#FEF3C7]' },
+  { id: 'late', label: 'Late', textClass: 'text-[#8A6D00]', bgClass: 'bg-[#FFF8D6]' },
+  { id: 'absent', label: 'Absent', textClass: 'text-[#DC2626]', bgClass: 'bg-[#FEE2E2]' },
+  { id: 'on_leave', label: 'On leave', textClass: 'text-[#525866]', bgClass: 'bg-[#F2F2EE]' },
+];
+
+export const LEAVE_TYPES: { id: LeaveType; label: string }[] = [
+  { id: 'annual', label: 'Annual / Paid Leave' },
+  { id: 'sick', label: 'Sick Leave' },
+  { id: 'casual', label: 'Casual Leave' },
+  { id: 'wfh', label: 'Work From Home' },
+  { id: 'unpaid', label: 'Unpaid Leave' },
+];
+
+export const LEAVE_STATUSES: {
+  id: LeaveStatus;
+  label: string;
+  textClass: string;
+  bgClass: string;
+}[] = [
+  { id: 'pending', label: 'Pending', textClass: 'text-[#8A6D00]', bgClass: 'bg-[#FFF8D6]' },
+  { id: 'approved', label: 'Approved', textClass: 'text-[#15803D]', bgClass: 'bg-[#DCFCE7]' },
+  { id: 'rejected', label: 'Rejected', textClass: 'text-[#DC2626]', bgClass: 'bg-[#FEE2E2]' },
+];
+
+export function calculateLeaveDays(startDate: string, endDate: string): number {
+  if (!startDate || !endDate) return 1;
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return 1;
+  const diffDays = Math.floor((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+  return diffDays >= 1 ? diffDays : 1;
+}
+
+export interface MemberCrmWorkload {
+  memberId: string;
+  leadsCount: number;
+  opportunitiesCount: number;
+  openPipelineValue: number;
+  pendingActivities: number;
+}
+
+export function calculateMemberCrmWorkload(
+  members: Pick<TeamMember, 'id' | 'name'>[],
+  leads: Lead[]
+): Record<string, MemberCrmWorkload> {
+  const result: Record<string, MemberCrmWorkload> = {};
+  for (const m of members) {
+    const key = m.name.trim().toLowerCase();
+    let leadsCount = 0;
+    let opportunitiesCount = 0;
+    let openPipelineValue = 0;
+    let pendingActivities = 0;
+
+    if (key) {
+      for (const lead of leads) {
+        if ((lead.leadOwner || '').trim().toLowerCase() !== key) continue;
+        const kind = getLeadRecordType(lead);
+        if (kind === 'lead') {
+          leadsCount += 1;
+        } else {
+          opportunitiesCount += 1;
+          if (lead.stage !== 'won' && lead.stage !== 'lost') {
+            openPipelineValue += Number.isFinite(lead.expectedRevenue)
+              ? Math.max(0, lead.expectedRevenue)
+              : 0;
+          }
+        }
+        pendingActivities += calculateLeadActivityProgress(lead.activities).pending;
+      }
+    }
+
+    result[m.id] = {
+      memberId: m.id,
+      leadsCount,
+      opportunitiesCount,
+      openPipelineValue: Math.round(openPipelineValue * 100) / 100,
+      pendingActivities,
+    };
+  }
+  return result;
+}
+
+export interface WorkforceSummary {
+  totalMembers: number;
+  activeMembers: number;
+  inactiveMembers: number;
+  weeklyCapacityHours: number;
+  presentToday: number;
+  remoteToday: number;
+  absentToday: number;
+  onLeaveToday: number;
+  pendingLeaves: number;
+  approvedLeaves: number;
+  hoursLoggedToday: number;
+  capacityByTeam: {
+    teamId: FunctionalTeam;
+    label: string;
+    shortLabel: string;
+    businessUnit: BusinessUnit;
+    activeMembers: number;
+    weeklyCapacityHours: number;
+  }[];
+}
+
+export function calculateWorkforceSummary(params: {
+  members: TeamMember[];
+  attendance: AttendanceRecord[];
+  leaveRequests: LeaveRequest[];
+  todayIso: string;
+}): WorkforceSummary {
+  let activeMembers = 0;
+  let inactiveMembers = 0;
+  let weeklyCapacityHours = 0;
+
+  const teamMap = new Map<FunctionalTeam, { activeMembers: number; weeklyCapacityHours: number }>();
+  for (const t of FUNCTIONAL_TEAMS) {
+    teamMap.set(t.id, { activeMembers: 0, weeklyCapacityHours: 0 });
+  }
+
+  for (const m of params.members) {
+    const teamId = normalizeFunctionalTeam(m.department);
+    if (m.active) {
+      activeMembers += 1;
+      const cap = Number.isFinite(m.weeklyCapacityHours) ? Math.max(0, m.weeklyCapacityHours) : 0;
+      weeklyCapacityHours += cap;
+      const bucket = teamMap.get(teamId)!;
+      bucket.activeMembers += 1;
+      bucket.weeklyCapacityHours += cap;
+    } else {
+      inactiveMembers += 1;
+    }
+  }
+
+  let presentToday = 0;
+  let remoteToday = 0;
+  let absentToday = 0;
+  let onLeaveToday = 0;
+  let hoursLoggedToday = 0;
+
+  for (const rec of params.attendance) {
+    if (rec.date !== params.todayIso) continue;
+    hoursLoggedToday += Number.isFinite(rec.hoursWorked) ? Math.max(0, rec.hoursWorked) : 0;
+    if (rec.status === 'present' || rec.status === 'late' || rec.status === 'half_day') {
+      presentToday += 1;
+    } else if (rec.status === 'remote') {
+      remoteToday += 1;
+    } else if (rec.status === 'absent') {
+      absentToday += 1;
+    } else if (rec.status === 'on_leave') {
+      onLeaveToday += 1;
+    }
+  }
+
+  let pendingLeaves = 0;
+  let approvedLeaves = 0;
+  for (const lv of params.leaveRequests) {
+    if (lv.status === 'pending') pendingLeaves += 1;
+    if (lv.status === 'approved') approvedLeaves += 1;
+  }
+
+  return {
+    totalMembers: params.members.length,
+    activeMembers,
+    inactiveMembers,
+    weeklyCapacityHours: Math.round(weeklyCapacityHours * 10) / 10,
+    presentToday,
+    remoteToday,
+    absentToday,
+    onLeaveToday,
+    pendingLeaves,
+    approvedLeaves,
+    hoursLoggedToday: Math.round(hoursLoggedToday * 10) / 10,
+    capacityByTeam: FUNCTIONAL_TEAMS.map((t) => {
+      const c = teamMap.get(t.id)!;
+      return {
+        teamId: t.id,
+        label: t.label,
+        shortLabel: t.shortLabel,
+        businessUnit: t.businessUnit,
+        activeMembers: c.activeMembers,
+        weeklyCapacityHours: Math.round(c.weeklyCapacityHours * 10) / 10,
+      };
+    }),
+  };
+}
+
+export const ATTENDANCE_CSV_HEADERS: string[] = [
+  'Date',
+  'Member Name',
+  'Functional Team',
+  'Business Unit',
+  'Status',
+  'Check In',
+  'Check Out',
+  'Hours Worked',
+  'Notes',
+];
+
+export function buildAttendanceCsv(records: AttendanceRecord[]): string {
+  const rows: string[] = [ATTENDANCE_CSV_HEADERS.map(escapeCsvCell).join(',')];
+  for (const r of records) {
+    const teamLabel = getFunctionalTeamMeta(r.functionalTeam).label;
+    const statusLabel = ATTENDANCE_STATUSES.find((s) => s.id === r.status)?.label ?? r.status;
+    rows.push(
+      [
+        r.date,
+        r.memberName,
+        teamLabel,
+        r.businessUnit,
+        statusLabel,
+        r.checkIn,
+        r.checkOut,
+        Number.isFinite(r.hoursWorked) ? r.hoursWorked : 0,
+        r.notes,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  return rows.join('\r\n');
+}
+

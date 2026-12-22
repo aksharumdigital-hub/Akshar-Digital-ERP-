@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import { SignedOutLanding } from './components/SignedOutLanding';
 import { CrmOverview, type CrmSection } from './components/CrmOverview';
 import { CrmModule } from './components/CrmModule';
 import { CrmActivitiesView } from './components/CrmActivitiesView';
+import { WorkforceModule } from './components/WorkforceModule';
 import {
   emailSignIn,
   emailSignUp,
@@ -27,20 +29,41 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
+  createAttendanceRecord,
   createLead,
+  createLeaveRequest,
+  createTeamMember,
+  deleteAttendanceRecord,
   deleteLead,
+  deleteLeaveRequest,
+  deleteTeamMember,
   moveLeadStage,
   subscribeCollection,
+  toggleTeamMemberActive,
+  updateAttendanceRecord,
   updateLead,
+  updateLeaveStatus,
+  updateTeamMember,
 } from './lib/firestoreService';
 import { buildLeadsCsv, getLeadRecordType, STAGE_LABELS } from './lib/domain';
-import type { BusinessUnit, Lead, LeadStage } from './types/crm';
+import type {
+  AttendanceRecord,
+  BusinessUnit,
+  Lead,
+  LeadStage,
+  LeaveRequest,
+  LeaveStatus,
+  TeamMember,
+} from './types/crm';
 
-const SECTION_TITLES: Record<CrmSection, string> = {
+type AppSection = CrmSection | 'workforce';
+
+const SECTION_TITLES: Record<AppSection, string> = {
   overview: 'Overview',
   leads: 'Leads',
   opportunities: 'Opportunities',
   activities: 'Activities',
+  workforce: 'Workforce',
 };
 
 function CrmApp() {
@@ -51,7 +74,7 @@ function CrmApp() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
 
-  const [activeSection, setActiveSection] = useState<CrmSection>('overview');
+  const [activeSection, setActiveSection] = useState<AppSection>('overview');
   const [selectedUnit, setSelectedUnit] = useState<'ALL' | BusinessUnit>('ALL');
   const [autoOpenCreate, setAutoOpenCreate] = useState<'lead' | 'opportunity' | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -60,8 +83,11 @@ function CrmApp() {
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  // Single bounded Firestore collection listener for free-tier efficiency
+  // Bounded owner-scoped Firestore collection listeners for free-tier efficiency
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -92,8 +118,34 @@ function CrmApp() {
     const onSubError = (err: Error) =>
       showToast(`Data sync issue: ${err.message.slice(0, 120)}`, 'error');
 
-    const unsubscribe = subscribeCollection<Lead>('leads', user.uid, setLeads, onSubError, 80);
-    return () => unsubscribe();
+    const unsubLeads = subscribeCollection<Lead>('leads', user.uid, setLeads, onSubError, 80);
+    const unsubMembers = subscribeCollection<TeamMember>(
+      'teamMembers',
+      user.uid,
+      setTeamMembers,
+      onSubError,
+      80
+    );
+    const unsubAttendance = subscribeCollection<AttendanceRecord>(
+      'attendance',
+      user.uid,
+      setAttendance,
+      onSubError,
+      80
+    );
+    const unsubLeaves = subscribeCollection<LeaveRequest>(
+      'leaveRequests',
+      user.uid,
+      setLeaveRequests,
+      onSubError,
+      80
+    );
+    return () => {
+      unsubLeads();
+      unsubMembers();
+      unsubAttendance();
+      unsubLeaves();
+    };
   }, [needsAuth, user?.uid, showToast]);
 
   const scopedLeads = useMemo(() => {
@@ -108,6 +160,14 @@ function CrmApp() {
   const oppCount = useMemo(
     () => scopedLeads.filter((l) => getLeadRecordType(l) === 'opportunity').length,
     [scopedLeads]
+  );
+  const activeMemberCount = useMemo(
+    () => teamMembers.filter((m) => m.active).length,
+    [teamMembers]
+  );
+  const suggestedOwners = useMemo(
+    () => teamMembers.filter((m) => m.active).map((m) => m.name),
+    [teamMembers]
   );
 
   const handleEmailSignIn = async (email: string, password: string) => {
@@ -157,6 +217,9 @@ function CrmApp() {
   const handleLogout = async () => {
     await logout();
     setLeads([]);
+    setTeamMembers([]);
+    setAttendance([]);
+    setLeaveRequests([]);
     setActiveSection('overview');
   };
 
@@ -217,6 +280,99 @@ function CrmApp() {
     });
   };
 
+  // Workforce CRUD handlers
+  const handleCreateMember = async (
+    data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user) return;
+    await createTeamMember(user.uid, data);
+    showToast(`Added ${data.name} to team roster.`);
+  };
+
+  const handleUpdateMember = async (
+    memberId: string,
+    data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    await updateTeamMember(memberId, data);
+    showToast(`Updated ${data.name}.`);
+  };
+
+  const handleToggleMemberActive = async (member: TeamMember) => {
+    await toggleTeamMemberActive(member.id, !member.active);
+    showToast(member.active ? `${member.name} marked inactive.` : `${member.name} reactivated.`);
+  };
+
+  const handleDeleteMemberRequest = (member: TeamMember) => {
+    setConfirmDialog({
+      title: `Remove "${member.name}"?`,
+      description: 'This permanently removes the team member from your Workforce roster.',
+      confirmLabel: 'Remove member',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteTeamMember(member.id);
+          showToast('Team member removed.');
+        }),
+    });
+  };
+
+  const handleCreateAttendance = async (
+    data: Omit<AttendanceRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user) return;
+    await createAttendanceRecord(user.uid, data);
+    showToast(`Attendance logged for ${data.memberName}.`);
+  };
+
+  const handleUpdateAttendance = async (
+    recordId: string,
+    data: Pick<AttendanceRecord, 'status' | 'checkIn' | 'checkOut' | 'hoursWorked' | 'notes'>
+  ) => {
+    await updateAttendanceRecord(recordId, data);
+    showToast('Attendance record updated.');
+  };
+
+  const handleDeleteAttendanceRequest = (record: AttendanceRecord) => {
+    setConfirmDialog({
+      title: `Delete attendance record?`,
+      description: `Removes ${record.memberName}'s log for ${record.date} permanently.`,
+      confirmLabel: 'Delete record',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteAttendanceRecord(record.id);
+          showToast('Attendance record deleted.');
+        }),
+    });
+  };
+
+  const handleCreateLeave = async (
+    data: Omit<LeaveRequest, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!user) return;
+    await createLeaveRequest(user.uid, data);
+    showToast(`Leave request submitted for ${data.memberName}.`);
+  };
+
+  const handleUpdateLeaveStatus = async (request: LeaveRequest, status: LeaveStatus) => {
+    await updateLeaveStatus(request.id, status);
+    showToast(`Leave request marked ${status}.`);
+  };
+
+  const handleDeleteLeaveRequest = (request: LeaveRequest) => {
+    setConfirmDialog({
+      title: `Delete leave request?`,
+      description: `Removes ${request.memberName}'s leave request (${request.startDate} to ${request.endDate}).`,
+      confirmLabel: 'Delete request',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteLeaveRequest(request.id);
+          showToast('Leave request deleted.');
+        }),
+    });
+  };
+
   const handleExportCsv = () => {
     if (scopedLeads.length === 0) {
       showToast('No records to export yet.', 'error');
@@ -268,7 +424,7 @@ function CrmApp() {
     );
   }
 
-  const navItems: {
+  const crmNavItems: {
     id: CrmSection;
     label: string;
     icon: typeof LayoutDashboard;
@@ -278,6 +434,15 @@ function CrmApp() {
     { id: 'leads', label: 'Leads', icon: Users, count: leadCount },
     { id: 'opportunities', label: 'Opportunities', icon: Kanban, count: oppCount },
     { id: 'activities', label: 'Activities', icon: CheckSquare },
+  ];
+
+  const opsNavItems: {
+    id: AppSection;
+    label: string;
+    icon: typeof LayoutDashboard;
+    count?: number;
+  }[] = [
+    { id: 'workforce', label: 'Workforce', icon: UserCog, count: activeMemberCount },
   ];
 
   const sidebarContent = (
@@ -294,44 +459,86 @@ function CrmApp() {
         </button>
       </div>
 
-      <nav aria-label="CRM navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-        <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#666666]">
-          CRM
-        </p>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeSection === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setActiveSection(item.id);
-                setMobileNavOpen(false);
-              }}
-              aria-current={active ? 'page' : undefined}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm rounded-md transition-colors whitespace-nowrap ${
-                active
-                  ? 'bg-[#FECD04] text-[#0A0A0A] font-semibold'
-                  : 'text-[#C4C4C4] hover:bg-[#171717] hover:text-white font-medium'
-              }`}
-            >
-              <span className="inline-flex items-center gap-3">
-                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{item.label}</span>
-              </span>
-              {typeof item.count === 'number' && (
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    active ? 'text-[#0A0A0A]/80' : 'text-[#8C8C8C]'
-                  }`}
-                >
-                  {item.count}
+      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <div className="space-y-1">
+          <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#666666]">
+            CRM
+          </p>
+          {crmNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveSection(item.id);
+                  setMobileNavOpen(false);
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm rounded-md transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#FECD04] text-[#0A0A0A] font-semibold'
+                    : 'text-[#C4C4C4] hover:bg-[#171717] hover:text-white font-medium'
+                }`}
+              >
+                <span className="inline-flex items-center gap-3">
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
                 </span>
-              )}
-            </button>
-          );
-        })}
+                {typeof item.count === 'number' && (
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? 'text-[#0A0A0A]/80' : 'text-[#8C8C8C]'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="space-y-1">
+          <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#666666]">
+            Operations
+          </p>
+          {opsNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveSection(item.id);
+                  setMobileNavOpen(false);
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm rounded-md transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#FECD04] text-[#0A0A0A] font-semibold'
+                    : 'text-[#C4C4C4] hover:bg-[#171717] hover:text-white font-medium'
+                }`}
+              >
+                <span className="inline-flex items-center gap-3">
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </span>
+                {typeof item.count === 'number' && (
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? 'text-[#0A0A0A]/80' : 'text-[#8C8C8C]'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </nav>
 
       <div className="p-4 border-t border-[#1F1F1F] space-y-3">
@@ -439,7 +646,7 @@ function CrmApp() {
             <CrmOverview
               leads={scopedLeads}
               selectedUnit={selectedUnit}
-              onNavigate={setActiveSection}
+              onNavigate={(section) => setActiveSection(section)}
               onQuickCreate={handleQuickCreate}
               onExportCsv={handleExportCsv}
             />
@@ -453,6 +660,7 @@ function CrmApp() {
               onChangeView={(view) => setActiveSection(view)}
               defaultUnit={selectedUnit === 'ALL' ? 'ADCA' : selectedUnit}
               defaultOwnerName={user.displayName || user.email || ''}
+              suggestedOwners={suggestedOwners}
               autoOpenCreate={autoOpenCreate}
               onClearAutoOpen={() => setAutoOpenCreate(null)}
               onExportCsv={handleExportCsv}
@@ -465,6 +673,26 @@ function CrmApp() {
 
           {activeSection === 'activities' && (
             <CrmActivitiesView leads={scopedLeads} onUpdateLead={handleUpdateLead} />
+          )}
+
+          {activeSection === 'workforce' && (
+            <WorkforceModule
+              members={teamMembers}
+              attendance={attendance}
+              leaveRequests={leaveRequests}
+              leads={leads}
+              selectedUnit={selectedUnit}
+              onCreateMember={handleCreateMember}
+              onUpdateMember={handleUpdateMember}
+              onToggleMemberActive={handleToggleMemberActive}
+              onDeleteMember={handleDeleteMemberRequest}
+              onCreateAttendance={handleCreateAttendance}
+              onUpdateAttendance={handleUpdateAttendance}
+              onDeleteAttendance={handleDeleteAttendanceRequest}
+              onCreateLeave={handleCreateLeave}
+              onUpdateLeaveStatus={handleUpdateLeaveStatus}
+              onDeleteLeave={handleDeleteLeaveRequest}
+            />
           )}
         </main>
       </div>
