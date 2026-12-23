@@ -2504,6 +2504,88 @@ export function isCrmAdminSyncedForCaller(params: {
   );
 }
 
+export function sanitizeTeamMemberWritePayload<
+  T extends { permissions?: Partial<Record<import('../types/crm').ErpPermissionModule, import('../types/crm').PermissionLevel>> },
+>(data: T, options: { isEditing: boolean; canManagePermissions: boolean }): T {
+  if (options.canManagePermissions) return data;
+  if (options.isEditing) {
+    const { permissions: _omitted, ...rest } = data;
+    return rest as T;
+  }
+  const safePermissions = data.permissions
+    ? {
+        ...data.permissions,
+        ...(data.permissions.crm === 'admin' ? { crm: 'edit' as const } : {}),
+      }
+    : getPermissionPreset('standard');
+  return {
+    ...data,
+    permissions: safePermissions,
+  };
+}
+
+export const MY_DAY_SHORTCUT_IDS = [
+  'bi',
+  'rewards',
+  'leads',
+  'opportunities',
+  'activities',
+  'clients',
+  'tasks',
+  'projects',
+  'approvals',
+  'discussions',
+  'notifications',
+  'finance',
+  'workforce',
+] as const;
+
+export const DEFAULT_MY_DAY_SHORTCUTS: import('../types/crm').MyDayShortcutId[] = [
+  'leads',
+  'opportunities',
+  'activities',
+  'tasks',
+  'projects',
+  'bi',
+  'discussions',
+  'workforce',
+];
+
+export function normalizeMyDayShortcuts(
+  raw: unknown,
+  allowedIds?: readonly import('../types/crm').MyDayShortcutId[]
+): import('../types/crm').MyDayShortcutId[] {
+  const validSet = new Set<string>(allowedIds ?? MY_DAY_SHORTCUT_IDS);
+  if (!Array.isArray(raw)) {
+    return DEFAULT_MY_DAY_SHORTCUTS.filter((id) => validSet.has(id));
+  }
+  const result: import('../types/crm').MyDayShortcutId[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    if (!validSet.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    result.push(item as import('../types/crm').MyDayShortcutId);
+    if (result.length >= MY_DAY_SHORTCUT_IDS.length) break;
+  }
+  return result;
+}
+
+export function reorderMyDayShortcuts(
+  shortcuts: import('../types/crm').MyDayShortcutId[],
+  id: import('../types/crm').MyDayShortcutId,
+  direction: 'prev' | 'next'
+): import('../types/crm').MyDayShortcutId[] {
+  const idx = shortcuts.indexOf(id);
+  if (idx === -1) return shortcuts;
+  const targetIdx = direction === 'prev' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= shortcuts.length) return shortcuts;
+  const next = [...shortcuts];
+  const [moved] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, moved);
+  return next;
+}
+
 export function countAccessibleModules(permissions: ResolvedPermissions): number {
   return ERP_PERMISSION_MODULES.filter((m) => permissions[m.id] !== 'none').length;
 }

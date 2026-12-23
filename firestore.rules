@@ -794,6 +794,24 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll(['uid', 'myDayShortcuts', 'ownerId', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'myDayShortcuts', 'ownerId', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.myDayShortcuts is list
+        && data.myDayShortcuts.size() <= 14
+        && (data.myDayShortcuts.size() == 0 || data.myDayShortcuts[0] is string)
+        && data.myDayShortcuts.hasOnly([
+          'bi', 'rewards', 'leads', 'opportunities', 'activities', 'clients',
+          'tasks', 'projects', 'approvals', 'discussions', 'notifications',
+          'finance', 'workforce'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /leads/{leadId} {
@@ -1397,6 +1415,25 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isVerified() && isValidId(docId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /userPreferences/{uid} {
+      allow get: if isVerified() && isValidId(uid) && uid == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidUserPreferences(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && existing().ownerId == request.auth.uid
+        && isValidUserPreferences(incoming())
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }

@@ -393,6 +393,21 @@
         "status", "businessUnit", "functionalTeam", "reason",
         "ownerId", "createdAt", "updatedAt"
       ]
+    },
+    "UserPreferences": {
+      "title": "User Workspace Preferences",
+      "description": "Per-user My Day module shortcut layout synced across devices.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "myDayShortcuts": {
+          "type": "array",
+          "description": "Ordered list of up to 14 module IDs pinned to the user's My Day shortcuts."
+        },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["uid", "myDayShortcuts", "ownerId", "updatedAt"]
     }
   },
   "firestore": {
@@ -472,6 +487,10 @@
     },
     "/hrDocuments/{docId}": {
       "description": "Employee HR document links and records."
+    },
+    "/userPreferences/{uid}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Private per-user preferences including customized My Day module shortcuts."
     }
   }
 }

@@ -5,22 +5,30 @@ import {
   BarChart3,
   CalendarClock,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   LogIn,
   LogOut,
   Pause,
   Play,
   Plus,
+  RotateCcw,
+  SlidersHorizontal,
   UserPlus,
+  X,
 } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
+  DEFAULT_MY_DAY_SHORTCUTS,
   formatCurrency,
   formatDurationSeconds,
   formatHoursCompact,
   getActivityElapsedSeconds,
   getLeadRecordType,
   getMyDaySnapshot,
+  normalizeMyDayShortcuts,
+  reorderMyDayShortcuts,
   STAGE_LABELS,
 } from '../lib/domain';
 import type {
@@ -29,10 +37,19 @@ import type {
   CustomActivityStatus,
   Lead,
   LeadActivityItem,
+  MyDayShortcutId,
   TeamMember,
   TimesheetEntry,
   WorkMode,
 } from '../types/crm';
+
+export interface MyDayShortcutOption {
+  id: MyDayShortcutId;
+  label: string;
+  description: string;
+  icon: typeof BarChart3;
+  count?: number;
+}
 
 interface MyDayViewProps {
   currentUserUid: string;
@@ -44,6 +61,9 @@ interface MyDayViewProps {
   attendance: AttendanceRecord[];
   timesheets: TimesheetEntry[];
   openShift: TimesheetEntry | null;
+  shortcutCatalog: MyDayShortcutOption[];
+  shortcuts: MyDayShortcutId[];
+  onSaveShortcuts: (next: MyDayShortcutId[]) => Promise<void>;
   onCheckIn: (workMode: WorkMode) => Promise<void>;
   onCheckOut: (shift: TimesheetEntry) => Promise<void>;
   onStartTimer: (item: LeadActivityItem) => Promise<void>;
@@ -51,7 +71,7 @@ interface MyDayViewProps {
   onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
   onOpenLead: (leadId: string) => void;
   onQuickCreate: (type: 'lead' | 'opportunity') => void;
-  onNavigate: (section: 'bi' | 'leads' | 'opportunities' | 'activities' | 'workforce') => void;
+  onNavigate: (section: MyDayShortcutId) => void;
 }
 
 function getGreeting(hour: number): string {
@@ -70,6 +90,9 @@ export function MyDayView({
   attendance,
   timesheets,
   openShift,
+  shortcutCatalog,
+  shortcuts,
+  onSaveShortcuts,
   onCheckIn,
   onCheckOut,
   onStartTimer,
@@ -82,6 +105,43 @@ export function MyDayView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [shiftWorkMode, setShiftWorkMode] = useState<WorkMode>(linkedMember?.workMode || 'office');
   const [shiftBusy, setShiftBusy] = useState(false);
+  const [customizerOpen, setCustomizerOpen] = useState(false);
+  const [draftShortcuts, setDraftShortcuts] = useState<MyDayShortcutId[]>(shortcuts);
+  const [savingShortcuts, setSavingShortcuts] = useState(false);
+
+  const allowedIds = useMemo(() => shortcutCatalog.map((item) => item.id), [shortcutCatalog]);
+  const shortcutMap = useMemo(
+    () => new Map(shortcutCatalog.map((item) => [item.id, item])),
+    [shortcutCatalog]
+  );
+  const visibleShortcuts = useMemo(
+    () =>
+      normalizeMyDayShortcuts(shortcuts, allowedIds)
+        .map((id) => shortcutMap.get(id))
+        .filter((item): item is MyDayShortcutOption => Boolean(item)),
+    [shortcuts, allowedIds, shortcutMap]
+  );
+
+  const openCustomizer = () => {
+    setDraftShortcuts(normalizeMyDayShortcuts(shortcuts, allowedIds));
+    setCustomizerOpen(true);
+  };
+
+  const toggleDraftShortcut = (id: MyDayShortcutId) => {
+    setDraftShortcuts((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleSaveDraftShortcuts = async () => {
+    setSavingShortcuts(true);
+    try {
+      await onSaveShortcuts(normalizeMyDayShortcuts(draftShortcuts, allowedIds));
+      setCustomizerOpen(false);
+    } finally {
+      setSavingShortcuts(false);
+    }
+  };
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const formattedDate = useMemo(
@@ -285,6 +345,76 @@ export function MyDayView({
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
+      </section>
+
+      {/* Customizable Per-User Module Shortcuts */}
+      <section className="bg-white border border-[#E5E5E2] rounded-xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0A0A0A]">My Module Shortcuts</h2>
+            <p className="text-xs text-[#687080]">
+              Quick-launch shortcuts customized for your account ({visibleShortcuts.length} of{' '}
+              {shortcutCatalog.length} modules pinned)
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openCustomizer}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#FECD04]/30 hover:border-[#FECD04] rounded-md transition-colors"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Customize
+          </button>
+        </div>
+
+        {visibleShortcuts.length === 0 ? (
+          <div className="py-5 text-center border border-dashed border-[#D0D5DD] rounded-lg bg-[#FAF9F6]">
+            <p className="text-sm font-medium text-[#0A0A0A]">No shortcuts pinned yet</p>
+            <p className="text-xs text-[#687080] mt-1">
+              Choose which modules appear on your personal My Day dashboard.
+            </p>
+            <button
+              type="button"
+              onClick={openCustomizer}
+              className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md hover:bg-[#222222]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add shortcuts
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2.5">
+            {visibleShortcuts.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.id)}
+                  className="group flex items-center justify-between gap-2 p-3 text-left bg-[#FAF9F6] border border-[#E5E5E2] hover:bg-[#0A0A0A] hover:border-[#0A0A0A] rounded-lg transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-md bg-white border border-[#E5E5E2] group-hover:bg-[#FECD04] group-hover:border-[#FECD04] flex items-center justify-center shrink-0 transition-colors">
+                      <Icon className="w-4 h-4 text-[#0A0A0A]" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#0A0A0A] group-hover:text-white truncate">
+                        {item.label}
+                      </p>
+                      {typeof item.count === 'number' &&
+                        (item.id !== 'notifications' || item.count > 0) && (
+                          <p className="text-[11px] font-mono text-[#687080] group-hover:text-[#FECD04] tabular-nums">
+                            {item.count}
+                          </p>
+                        )}
+                    </div>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 text-[#A3A3A3] group-hover:text-[#FECD04] shrink-0 transition-colors" />
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* 4 Core My Day KPI Cards */}
@@ -670,6 +800,198 @@ export function MyDayView({
           </div>
         </section>
       </div>
+
+      {/* Customize My Day Shortcuts Modal */}
+      {customizerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0A0A0A]/55 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customize My Day shortcuts"
+        >
+          <div className="bg-white border border-[#E5E5E2] rounded-xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-[#0A0A0A]">
+                  Customize My Day Shortcuts
+                </h2>
+                <p className="text-xs text-[#687080]">
+                  Saved privately to your account — choose and order quick-access shortcuts for every module.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomizerOpen(false)}
+                aria-label="Close customizer"
+                className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5 flex-1">
+              {/* Pinned Order */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#525866]">
+                    Pinned Order ({draftShortcuts.length})
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDraftShortcuts(allowedIds)}
+                      className="text-[11px] font-semibold px-2 py-1 bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#EFEFEB] rounded"
+                    >
+                      Show all
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftShortcuts(
+                          DEFAULT_MY_DAY_SHORTCUTS.filter((id) => allowedIds.includes(id))
+                        )
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#EFEFEB] rounded"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Defaults
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraftShortcuts([])}
+                      className="text-[11px] font-semibold px-2 py-1 text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] rounded"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                {draftShortcuts.length === 0 ? (
+                  <p className="text-xs text-[#687080] py-3 px-3 bg-[#FAF9F6] border border-dashed border-[#D0D5DD] rounded-md">
+                    Select modules below to pin them to your My Day shortcuts.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {draftShortcuts.map((id, idx) => {
+                      const meta = shortcutMap.get(id);
+                      if (!meta) return null;
+                      const Icon = meta.icon;
+                      return (
+                        <div
+                          key={id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0A0A0A] text-white text-xs font-medium rounded-md"
+                        >
+                          <Icon className="w-3.5 h-3.5 text-[#FECD04] shrink-0" />
+                          <span>{meta.label}</span>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() =>
+                              setDraftShortcuts((prev) => reorderMyDayShortcuts(prev, id, 'prev'))
+                            }
+                            aria-label={`Move ${meta.label} earlier`}
+                            className="p-0.5 text-[#A3A3A3] hover:text-white disabled:opacity-30"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === draftShortcuts.length - 1}
+                            onClick={() =>
+                              setDraftShortcuts((prev) => reorderMyDayShortcuts(prev, id, 'next'))
+                            }
+                            aria-label={`Move ${meta.label} later`}
+                            className="p-0.5 text-[#A3A3A3] hover:text-white disabled:opacity-30"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleDraftShortcut(id)}
+                            aria-label={`Remove ${meta.label}`}
+                            className="p-0.5 text-[#A3A3A3] hover:text-[#FECD04]"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* All Available Modules */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#525866]">
+                  Available Modules
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {shortcutCatalog.map((item) => {
+                    const Icon = item.icon;
+                    const checked = draftShortcuts.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => toggleDraftShortcut(item.id)}
+                        className={`flex items-start justify-between gap-3 p-3 text-left rounded-lg border transition-colors ${
+                          checked
+                            ? 'bg-[#FFF8D6] border-[#FECD04]'
+                            : 'bg-white border-[#E5E5E2] hover:bg-[#FAF9F6]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span
+                            className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${
+                              checked
+                                ? 'bg-[#0A0A0A] text-[#FECD04]'
+                                : 'bg-[#F2F2EE] text-[#525866]'
+                            }`}
+                          >
+                            <Icon className="w-4 h-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#0A0A0A]">{item.label}</p>
+                            <p className="text-[11px] text-[#687080] line-clamp-1">
+                              {item.description}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 mt-0.5 ${
+                            checked
+                              ? 'bg-[#0A0A0A] border-[#0A0A0A] text-[#FECD04]'
+                              : 'border-[#C4C4C4] bg-white'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[#E5E5E2] flex items-center justify-end gap-2 bg-[#FAF9F6] rounded-b-xl">
+              <button
+                type="button"
+                onClick={() => setCustomizerOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium text-[#525866] hover:text-[#0A0A0A] bg-white border border-[#D0D5DD] rounded-md"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingShortcuts}
+                onClick={() => void handleSaveDraftShortcuts()}
+                className="px-4 py-2 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] hover:bg-[#222222] rounded-md disabled:opacity-60"
+              >
+                {savingShortcuts ? 'Saving...' : 'Save my layout'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

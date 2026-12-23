@@ -253,7 +253,7 @@ export const teamMemberInputSchema = z.object({
   phone: z.string().trim().max(40).optional(),
   monthlySalary: z.number().finite().min(0).max(100_000_000).optional(),
   notes: z.string().trim().max(1000).optional(),
-  permissions: permissionsMapSchema,
+  permissions: permissionsMapSchema.optional(),
 });
 
 export const approvalInputSchema = z.object({

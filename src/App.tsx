@@ -14,6 +14,8 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Sun,
   Trophy,
@@ -28,7 +30,7 @@ import { ConfirmModal, type ConfirmDialogState } from './components/ConfirmModal
 import { AksharLogo } from './components/AksharLogo';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import type { CrmSection } from './components/CrmOverview';
-import { MyDayView } from './components/MyDayView';
+import { MyDayView, type MyDayShortcutOption } from './components/MyDayView';
 import { BiDashboardsModule } from './components/BiDashboardsModule';
 import { CrmModule, type AssignableUserOption } from './components/CrmModule';
 import { CrmActivitiesView } from './components/CrmActivitiesView';
@@ -89,9 +91,11 @@ import {
   grantMemberCrmAdmin,
   markNotificationRead,
   moveLeadStage,
+  saveUserMyDayShortcuts,
   subscribeCollection,
   subscribeDirectory,
   subscribeOwnerOrShared,
+  subscribeUserPreferences,
   syncAllDirectoryLinks,
   syncSelfMemberLink,
   syncUserToWorkforce,
@@ -118,6 +122,7 @@ import {
   calculateAttendanceFromCheckInOut,
   calculateTaskCheckOutPayload,
   calculateUserGamificationStats,
+  DEFAULT_MY_DAY_SHORTCUTS,
   formatDurationSeconds,
   getActivityElapsedSeconds,
   getFunctionalTeamMeta,
@@ -127,6 +132,7 @@ import {
   isCrmAdminSyncedForCaller,
   isTaskCheckedIn,
   normalizeFunctionalTeam,
+  normalizeMyDayShortcuts,
   PRIMARY_ADMIN_EMAIL,
   resolveUserPermissions,
   selectBestTeamMemberForUser,
@@ -155,6 +161,7 @@ import type {
   LeadStage,
   LeaveRequest,
   LeaveStatus,
+  MyDayShortcutId,
   PayrollRecord,
   PayrollStatus,
   Project,
@@ -231,7 +238,27 @@ function CrmApp() {
   const [autoOpenCreate, setAutoOpenCreate] = useState<'lead' | 'opportunity' | null>(null);
   const [focusLeadId, setFocusLeadId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('akshar_sidebar_open') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [userShortcuts, setUserShortcuts] = useState<MyDayShortcutId[]>(DEFAULT_MY_DAY_SHORTCUTS);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('akshar_sidebar_open', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -348,6 +375,32 @@ function CrmApp() {
       subscribeCollection<Invoice>('invoices', uid, setInvoices, onSubError, 80),
       subscribeCollection<Expense>('expenses', uid, setExpenses, onSubError, 80),
       subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 80),
+      subscribeUserPreferences(
+        uid,
+        (remoteShortcuts) => {
+          if (remoteShortcuts !== null) {
+            const normalized = normalizeMyDayShortcuts(remoteShortcuts);
+            setUserShortcuts(normalized);
+            try {
+              window.localStorage.setItem(`akshar_myday_shortcuts_${uid}`, JSON.stringify(normalized));
+            } catch {
+              // Ignore storage errors
+            }
+            return;
+          }
+          try {
+            const cached = window.localStorage.getItem(`akshar_myday_shortcuts_${uid}`);
+            if (cached) {
+              setUserShortcuts(normalizeMyDayShortcuts(JSON.parse(cached)));
+              return;
+            }
+          } catch {
+            // Ignore malformed cache
+          }
+          setUserShortcuts(DEFAULT_MY_DAY_SHORTCUTS);
+        },
+        onSubError
+      ),
     ];
 
     return () => {
@@ -1378,6 +1431,19 @@ function CrmApp() {
     showToast('Your admin profile link is now synced.');
   };
 
+  const handleSaveMyDayShortcuts = async (next: MyDayShortcutId[]) => {
+    if (!user?.uid) return;
+    const normalized = normalizeMyDayShortcuts(next);
+    setUserShortcuts(normalized);
+    try {
+      window.localStorage.setItem(`akshar_myday_shortcuts_${user.uid}`, JSON.stringify(normalized));
+    } catch {
+      // Ignore storage errors
+    }
+    await saveUserMyDayShortcuts(user.uid, normalized);
+    showToast('My Day shortcuts saved to your account.');
+  };
+
   const handleToggleMemberActive = async (member: TeamMember) => {
     await toggleTeamMemberActive(member.id, !member.active);
     showToast(member.active ? `${member.name} marked inactive.` : `${member.name} reactivated.`);
@@ -2045,10 +2111,49 @@ function CrmApp() {
     ? activeSection
     : visibleSections[0] ?? 'overview';
 
+  const shortcutDescriptions: Record<MyDayShortcutId, string> = {
+    bi: 'Pipeline, sales & workforce insights',
+    rewards: 'XP levels, badges & leaderboard',
+    leads: 'Prospect directory & outreach',
+    opportunities: 'Deal board & stage progress',
+    activities: 'Calls, follow-ups & live timers',
+    clients: 'Retainers & client accounts',
+    tasks: 'Daily tasks & check-in timers',
+    projects: 'Delivery tracker & progress',
+    approvals: 'Creative sign-offs & reviews',
+    discussions: 'Internal team chat channels',
+    notifications: 'Alerts & internal in-mail',
+    finance: 'Invoices, expenses & margins',
+    workforce: 'Attendance, leave & HRMS',
+  };
+
+  const myDayShortcutCatalog: MyDayShortcutOption[] = allNavGroups
+    .flatMap((group) => group.items)
+    .filter((item): item is { id: MyDayShortcutId; label: string; icon: typeof Sun; count?: number } =>
+      item.id !== 'overview' &&
+      hasModuleAccess(userPermissions, SECTION_PERMISSION_MAP[item.id], 'view')
+    )
+    .map((item) => ({
+      id: item.id,
+      label: item.label,
+      description: shortcutDescriptions[item.id],
+      icon: item.icon,
+      count: item.count,
+    }));
+
   const sidebarContent = (
     <div className="flex flex-col h-full bg-black text-white">
       <div className="h-16 px-4 flex items-center justify-between border-b border-[#1F1F1F]">
         <AksharLogo variant="dark" className="w-[144px] h-[46px]" />
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label="Close sidebar"
+          title="Close sidebar"
+          className="hidden lg:inline-flex p-1.5 text-[#A3A3A3] hover:text-[#FECD04] hover:bg-[#171717] rounded-md transition-colors"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
         <button
           type="button"
           onClick={() => setMobileNavOpen(false)}
@@ -2158,8 +2263,13 @@ function CrmApp() {
   return (
     <div className="min-h-screen bg-[#F7F7F5] flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-60 shrink-0 bg-black border-r border-[#1F1F1F] h-screen sticky top-0">
-        {sidebarContent}
+      <aside
+        className={`hidden lg:block shrink-0 bg-black h-screen sticky top-0 transition-[width] duration-200 overflow-hidden ${
+          sidebarOpen ? 'w-60 border-r border-[#1F1F1F]' : 'w-0 border-r-0'
+        }`}
+        aria-hidden={!sidebarOpen}
+      >
+        <div className="w-60 h-full">{sidebarContent}</div>
       </aside>
 
       {/* Mobile Drawer */}
@@ -2187,6 +2297,19 @@ function CrmApp() {
               className="lg:hidden p-2 -ml-2 text-[#525252] hover:text-[#0A0A0A]"
             >
               <Menu className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label={sidebarOpen ? 'Collapse sidebar' : 'Open sidebar'}
+              title={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
+              className="hidden lg:inline-flex p-2 -ml-2 text-[#525252] hover:text-[#0A0A0A] hover:bg-[#F7F7F5] rounded-md transition-colors"
+            >
+              {sidebarOpen ? (
+                <PanelLeftClose className="w-4 h-4" />
+              ) : (
+                <PanelLeftOpen className="w-4 h-4" />
+              )}
             </button>
             <AksharLogo variant="mark-light" className="lg:hidden w-6 h-6" />
             <p className="text-sm text-[#666666] truncate">
@@ -2298,6 +2421,9 @@ function CrmApp() {
               attendance={attendance}
               timesheets={timesheets}
               openShift={openShift}
+              shortcutCatalog={myDayShortcutCatalog}
+              shortcuts={userShortcuts}
+              onSaveShortcuts={handleSaveMyDayShortcuts}
               onCheckIn={handleCheckIn}
               onCheckOut={handleCheckOut}
               onStartTimer={handleStartTimer}

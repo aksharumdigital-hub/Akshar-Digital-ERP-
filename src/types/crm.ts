@@ -711,3 +711,25 @@ export interface CrmHistoryEntry {
   createdAt?: unknown;
 }
 
+export type MyDayShortcutId =
+  | 'bi'
+  | 'rewards'
+  | 'leads'
+  | 'opportunities'
+  | 'activities'
+  | 'clients'
+  | 'tasks'
+  | 'projects'
+  | 'approvals'
+  | 'discussions'
+  | 'notifications'
+  | 'finance'
+  | 'workforce';
+
+export interface UserPreferences {
+  id: string;
+  uid: string;
+  myDayShortcuts: MyDayShortcutId[];
+  ownerId: string;
+  updatedAt?: unknown;
+}

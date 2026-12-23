@@ -31,6 +31,7 @@ import {
   calculateWorkforceSummary,
   countAccessibleModules,
   CRM_CSV_HEADERS,
+  DEFAULT_MY_DAY_SHORTCUTS,
   evaluateWorkflowCondition,
   formatDurationSeconds,
   FUNCTIONAL_TEAMS,
@@ -53,10 +54,13 @@ import {
   isTerminalInvoiceStatus,
   LEAD_ACTIVITIES,
   normalizeFunctionalTeam,
+  normalizeMyDayShortcuts,
   PRIMARY_ADMIN_EMAIL,
+  reorderMyDayShortcuts,
   selectBestTeamMemberForUser,
   renderWorkflowTemplate,
   resolveUserPermissions,
+  sanitizeTeamMemberWritePayload,
   TIMESHEET_CSV_HEADERS,
   toDateIso,
   XP_RULES,
@@ -1244,6 +1248,80 @@ test('isCrmAdminSyncedForCaller mirrors Firestore isCrmAdmin() strictly', () => 
     }),
     false
   );
+});
+
+test('sanitizeTeamMemberWritePayload omits permissions on non-admin edits and caps crm admin on non-admin creates', () => {
+  const base = {
+    name: 'Riddhi Chavda',
+    phone: '9999999999',
+    permissions: { crm: 'admin' as const, finance: 'none' as const },
+  };
+
+  // Non-admin editing own profile must omit permissions completely so Firestore rules allow the save.
+  const editedByStaff = sanitizeTeamMemberWritePayload(base, {
+    isEditing: true,
+    canManagePermissions: false,
+  });
+  assert.equal('permissions' in editedByStaff, false);
+  assert.equal(editedByStaff.phone, '9999999999');
+
+  // Non-admin creating a profile cannot assign crm: 'admin'.
+  const createdByStaff = sanitizeTeamMemberWritePayload(base, {
+    isEditing: false,
+    canManagePermissions: false,
+  });
+  assert.equal(createdByStaff.permissions?.crm, 'edit');
+  assert.equal(createdByStaff.permissions?.finance, 'none');
+
+  // Non-admin creating with missing permissions gets standard preset.
+  const withoutPermsInput: {
+    name: string;
+    permissions?: { crm?: 'admin' | 'edit' | 'view' | 'none'; finance?: 'admin' | 'edit' | 'view' | 'none' };
+  } = { name: 'New Staff' };
+  const createdWithoutPerms = sanitizeTeamMemberWritePayload(withoutPermsInput, {
+    isEditing: false,
+    canManagePermissions: false,
+  });
+  assert.equal(createdWithoutPerms.permissions?.crm, 'edit');
+  assert.equal(createdWithoutPerms.permissions?.finance, 'none');
+
+  // Admin edits and creates keep permissions verbatim.
+  const editedByAdmin = sanitizeTeamMemberWritePayload(base, {
+    isEditing: true,
+    canManagePermissions: true,
+  });
+  assert.equal(editedByAdmin.permissions?.crm, 'admin');
+});
+
+test('normalizeMyDayShortcuts and reorderMyDayShortcuts sanitize, filter by permission, and reorder safely', () => {
+  // Non-array falls back to defaults filtered by allowed module IDs.
+  const fallback = normalizeMyDayShortcuts(null, ['leads', 'tasks', 'finance']);
+  assert.deepEqual(fallback, ['leads', 'tasks']);
+
+  // Deduplicates, strips unknown/forbidden IDs, and keeps user order.
+  const cleaned = normalizeMyDayShortcuts(
+    ['finance', 'tasks', 'unknown', 'tasks', 'leads', 123],
+    ['leads', 'tasks', 'projects']
+  );
+  assert.deepEqual(cleaned, ['tasks', 'leads']);
+
+  // Explicit empty array stays empty (user cleared shortcuts).
+  assert.deepEqual(normalizeMyDayShortcuts([], ['leads', 'tasks']), []);
+
+  // Reordering moves adjacent items and clamps at boundaries.
+  assert.deepEqual(reorderMyDayShortcuts(['leads', 'tasks', 'bi'], 'tasks', 'prev'), [
+    'tasks',
+    'leads',
+    'bi',
+  ]);
+  assert.deepEqual(reorderMyDayShortcuts(['leads', 'tasks', 'bi'], 'tasks', 'next'), [
+    'leads',
+    'bi',
+    'tasks',
+  ]);
+  assert.deepEqual(reorderMyDayShortcuts(['leads', 'tasks'], 'leads', 'prev'), ['leads', 'tasks']);
+  assert.deepEqual(reorderMyDayShortcuts(['leads', 'tasks'], 'tasks', 'next'), ['leads', 'tasks']);
+  assert.ok(DEFAULT_MY_DAY_SHORTCUTS.length > 0);
 });
 
 

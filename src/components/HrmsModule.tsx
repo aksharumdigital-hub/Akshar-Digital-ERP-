@@ -54,6 +54,7 @@ import {
   normalizeFunctionalTeam,
   PERMISSION_LEVELS,
   resolveUserPermissions,
+  sanitizeTeamMemberWritePayload,
   type ResolvedPermissions,
 } from '../lib/domain';
 import {
@@ -438,6 +439,8 @@ export function HrmsModule(props: HrmsModuleProps) {
     URL.revokeObjectURL(url);
   };
 
+  const canManagePermissions = isPrimaryAdmin || isCrmAdmin;
+
   const openNewMember = () => {
     setFormError(null);
     setMemberForm({
@@ -457,7 +460,9 @@ export function HrmsModule(props: HrmsModuleProps) {
       linkedUserId: '',
       notes: '',
       active: true,
-      permissions: resolveUserPermissions(null),
+      permissions: canManagePermissions
+        ? resolveUserPermissions(null)
+        : getPermissionPreset('standard'),
     });
     setMemberModal({ open: true, editing: null });
   };
@@ -501,10 +506,14 @@ export function HrmsModule(props: HrmsModuleProps) {
     }
     setSaving(true);
     try {
+      const payload = sanitizeTeamMemberWritePayload(parsed.data, {
+        isEditing: Boolean(memberModal.editing),
+        canManagePermissions,
+      });
       if (memberModal.editing) {
-        await props.onUpdateMember(memberModal.editing.id, parsed.data);
+        await props.onUpdateMember(memberModal.editing.id, payload);
       } else {
-        await props.onCreateMember(parsed.data);
+        await props.onCreateMember(payload);
       }
       setMemberModal({ open: false, editing: null });
     } catch (err) {
@@ -2182,37 +2191,46 @@ export function HrmsModule(props: HrmsModuleProps) {
                     <p className="text-[11px] text-[#687080]">
                       Controls which ERP modules appear and whether this employee can View, Edit, or Administer them. CRM = Admin sees all employee-created leads &amp; activities; Edit / View only sees leads they created or were assigned.
                     </p>
-                    {memberModal.editing && !memberModal.editing.permissions?.crm && (
+                    {!canManagePermissions ? (
                       <p className="mt-1 text-[11px] font-medium text-[#8A6D00]">
-                        Not saved in Firestore yet — click &ldquo;Save employee&rdquo; to apply these permissions.
+                        Only CRM Admins can modify module access permissions. Saving this form will keep your existing permissions unchanged.
                       </p>
+                    ) : (
+                      memberModal.editing && !memberModal.editing.permissions?.crm && (
+                        <p className="mt-1 text-[11px] font-medium text-[#8A6D00]">
+                          Not saved in Firestore yet — click &ldquo;Save employee&rdquo; to apply these permissions.
+                        </p>
+                      )
                     )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={!canManagePermissions}
                       onClick={() =>
                         setMemberForm((f) => ({ ...f, permissions: getPermissionPreset('admin') }))
                       }
-                      className="px-2 py-1 text-[10px] font-semibold bg-[#0A0A0A] text-[#FECD04] rounded"
+                      className="px-2 py-1 text-[10px] font-semibold bg-[#0A0A0A] text-[#FECD04] rounded disabled:opacity-40"
                     >
                       Full Admin
                     </button>
                     <button
                       type="button"
+                      disabled={!canManagePermissions}
                       onClick={() =>
                         setMemberForm((f) => ({ ...f, permissions: getPermissionPreset('standard') }))
                       }
-                      className="px-2 py-1 text-[10px] font-semibold bg-[#FECD04] text-[#0A0A0A] rounded"
+                      className="px-2 py-1 text-[10px] font-semibold bg-[#FECD04] text-[#0A0A0A] rounded disabled:opacity-40"
                     >
                       Staff Standard
                     </button>
                     <button
                       type="button"
+                      disabled={!canManagePermissions}
                       onClick={() =>
                         setMemberForm((f) => ({ ...f, permissions: getPermissionPreset('viewer') }))
                       }
-                      className="px-2 py-1 text-[10px] font-semibold bg-white border border-[#D0D5DD] text-[#525866] rounded"
+                      className="px-2 py-1 text-[10px] font-semibold bg-white border border-[#D0D5DD] text-[#525866] rounded disabled:opacity-40"
                     >
                       View Only
                     </button>
@@ -2229,6 +2247,7 @@ export function HrmsModule(props: HrmsModuleProps) {
                       </span>
                       <select
                         aria-label={`Permission level for ${mod.label}`}
+                        disabled={!canManagePermissions}
                         value={memberForm.permissions[mod.id] ?? 'admin'}
                         onChange={(e) =>
                           setMemberForm((f) => ({
@@ -2239,7 +2258,7 @@ export function HrmsModule(props: HrmsModuleProps) {
                             },
                           }))
                         }
-                        className="text-[11px] font-semibold bg-[#F7F7F5] border border-[#D0D5DD] rounded px-1.5 py-1 shrink-0"
+                        className="text-[11px] font-semibold bg-[#F7F7F5] border border-[#D0D5DD] rounded px-1.5 py-1 shrink-0 disabled:opacity-50"
                       >
                         {PERMISSION_LEVELS.map((lvl) => (
                           <option key={lvl.id} value={lvl.id}>

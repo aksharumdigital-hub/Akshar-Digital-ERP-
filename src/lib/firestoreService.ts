@@ -42,6 +42,7 @@ import type {
   LeadStage,
   LeaveRequest,
   LeaveStatus,
+  MyDayShortcutId,
   PayrollRecord,
   PayrollStatus,
   Project,
@@ -576,13 +577,16 @@ export async function createTeamMember(
   data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   try {
-    const ref = await addDoc(collection(db, 'teamMembers'), {
-      ...data,
+    const { permissions, ...rest } = data;
+    const payload = {
+      ...rest,
+      ...(permissions !== undefined ? { permissions } : {}),
       linkedUserId: data.linkedUserId ?? '',
       ownerId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    const ref = await addDoc(collection(db, 'teamMembers'), payload);
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, 'teamMembers');
@@ -594,11 +598,14 @@ export async function updateTeamMember(
   data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'teamMembers', memberId), {
-      ...data,
+    const { permissions, ...rest } = data;
+    const payload = {
+      ...rest,
+      ...(permissions !== undefined ? { permissions } : {}),
       linkedUserId: data.linkedUserId ?? '',
       updatedAt: serverTimestamp(),
-    });
+    };
+    await updateDoc(doc(db, 'teamMembers', memberId), payload);
     if (data.linkedUserId) {
       await updateDoc(doc(db, 'users', data.linkedUserId), {
         memberId,
@@ -1104,5 +1111,46 @@ export async function deleteTask(taskId: string): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, `tasks/${taskId}`);
   }
 }
+
+// --- Per-User Preferences (Customized My Day Shortcuts) ---
+
+export function subscribeUserPreferences(
+  uid: string,
+  onData: (shortcuts: MyDayShortcutId[] | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const ref = doc(db, 'userPreferences', uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data();
+      onData(Array.isArray(data?.myDayShortcuts) ? (data.myDayShortcuts as MyDayShortcutId[]) : null);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export async function saveUserMyDayShortcuts(
+  uid: string,
+  shortcuts: MyDayShortcutId[]
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'userPreferences', uid), {
+      uid,
+      myDayShortcuts: shortcuts.slice(0, 14),
+      ownerId: uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `userPreferences/${uid}`);
+  }
+}
+
 
 export type { WorkspaceUser };
