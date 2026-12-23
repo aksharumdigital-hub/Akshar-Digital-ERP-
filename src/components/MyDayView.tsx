@@ -162,37 +162,19 @@ export function MyDayView({
   );
 
   useEffect(() => {
-    if (!openShift && !hasRunningActivity) return;
+    if (!hasRunningActivity && !openShift) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [openShift, hasRunningActivity]);
-
-  const snapshot = useMemo(
-    () =>
-      getMyDaySnapshot({
-        leads,
-        activities,
-        attendance,
-        timesheets,
-        currentUserUid,
-        linkedMemberId: linkedMember?.id,
-        todayIso,
-      }),
-    [leads, activities, attendance, timesheets, currentUserUid, linkedMember?.id, todayIso]
-  );
+  }, [hasRunningActivity, openShift]);
 
   const shiftElapsedSec = useMemo(() => {
     if (!openShift?.checkInIso) return 0;
-    const startedMs = Date.parse(openShift.checkInIso);
-    return Number.isNaN(startedMs) ? 0 : Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-  }, [openShift, nowMs]);
+    const startedMs = new Date(openShift.checkInIso).getTime();
+    if (Number.isNaN(startedMs)) return 0;
+    return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
+  }, [openShift?.checkInIso, nowMs]);
 
-  const attendanceMeta = snapshot.todayAttendance
-    ? ATTENDANCE_STATUSES.find((s) => s.id === snapshot.todayAttendance?.status)
-    : null;
-
-  const firstName = (currentUserName || 'Team Member').trim().split(/\s+/)[0];
-  const greeting = getGreeting(new Date().getHours());
+  const runningShiftHours = openShift ? Math.round((shiftElapsedSec / 3600) * 100) / 100 : 0;
 
   const handleShiftAction = async () => {
     setShiftBusy(true);
@@ -207,6 +189,66 @@ export function MyDayView({
     }
   };
 
+  const snapshot = useMemo(
+    () =>
+      getMyDaySnapshot({
+        leads,
+        activities,
+        attendance,
+        timesheets,
+        currentUserUid,
+        linkedMemberId: linkedMember?.id,
+        weeklyCapacityHours: linkedMember?.weeklyCapacityHours,
+        todayIso,
+      }),
+    [
+      leads,
+      activities,
+      attendance,
+      timesheets,
+      currentUserUid,
+      linkedMember?.id,
+      linkedMember?.weeklyCapacityHours,
+      todayIso,
+    ]
+  );
+
+  const runningActivityHours = useMemo(() => {
+    let sec = 0;
+    for (const a of activities) {
+      if (typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0) {
+        const isMine =
+          a.assignedToUid === currentUserUid || (!a.assignedToUid && a.ownerId === currentUserUid);
+        if (isMine) {
+          sec += Math.max(0, Math.floor((nowMs - a.timerStartedAtMs) / 1000));
+        }
+      }
+    }
+    return Math.round((sec / 3600) * 100) / 100;
+  }, [activities, currentUserUid, nowMs]);
+
+  const totalWorkedToday =
+    Math.round((snapshot.totalWorkedHoursToday + runningActivityHours + runningShiftHours) * 100) / 100;
+  const remainingToday = Math.max(
+    0,
+    Math.round((snapshot.dailyTargetHours - totalWorkedToday) * 100) / 100
+  );
+  const overtimeToday = Math.max(
+    0,
+    Math.round((totalWorkedToday - snapshot.dailyTargetHours) * 100) / 100
+  );
+  const targetProgressPercent =
+    snapshot.dailyTargetHours > 0
+      ? Math.min(100, Math.round((totalWorkedToday / snapshot.dailyTargetHours) * 100))
+      : 0;
+
+  const attendanceMeta = snapshot.todayAttendance
+    ? ATTENDANCE_STATUSES.find((s) => s.id === snapshot.todayAttendance?.status)
+    : null;
+
+  const firstName = (currentUserName || 'Team Member').trim().split(/\s+/)[0];
+  const greeting = getGreeting(new Date().getHours());
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -220,7 +262,7 @@ export function MyDayView({
             {greeting}, {firstName}
           </h1>
           <p className="mt-1 text-sm text-[#687080]">
-            Your daily workspace — check-in status, tasks, newly created leads, and deadlines for today.
+            Your daily workspace — total worked hours, daily target, tasks, leads created, and deadlines.
           </p>
         </div>
 
@@ -252,98 +294,129 @@ export function MyDayView({
         </div>
       </div>
 
-      {/* Live Check-In / Check-Out Banner */}
-      <section className="bg-[#0A0A0A] text-white rounded-xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                openShift ? 'bg-[#22C55E]' : snapshot.todayAttendance ? 'bg-[#FECD04]' : 'bg-[#666666]'
-              }`}
-              aria-hidden="true"
-            />
-            <p className="text-xs font-mono uppercase tracking-wider text-[#A3A3A3]">
-              Today&apos;s Check-In
+      {/* Total Worked Hours, Multi Check-In/Out & Daily Target Banner */}
+      <section className="bg-[#0A0A0A] text-white rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Clock className="w-4 h-4 text-[#FECD04]" aria-hidden="true" />
+              <p className="text-xs font-mono uppercase tracking-wider text-[#A3A3A3]">
+                Today&apos;s Worked Hours &amp; Shift
+              </p>
+              {openShift ? (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80] animate-pulse" />
+                  Checked In · Session #{Math.max(1, snapshot.todayShifts.length)} ({formatDurationSeconds(shiftElapsedSec)})
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#D4D4D4]">
+                  {snapshot.todayShifts.length > 0
+                    ? `${snapshot.todayShifts.length} session${snapshot.todayShifts.length === 1 ? '' : 's'} today`
+                    : 'Not checked in'}
+                </span>
+              )}
+              {attendanceMeta && (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#FECD04]">
+                  {attendanceMeta.label}
+                </span>
+              )}
+              {overtimeToday > 0 ? (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
+                  +{formatHoursCompact(overtimeToday)} overtime
+                </span>
+              ) : remainingToday === 0 ? (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
+                  Daily target met
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#D4D4D4]">
+                  {formatHoursCompact(remainingToday)} remaining
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-2.5">
+              <p className="font-mono text-3xl sm:text-4xl font-semibold text-[#FECD04] tabular-nums">
+                {formatHoursCompact(totalWorkedToday)}
+              </p>
+              <p className="text-sm text-[#C4C4C4] tabular-nums">
+                worked of{' '}
+                <span className="font-mono font-semibold text-white">
+                  {formatHoursCompact(snapshot.dailyTargetHours)}
+                </span>{' '}
+                required today
+              </p>
+            </div>
+            <p className="text-xs text-[#A3A3A3]">
+              Weekly target:{' '}
+              <span className="font-mono text-white">
+                {formatHoursCompact(snapshot.weeklyTargetHours)}/week
+              </span>{' '}
+              ({formatHoursCompact(snapshot.dailyTargetHours)}/day across 5 working days)
+              {openShift
+                ? ` · Checked in at ${openShift.checkInTime} (${openShift.workMode})`
+                : ' · Multiple check-ins & check-outs supported today'}
+              {runningActivityHours > 0 ? ' · includes live activity timer' : ''}
             </p>
-            {attendanceMeta && (
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#FECD04]">
-                {attendanceMeta.label}
-              </span>
-            )}
           </div>
-          {openShift ? (
-            <>
-              <p className="font-mono text-2xl sm:text-3xl font-semibold text-[#FECD04] tabular-nums">
-                {formatDurationSeconds(shiftElapsedSec)}
-              </p>
-              <p className="text-xs text-[#C4C4C4]">
-                Checked in at <span className="font-mono text-white">{openShift.checkInTime}</span> ·{' '}
-                <span className="capitalize">{openShift.workMode}</span> shift active
-              </p>
-            </>
-          ) : snapshot.todayAttendance?.checkIn ? (
-            <>
-              <p className="font-mono text-xl sm:text-2xl font-semibold text-white tabular-nums">
-                {snapshot.todayAttendance.checkIn} — {snapshot.todayAttendance.checkOut || 'In progress'}
-              </p>
-              <p className="text-xs text-[#C4C4C4]">
-                {formatHoursCompact(snapshot.todayAttendance.hoursWorked)} recorded today
-                {snapshot.todayAttendance.workMode ? ` · ${snapshot.todayAttendance.workMode}` : ''}
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="text-xl font-semibold text-white">Not checked in yet</p>
-              <p className="text-xs text-[#A3A3A3]">
-                Start your shift to automatically track attendance and daily hours.
-              </p>
-            </>
-          )}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!openShift && (
+              <select
+                value={shiftWorkMode}
+                onChange={(e) => setShiftWorkMode(e.target.value as WorkMode)}
+                aria-label="Work mode for check-in"
+                className="px-3 py-2.5 text-xs font-semibold text-white bg-[#1A1A1A] border border-[#333333] rounded-md focus:outline-none focus:border-[#FECD04]"
+              >
+                <option value="office">Office</option>
+                <option value="remote">Remote</option>
+                <option value="hybrid">Hybrid</option>
+              </select>
+            )}
+            <button
+              type="button"
+              disabled={shiftBusy}
+              onClick={() => void handleShiftAction()}
+              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-md transition-colors disabled:opacity-60 ${
+                openShift
+                  ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
+                  : 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
+              }`}
+            >
+              {openShift ? <LogOut className="w-3.5 h-3.5" /> : <LogIn className="w-3.5 h-3.5" />}
+              {shiftBusy
+                ? 'Saving...'
+                : openShift
+                  ? `Check Out (${formatDurationSeconds(shiftElapsedSec)})`
+                  : snapshot.todayShifts.length > 0
+                    ? 'Check In Again'
+                    : 'Check In'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('workforce')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#D4D4D4] border border-[#2F2F2F] hover:text-white hover:border-[#525252] rounded-md transition-colors"
+            >
+              Timesheets &amp; HRMS
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!openShift && (
-            <select
-              aria-label="Work mode"
-              value={shiftWorkMode}
-              onChange={(e) => setShiftWorkMode(e.target.value as WorkMode)}
-              className="px-3 py-2.5 text-sm bg-[#1A1A1A] border border-[#333333] text-white rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50"
-            >
-              <option value="office">Office</option>
-              <option value="remote">Remote</option>
-              <option value="hybrid">Hybrid</option>
-            </select>
-          )}
-          <button
-            type="button"
-            disabled={shiftBusy}
-            onClick={() => void handleShiftAction()}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md transition-colors disabled:opacity-60 ${
-              openShift
-                ? 'bg-white text-[#0A0A0A] hover:bg-[#F2F2EE]'
-                : 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
-            }`}
-          >
-            {openShift ? (
-              <>
-                <LogOut className="w-4 h-4" />
-                Check Out
-              </>
-            ) : (
-              <>
-                <LogIn className="w-4 h-4" />
-                Check In Now
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('workforce')}
-            className="inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium text-[#D4D4D4] border border-[#2F2F2F] hover:text-white hover:border-[#525252] rounded-md transition-colors"
-          >
-            Attendance &amp; HRMS
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+        <div className="space-y-1.5">
+          <div className="h-2 bg-[#262626] rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#FECD04] rounded-full transition-all duration-300"
+              style={{ width: `${targetProgressPercent}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] font-mono text-[#A3A3A3] tabular-nums">
+            <span>{targetProgressPercent}% of daily target</span>
+            <span>
+              Required: {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
+              {formatHoursCompact(snapshot.weeklyTargetHours)}/wk
+            </span>
+          </div>
         </div>
       </section>
 
@@ -421,20 +494,19 @@ export function MyDayView({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
           <div className="flex items-center justify-between text-xs font-medium text-[#687080]">
-            <span>Today&apos;s Check-In</span>
+            <span>Total Worked Hours</span>
             <Clock className="w-4 h-4 text-[#8A6D00]" />
           </div>
           <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
-            {openShift
-              ? openShift.checkInTime
-              : snapshot.todayAttendance?.checkIn || '—'}
+            {formatHoursCompact(totalWorkedToday)}
           </p>
-          <p className="mt-1.5 text-xs text-[#687080]">
-            {openShift
-              ? `Active · ${formatHoursCompact(shiftElapsedSec / 3600)} elapsed`
-              : snapshot.todayAttendance
-                ? `${formatHoursCompact(snapshot.todayAttendance.hoursWorked)} · ${attendanceMeta?.label ?? snapshot.todayAttendance.status}`
-                : 'Shift not started yet'}
+          <p className="mt-1.5 text-xs text-[#687080] tabular-nums">
+            Target {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
+            {overtimeToday > 0
+              ? `+${formatHoursCompact(overtimeToday)} overtime`
+              : remainingToday === 0
+                ? 'Target met'
+                : `${formatHoursCompact(remainingToday)} left`}
           </p>
         </div>
 
@@ -736,13 +808,13 @@ export function MyDayView({
           </div>
         </section>
 
-        {/* Panel 4: Today's Shift & Time Summary */}
+        {/* Panel 4: Today's Worked Hours & Target */}
         <section className="bg-white border border-[#E5E5E2] rounded-lg flex flex-col">
           <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-[#0A0A0A]">Today&apos;s Shift &amp; Logged Time</h2>
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">Today&apos;s Worked Hours Breakdown</h2>
               <p className="text-xs text-[#687080] mt-0.5">
-                Auto-calculated from Check-In/Out and stopped activity timers
+                Combined hours from manual entries, attendance, task timers, and activity timers
               </p>
             </div>
             <button
@@ -757,39 +829,64 @@ export function MyDayView({
           <div className="p-5 flex-1 space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
-                <p className="text-[11px] text-[#687080]">Shift Hours Today</p>
+                <p className="text-[11px] text-[#687080]">Should Work Today</p>
+                <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
+                  {formatHoursCompact(snapshot.dailyTargetHours)}
+                </p>
+                <p className="text-[10px] text-[#687080]">
+                  {formatHoursCompact(snapshot.weeklyTargetHours)}/week target
+                </p>
+              </div>
+              <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
+                <p className="text-[11px] text-[#687080]">Attendance / Manual</p>
                 <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
                   {formatHoursCompact(
-                    openShift ? snapshot.shiftHoursToday + shiftElapsedSec / 3600 : snapshot.shiftHoursToday
+                    Math.max(snapshot.attendanceHoursToday, snapshot.shiftHoursToday) +
+                      snapshot.manualHoursToday
                   )}
+                </p>
+              </div>
+              <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
+                <p className="text-[11px] text-[#687080]">Task Timer Hours</p>
+                <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
+                  {formatHoursCompact(snapshot.taskTimerHoursToday)}
                 </p>
               </div>
               <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
                 <p className="text-[11px] text-[#687080]">Activity Timer Hours</p>
                 <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
-                  {formatHoursCompact(snapshot.timerHoursToday)}
+                  {formatHoursCompact(snapshot.activityTimerHoursToday + runningActivityHours)}
                 </p>
               </div>
             </div>
 
-            {snapshot.todayShifts.length === 0 ? (
+            {snapshot.todayTimesheets.length === 0 ? (
               <p className="text-xs text-[#687080] text-center py-4">
-                No completed shifts recorded today yet. Use Check In above to begin tracking.
+                No worked hours logged today yet. Start a task/activity timer or log hours in Workforce &amp; HRMS.
               </p>
             ) : (
               <ul className="divide-y divide-[#F0F1F4] text-sm">
-                {snapshot.todayShifts.map((s) => (
+                {snapshot.todayTimesheets.map((s) => (
                   <li key={s.id} className="py-2.5 flex items-center justify-between gap-2">
-                    <div>
-                      <p className="font-mono text-xs font-semibold text-[#0A0A0A] tabular-nums">
-                        {s.checkInTime} → {s.checkOutTime || 'Running'}
-                      </p>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-xs font-semibold text-[#0A0A0A] truncate">
+                          {s.activityTitle}
+                        </p>
+                        {s.status === 'open' && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#DCFCE7] text-[#15803D]">
+                            Active
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-[#687080] capitalize">
-                        {s.workMode} · {s.status}
+                        {s.source.replace('_', ' ')} · {s.workMode}
+                        {s.checkInTime ? ` · ${s.checkInTime}` : ''}
+                        {s.checkOutTime ? ` → ${s.checkOutTime}` : s.status === 'open' ? ' → ongoing' : ''}
                       </p>
                     </div>
-                    <span className="font-mono text-xs font-semibold text-[#0A0A0A] tabular-nums">
-                      {s.status === 'open'
+                    <span className="font-mono text-xs font-semibold text-[#0A0A0A] tabular-nums shrink-0">
+                      {s.status === 'open' && openShift?.id === s.id
                         ? formatDurationSeconds(shiftElapsedSec)
                         : formatHoursCompact(s.hours)}
                     </span>

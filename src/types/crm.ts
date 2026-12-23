@@ -175,13 +175,53 @@ export interface WorkflowLog {
 
 export type MessageChannel =
   | 'general'
+  | 'founding'
+  | 'operation'
+  | 'marketing'
+  | 'ads'
+  | 'sales'
+  | 'content'
+  | 'video'
+  | 'photo'
+  | 'design'
+  | 'finance'
+  | 'surtiebhaiyo'
+  | 'surtiebhaiyo_studios'
   | 'projects'
   | 'creative'
   | 'production'
-  | 'sales'
   | 'deals'
-  | 'automation'
-  | 'finance';
+  | 'automation';
+
+export type ChatMessageType = 'text' | 'poll' | 'contact' | 'location' | 'attachment';
+
+export interface ChatPoll {
+  question: string;
+  allowMultiple: boolean;
+  options: string[];
+  /** Map of voterUid -> list of selected option indices (stringified index array or comma-safe list of ints) */
+  votes: Record<string, number[]>;
+}
+
+export interface ChatAttachment {
+  kind: 'image' | 'file' | 'link';
+  title: string;
+  url: string;
+}
+
+export interface ChatContactCard {
+  name: string;
+  role: string;
+  email: string;
+  phone: string;
+  memberId?: string;
+}
+
+export interface ChatLocationCard {
+  label: string;
+  address: string;
+  url: string;
+}
 
 export interface AgencyMessage {
   id: string;
@@ -191,6 +231,48 @@ export interface AgencyMessage {
   authorEmail: string;
   linkedLeadId: string;
   linkedOrderId: string;
+  messageType?: ChatMessageType;
+  replyToId?: string;
+  replyToAuthor?: string;
+  replyToPreview?: string;
+  forwarded?: boolean;
+  edited?: boolean;
+  editedAtMs?: number;
+  pinned?: boolean;
+  reactions?: Record<string, string>;
+  poll?: ChatPoll;
+  attachment?: ChatAttachment;
+  contact?: ChatContactCard;
+  location?: ChatLocationCard;
+  ownerId: string;
+  createdAt?: unknown;
+}
+
+export interface DirectMessage {
+  id: string;
+  threadId: string;
+  body: string;
+  authorName: string;
+  authorEmail: string;
+  recipientUid: string;
+  recipientName: string;
+  recipientEmail: string;
+  linkedLeadId?: string;
+  messageType?: ChatMessageType;
+  replyToId?: string;
+  replyToAuthor?: string;
+  replyToPreview?: string;
+  forwarded?: boolean;
+  edited?: boolean;
+  editedAtMs?: number;
+  pinned?: boolean;
+  reactions?: Record<string, string>;
+  poll?: ChatPoll;
+  attachment?: ChatAttachment;
+  contact?: ChatContactCard;
+  location?: ChatLocationCard;
+  readByRecipient?: boolean;
+  readAtMs?: number;
   ownerId: string;
   createdAt?: unknown;
 }
@@ -386,6 +468,7 @@ export interface TeamMember {
   email: string;
   role: string;
   department: Department;
+  departments?: FunctionalTeam[];
   employmentType: EmploymentType;
   hourlyRate: number;
   weeklyCapacityHours: number;
@@ -549,7 +632,8 @@ export type NotificationCategory =
   | 'timesheet_update'
   | 'payroll_update'
   | 'message'
-  | 'system';
+  | 'system'
+  | 'admin_event';
 
 export interface AppNotification {
   id: string;

@@ -31,6 +31,7 @@ import type {
   AttendanceRecord,
   Client,
   CrmHistoryEntry,
+  DirectMessage,
   Expense,
   ExpenseStatus,
   HrDocument,
@@ -162,6 +163,37 @@ export function subscribeOwnerOrShared<T extends { id: string }>(
     unsubOwned();
     unsubShared();
   };
+}
+
+/**
+ * Subscribe to workspace-wide admin_event notifications (admins only per firestore.rules).
+ */
+export function subscribeAdminNotifications(
+  onData: (items: AppNotification[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 120
+): Unsubscribe {
+  const q = query(
+    collection(db, 'notifications'),
+    where('category', '==', 'admin_event'),
+    limit(maxDocs)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows = snapshot.docs.map(
+        (d) => ({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }) as AppNotification
+      );
+      onData(rows);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'notifications');
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
 }
 
 // --- User <-> Workforce Auto-Connection ---
@@ -577,9 +609,10 @@ export async function createTeamMember(
   data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   try {
-    const { permissions, ...rest } = data;
+    const { permissions, departments, ...rest } = data;
     const payload = {
       ...rest,
+      ...(departments !== undefined ? { departments } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
       linkedUserId: data.linkedUserId ?? '',
       ownerId,
@@ -598,9 +631,10 @@ export async function updateTeamMember(
   data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<void> {
   try {
-    const { permissions, ...rest } = data;
+    const { permissions, departments, ...rest } = data;
     const payload = {
       ...rest,
+      ...(departments !== undefined ? { departments } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
       linkedUserId: data.linkedUserId ?? '',
       updatedAt: serverTimestamp(),
@@ -901,19 +935,125 @@ export async function deleteProject(projectId: string): Promise<void> {
 
 // --- Creative Agency ERP: Team Discussions (Messages) ---
 
+function appendOptionalChatFields(
+  payload: Record<string, unknown>,
+  data: {
+    messageType?: AgencyMessage['messageType'];
+    replyToId?: string;
+    replyToAuthor?: string;
+    replyToPreview?: string;
+    forwarded?: boolean;
+    poll?: AgencyMessage['poll'];
+    attachment?: AgencyMessage['attachment'];
+    contact?: AgencyMessage['contact'];
+    location?: AgencyMessage['location'];
+  }
+) {
+  if (data.messageType) payload.messageType = data.messageType;
+  if (data.replyToId) {
+    payload.replyToId = data.replyToId;
+    if (data.replyToAuthor) payload.replyToAuthor = data.replyToAuthor.slice(0, 100);
+    if (data.replyToPreview) payload.replyToPreview = data.replyToPreview.slice(0, 200);
+  }
+  if (data.forwarded === true) payload.forwarded = true;
+  if (data.poll) {
+    payload.poll = {
+      question: data.poll.question.slice(0, 200),
+      allowMultiple: Boolean(data.poll.allowMultiple),
+      options: data.poll.options.slice(0, 8).map((o) => o.slice(0, 100)),
+      votes: {},
+    };
+  }
+  if (data.attachment) {
+    payload.attachment = {
+      kind: data.attachment.kind,
+      title: data.attachment.title.slice(0, 120),
+      url: data.attachment.url.slice(0, 500),
+    };
+  }
+  if (data.contact) {
+    const contactPayload: Record<string, unknown> = {
+      name: data.contact.name.slice(0, 100),
+      role: (data.contact.role ?? '').slice(0, 80),
+      email: (data.contact.email ?? '').slice(0, 160),
+      phone: (data.contact.phone ?? '').slice(0, 40),
+    };
+    if (data.contact.memberId) contactPayload.memberId = data.contact.memberId;
+    payload.contact = contactPayload;
+  }
+  if (data.location) {
+    payload.location = {
+      label: data.location.label.slice(0, 120),
+      address: (data.location.address ?? '').slice(0, 240),
+      url: data.location.url.slice(0, 500),
+    };
+  }
+}
+
 export async function createAgencyMessage(
   ownerId: string,
   data: Omit<AgencyMessage, 'id' | 'ownerId' | 'createdAt'>
 ): Promise<string> {
   try {
-    const ref = await addDoc(collection(db, 'messages'), {
-      ...data,
+    const payload: Record<string, unknown> = {
+      channel: data.channel,
+      body: data.body,
+      authorName: data.authorName,
+      authorEmail: data.authorEmail,
+      linkedLeadId: data.linkedLeadId ?? '',
+      linkedOrderId: data.linkedOrderId ?? '',
       ownerId,
       createdAt: serverTimestamp(),
-    });
+    };
+    appendOptionalChatFields(payload, data);
+    const ref = await addDoc(collection(db, 'messages'), payload);
     return ref.id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, 'messages');
+  }
+}
+
+export async function updateAgencyMessageBody(messageId: string, body: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'messages', messageId), {
+      body: body.trim().slice(0, 2000),
+      edited: true,
+      editedAtMs: Date.now(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `messages/${messageId}`);
+  }
+}
+
+export async function updateAgencyMessageReactions(
+  messageId: string,
+  nextReactions: Record<string, string>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'messages', messageId), {
+      reactions: nextReactions,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `messages/${messageId}`);
+  }
+}
+
+export async function setAgencyMessagePinned(messageId: string, pinned: boolean): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'messages', messageId), { pinned });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `messages/${messageId}`);
+  }
+}
+
+export async function updateAgencyMessagePoll(
+  messageId: string,
+  poll: NonNullable<AgencyMessage['poll']>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'messages', messageId), { poll });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `messages/${messageId}`);
   }
 }
 
@@ -922,6 +1062,95 @@ export async function deleteAgencyMessage(messageId: string): Promise<void> {
     await deleteDoc(doc(db, 'messages', messageId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `messages/${messageId}`);
+  }
+}
+
+export async function createDirectMessage(
+  ownerId: string,
+  data: Omit<DirectMessage, 'id' | 'ownerId' | 'createdAt'>
+): Promise<string> {
+  try {
+    const payload: Record<string, unknown> = {
+      threadId: data.threadId,
+      body: data.body,
+      authorName: data.authorName,
+      authorEmail: data.authorEmail,
+      recipientUid: data.recipientUid,
+      recipientName: data.recipientName,
+      recipientEmail: data.recipientEmail ?? '',
+      readByRecipient: false,
+      ownerId,
+      createdAt: serverTimestamp(),
+    };
+    if (data.linkedLeadId) payload.linkedLeadId = data.linkedLeadId;
+    appendOptionalChatFields(payload, data);
+    const ref = await addDoc(collection(db, 'directMessages'), payload);
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'directMessages');
+  }
+}
+
+export async function updateDirectMessageBody(dmId: string, body: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'directMessages', dmId), {
+      body: body.trim().slice(0, 2000),
+      edited: true,
+      editedAtMs: Date.now(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `directMessages/${dmId}`);
+  }
+}
+
+export async function updateDirectMessageReactions(
+  dmId: string,
+  nextReactions: Record<string, string>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'directMessages', dmId), {
+      reactions: nextReactions,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `directMessages/${dmId}`);
+  }
+}
+
+export async function setDirectMessagePinned(dmId: string, pinned: boolean): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'directMessages', dmId), { pinned });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `directMessages/${dmId}`);
+  }
+}
+
+export async function updateDirectMessagePoll(
+  dmId: string,
+  poll: NonNullable<DirectMessage['poll']>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'directMessages', dmId), { poll });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `directMessages/${dmId}`);
+  }
+}
+
+export async function markDirectMessageRead(dmId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'directMessages', dmId), {
+      readByRecipient: true,
+      readAtMs: Date.now(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `directMessages/${dmId}`);
+  }
+}
+
+export async function deleteDirectMessage(dmId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'directMessages', dmId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `directMessages/${dmId}`);
   }
 }
 

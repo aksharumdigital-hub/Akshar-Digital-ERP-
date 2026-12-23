@@ -160,20 +160,96 @@ export const permissionsMapSchema = z
   )
   .optional();
 
+const safeHttpUrlSchema = z
+  .string()
+  .trim()
+  .min(1, 'Enter a valid URL.')
+  .max(500)
+  .refine((val) => /^https?:\/\/[^\s]+$/i.test(val), {
+    message: 'URL must start with https:// or http://',
+  });
+
+export const chatMessageTypeSchema = z.enum(['text', 'poll', 'contact', 'location', 'attachment']);
+
+export const chatPollInputSchema = z.object({
+  question: z.string().trim().min(1, 'Enter a poll question.').max(200),
+  allowMultiple: z.boolean(),
+  options: z
+    .array(z.string().trim().min(1, 'Option cannot be empty.').max(100))
+    .min(2, 'Add at least 2 options.')
+    .max(8, 'Maximum 8 options allowed.'),
+});
+
+export const chatAttachmentInputSchema = z.object({
+  kind: z.enum(['image', 'file', 'link']),
+  title: z.string().trim().min(1, 'Enter a title or filename.').max(120),
+  url: safeHttpUrlSchema,
+});
+
+export const chatContactInputSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required.').max(100),
+  role: z.string().trim().max(80),
+  email: optionalEmailSchema,
+  phone: z.string().trim().max(40),
+  memberId: optionalIdSchema.optional(),
+});
+
+export const chatLocationInputSchema = z.object({
+  label: z.string().trim().min(1, 'Location name is required.').max(120),
+  address: z.string().trim().max(240),
+  url: safeHttpUrlSchema,
+});
+
 export const messageInputSchema = z.object({
   channel: z.enum([
     'general',
+    'founding',
+    'operation',
+    'marketing',
+    'ads',
+    'sales',
+    'content',
+    'video',
+    'photo',
+    'design',
+    'finance',
+    'surtiebhaiyo',
+    'surtiebhaiyo_studios',
     'projects',
     'creative',
     'production',
-    'sales',
     'deals',
     'automation',
-    'finance',
   ]),
   body: z.string().trim().min(1, 'Message cannot be empty.').max(2000),
   linkedLeadId: optionalIdSchema,
   linkedOrderId: optionalIdSchema,
+  messageType: chatMessageTypeSchema.optional(),
+  replyToId: optionalIdSchema.optional(),
+  replyToAuthor: z.string().trim().max(100).optional(),
+  replyToPreview: z.string().trim().max(200).optional(),
+  forwarded: z.boolean().optional(),
+  poll: chatPollInputSchema.optional(),
+  attachment: chatAttachmentInputSchema.optional(),
+  contact: chatContactInputSchema.optional(),
+  location: chatLocationInputSchema.optional(),
+});
+
+export const directMessageInputSchema = z.object({
+  recipientUid: z.string().trim().min(1, 'Select a recipient.').max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  recipientName: z.string().trim().min(1).max(100),
+  recipientEmail: optionalEmailSchema,
+  body: z.string().trim().min(1, 'Message cannot be empty.').max(2000),
+  linkedLeadId: optionalIdSchema.optional(),
+  messageType: chatMessageTypeSchema.optional(),
+  replyToId: optionalIdSchema.optional(),
+  replyToAuthor: z.string().trim().max(100).optional(),
+  replyToPreview: z.string().trim().max(200).optional(),
+  forwarded: z.boolean().optional(),
+  poll: chatPollInputSchema.optional(),
+  attachment: chatAttachmentInputSchema.optional(),
+  contact: chatContactInputSchema.optional(),
+  location: chatLocationInputSchema.optional(),
 });
 
 export const clientInputSchema = z.object({
@@ -241,6 +317,7 @@ export const teamMemberInputSchema = z.object({
   email: optionalEmailSchema,
   role: z.string().trim().min(1, 'Role is required.').max(80),
   department: functionalTeamSchema,
+  departments: z.array(functionalTeamSchema).max(12).optional(),
   employmentType: z.enum(['full_time', 'part_time', 'contractor']),
   hourlyRate: z.number().finite().min(0, 'Hourly rate cannot be negative.').max(100_000),
   weeklyCapacityHours: z.number().finite().min(0).max(168),
@@ -335,6 +412,7 @@ export const notificationInputSchema = z.object({
     'payroll_update',
     'message',
     'system',
+    'admin_event',
   ]),
   title: z.string().trim().min(1, 'Subject / title is required.').max(160),
   body: z.string().trim().min(1, 'Message cannot be empty.').max(2000),

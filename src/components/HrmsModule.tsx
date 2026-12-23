@@ -10,6 +10,7 @@ import {
 import {
   CalendarDays,
   Check,
+  Clock,
   Download,
   ExternalLink,
   FileText,
@@ -46,15 +47,19 @@ import {
   formatHoursCompact,
   FUNCTIONAL_TEAMS,
   getActivityElapsedSeconds,
+  getDailyTargetHours,
   getFunctionalTeamMeta,
+  getMemberTeams,
   getPermissionPreset,
   getSafeHttpUrl,
   LEAVE_STATUSES,
   LEAVE_TYPES,
+  memberBelongsToTeam,
   normalizeFunctionalTeam,
   PERMISSION_LEVELS,
   resolveUserPermissions,
   sanitizeTeamMemberWritePayload,
+  toggleMemberTeam,
   type ResolvedPermissions,
 } from '../lib/domain';
 import {
@@ -113,6 +118,7 @@ interface HrmsModuleProps {
   members: TeamMember[];
   attendance: AttendanceRecord[];
   timesheets: TimesheetEntry[];
+  openShift: TimesheetEntry | null;
   leaveRequests: LeaveRequest[];
   payrollRecords: PayrollRecord[];
   holidays: HrHoliday[];
@@ -120,7 +126,6 @@ interface HrmsModuleProps {
   leads: Lead[];
   leadActivities: LeadActivityItem[];
   selectedUnit: 'ALL' | BusinessUnit;
-  openShift: TimesheetEntry | null;
   onCheckIn: (workMode: WorkMode) => Promise<void>;
   onCheckOut: (shift: TimesheetEntry) => Promise<void>;
   onCreateMember: (
@@ -194,6 +199,7 @@ export function HrmsModule(props: HrmsModuleProps) {
     members,
     attendance,
     timesheets,
+    openShift,
     leaveRequests,
     payrollRecords,
     holidays,
@@ -201,15 +207,14 @@ export function HrmsModule(props: HrmsModuleProps) {
     leads,
     leadActivities,
     selectedUnit,
-    openShift,
+    onCheckIn,
+    onCheckOut,
   } = props;
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const currentMonth = todayIso.slice(0, 7);
 
   const [tab, setTab] = useState<HrmsTab>('overview');
-  const [shiftWorkMode, setShiftWorkMode] = useState<WorkMode>('office');
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [search, setSearch] = useState('');
   const [teamFilter, setTeamFilter] = useState<'all' | FunctionalTeam>('all');
   const [attendanceDate, setAttendanceDate] = useState(todayIso);
@@ -220,6 +225,34 @@ export function HrmsModule(props: HrmsModuleProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncingLinks, setSyncingLinks] = useState(false);
+  const [shiftWorkMode, setShiftWorkMode] = useState<WorkMode>(linkedMember?.workMode || 'office');
+  const [shiftBusy, setShiftBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!openShift) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [openShift]);
+
+  const shiftElapsedSec = useMemo(() => {
+    if (!openShift?.checkInIso) return 0;
+    const startedMs = new Date(openShift.checkInIso).getTime();
+    if (Number.isNaN(startedMs)) return 0;
+    return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
+  }, [openShift?.checkInIso, nowMs]);
+
+  const myTodayShiftCount = useMemo(
+    () =>
+      timesheets.filter(
+        (t) =>
+          t.date === todayIso &&
+          t.source === 'shift' &&
+          (t.userId === currentUserUid ||
+            (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
+      ).length,
+    [timesheets, todayIso, currentUserUid, linkedMember?.id]
+  );
 
   // Modals
   const [memberModal, setMemberModal] = useState<{ open: boolean; editing: TeamMember | null }>({
@@ -231,6 +264,7 @@ export function HrmsModule(props: HrmsModuleProps) {
     email: '',
     role: '',
     department: 'operation' as FunctionalTeam,
+    departments: ['operation'] as FunctionalTeam[],
     employmentType: 'full_time' as EmploymentType,
     hourlyRate: '0',
     monthlySalary: '0',
@@ -313,12 +347,6 @@ export function HrmsModule(props: HrmsModuleProps) {
     notes: '',
   });
 
-  useEffect(() => {
-    if (!openShift) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [openShift]);
-
   const scopedMembers = useMemo(
     () =>
       members.filter((m) => {
@@ -356,7 +384,7 @@ export function HrmsModule(props: HrmsModuleProps) {
   const filteredMembers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scopedMembers.filter((m) => {
-      if (teamFilter !== 'all' && normalizeFunctionalTeam(m.department) !== teamFilter) return false;
+      if (teamFilter !== 'all' && !memberBelongsToTeam(m, teamFilter)) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -411,9 +439,31 @@ export function HrmsModule(props: HrmsModuleProps) {
     [activeBalanceMemberId, leaveRequests]
   );
 
-  const shiftElapsedSec = openShift?.checkInIso
-    ? Math.max(0, Math.floor((nowMs - new Date(openShift.checkInIso).getTime()) / 1000))
-    : 0;
+  const myDailyTargetHours = getDailyTargetHours(linkedMember?.weeklyCapacityHours);
+  const myWeeklyTargetHours =
+    linkedMember && linkedMember.weeklyCapacityHours > 0 ? linkedMember.weeklyCapacityHours : 40;
+  const myHoursLoggedToday = useMemo(() => {
+    const att = attendance.find(
+      (a) =>
+        a.date === todayIso &&
+        (a.memberUserId === currentUserUid ||
+          (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
+    );
+    const tsRows = timesheets.filter(
+      (t) =>
+        t.date === todayIso &&
+        (t.userId === currentUserUid ||
+          (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
+    );
+    const shiftH = tsRows
+      .filter((t) => t.source === 'shift')
+      .reduce((sum, t) => sum + (Number.isFinite(t.hours) ? t.hours : 0), 0);
+    const otherH = tsRows
+      .filter((t) => t.source !== 'shift')
+      .reduce((sum, t) => sum + (Number.isFinite(t.hours) ? t.hours : 0), 0);
+    const attH = att && Number.isFinite(att.hoursWorked) ? Math.max(0, att.hoursWorked) : 0;
+    return Math.round((Math.max(attH, shiftH) + otherH) * 100) / 100;
+  }, [attendance, timesheets, todayIso, currentUserUid, linkedMember?.id]);
 
   const downloadCsv = (filename: string, content: string) => {
     const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
@@ -448,6 +498,7 @@ export function HrmsModule(props: HrmsModuleProps) {
       email: '',
       role: '',
       department: 'operation',
+      departments: ['operation'],
       employmentType: 'full_time',
       hourlyRate: '0',
       monthlySalary: '0',
@@ -469,11 +520,13 @@ export function HrmsModule(props: HrmsModuleProps) {
 
   const openEditMember = (m: TeamMember) => {
     setFormError(null);
+    const primaryDept = normalizeFunctionalTeam(m.department);
     setMemberForm({
       name: m.name,
       email: m.email,
       role: m.role,
-      department: normalizeFunctionalTeam(m.department),
+      department: primaryDept,
+      departments: getMemberTeams(m),
       employmentType: m.employmentType,
       hourlyRate: String(m.hourlyRate ?? 0),
       monthlySalary: String(m.monthlySalary ?? 0),
@@ -494,8 +547,13 @@ export function HrmsModule(props: HrmsModuleProps) {
   const handleSaveMember = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    const normalizedTeams = getMemberTeams({
+      department: memberForm.department,
+      departments: memberForm.departments,
+    });
     const parsed = teamMemberInputSchema.safeParse({
       ...memberForm,
+      departments: normalizedTeams,
       hourlyRate: Number(memberForm.hourlyRate) || 0,
       monthlySalary: Number(memberForm.monthlySalary) || 0,
       weeklyCapacityHours: Number(memberForm.weeklyCapacityHours) || 0,
@@ -884,60 +942,105 @@ export function HrmsModule(props: HrmsModuleProps) {
       {/* 1. OVERVIEW & SHIFT */}
       {tab === 'overview' && (
         <div className="space-y-6">
-          {/* Live Shift Card */}
+          {/* Daily Working Hours & Multi Check-In/Out Card */}
           <div className="bg-[#0A0A0A] text-white rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#FECD04]">
-                Connected Shift · Auto Attendance
-              </p>
-              <h2 className="mt-1 font-display text-xl font-semibold">
-                {openShift
-                  ? `Checked in at ${openShift.checkInTime} (${openShift.workMode})`
-                  : linkedMember
-                  ? `Ready to check in, ${linkedMember.name}`
-                  : 'Syncing your employee profile...'}
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#FECD04]">
+                  Daily Working Hours · Multiple Check-Ins
+                </p>
+                {openShift ? (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80] animate-pulse" />
+                    Active Session #{Math.max(1, myTodayShiftCount)} · {formatDurationSeconds(shiftElapsedSec)}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#D4D4D4]">
+                    {myTodayShiftCount > 0
+                      ? `${myTodayShiftCount} session${myTodayShiftCount === 1 ? '' : 's'} today`
+                      : 'Not checked in'}
+                  </span>
+                )}
+              </div>
+              <h2 className="mt-1.5 font-display text-xl font-semibold">
+                {formatHoursCompact(
+                  Math.round((myHoursLoggedToday + (openShift ? shiftElapsedSec / 3600 : 0)) * 100) / 100
+                )}{' '}
+                worked today of {formatHoursCompact(myDailyTargetHours)} required
               </h2>
               <p className="mt-1 text-xs text-[#B3B3B3]">
-                Checking out automatically calculates today&apos;s attendance status (Present / Remote / Late after 10:00 AM / Half Day &lt; 7.5h) and submits your shift timesheet.
+                Weekly target: {formatHoursCompact(myWeeklyTargetHours)}/week ({formatHoursCompact(myDailyTargetHours)}/day across 5 working days). Check in and out multiple times per day or log manually.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              {openShift ? (
-                <>
-                  <span className="font-mono text-2xl font-bold text-[#FECD04] tabular-nums">
-                    {formatDurationSeconds(shiftElapsedSec)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void props.onCheckOut(openShift)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    Check Out
-                  </button>
-                </>
-              ) : (
-                <>
-                  <select
-                    aria-label="Work mode"
-                    value={shiftWorkMode}
-                    onChange={(e) => setShiftWorkMode(e.target.value as WorkMode)}
-                    className="px-3 py-2.5 text-sm bg-[#1A1A1A] border border-[#333333] text-white rounded-md"
-                  >
-                    <option value="office">Office</option>
-                    <option value="remote">Remote</option>
-                    <option value="hybrid">Hybrid</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => void props.onCheckIn(shiftWorkMode)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md"
-                  >
-                    <LogIn className="w-4 h-4" />
-                    Check In Now
-                  </button>
-                </>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!openShift && (
+                <select
+                  value={shiftWorkMode}
+                  onChange={(e) => setShiftWorkMode(e.target.value as WorkMode)}
+                  aria-label="Work mode for check-in"
+                  className="px-3 py-2.5 text-xs font-semibold text-white bg-[#1A1A1A] border border-[#333333] rounded-md focus:outline-none focus:border-[#FECD04]"
+                >
+                  <option value="office">Office</option>
+                  <option value="remote">Remote</option>
+                  <option value="hybrid">Hybrid</option>
+                </select>
               )}
+              <button
+                type="button"
+                disabled={shiftBusy}
+                onClick={() => {
+                  setShiftBusy(true);
+                  void (openShift ? onCheckOut(openShift) : onCheckIn(shiftWorkMode)).finally(() =>
+                    setShiftBusy(false)
+                  );
+                }}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md disabled:opacity-60 ${
+                  openShift
+                    ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
+                    : 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
+                }`}
+              >
+                {openShift ? <LogOut className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
+                {shiftBusy
+                  ? 'Saving...'
+                  : openShift
+                    ? 'Check Out'
+                    : myTodayShiftCount > 0
+                      ? 'Check In Again'
+                      : 'Check In'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('attendance');
+                  setAttForm((f) => ({
+                    ...f,
+                    memberId: linkedMember?.id || scopedMembers[0]?.id || '',
+                    date: todayIso,
+                  }));
+                  setAttendanceModal(true);
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-white border border-[#333333] hover:border-[#FECD04] rounded-md"
+              >
+                <CalendarDays className="w-4 h-4" />
+                Log Attendance
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('timesheets');
+                  setTsForm((f) => ({
+                    ...f,
+                    memberId: linkedMember?.id || scopedMembers[0]?.id || '',
+                    date: todayIso,
+                  }));
+                  setTsModal(true);
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-white border border-[#333333] hover:border-[#FECD04] rounded-md"
+              >
+                <Clock className="w-4 h-4" />
+                Log Timesheet
+              </button>
             </div>
           </div>
 
@@ -1236,10 +1339,30 @@ export function HrmsModule(props: HrmsModuleProps) {
                           <p className="text-[11px] text-[#687080]">
                             {m.role} · {meta.businessUnit}
                           </p>
+                          {(() => {
+                            const extraTeams = getMemberTeams(m).filter(
+                              (tid) => tid !== normalizeFunctionalTeam(m.department)
+                            );
+                            if (extraTeams.length === 0) return null;
+                            return (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {extraTeams.map((tid) => (
+                                  <span
+                                    key={tid}
+                                    className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded bg-[#F7F7F5] border border-[#E5E5E2] text-[#525866]"
+                                  >
+                                    +{getFunctionalTeamMeta(tid).label}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-4 text-xs capitalize text-[#525866]">
                           <p>
-                            {m.workMode || 'office'} · {m.weeklyCapacityHours}h/wk
+                            {m.workMode || 'office'} ·{' '}
+                            {formatHoursCompact(getDailyTargetHours(m.weeklyCapacityHours))}/day (
+                            {m.weeklyCapacityHours}h/wk)
                           </p>
                           {(() => {
                             const hasSavedPerms = Boolean(m.permissions?.crm);
@@ -2130,10 +2253,80 @@ export function HrmsModule(props: HrmsModuleProps) {
                 <input required value={memberForm.role} onChange={(e) => setMemberForm({ ...memberForm, role: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md" />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#525866] mb-1">Functional Team</label>
-                <select value={memberForm.department} onChange={(e) => setMemberForm({ ...memberForm, department: e.target.value as FunctionalTeam })} className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md">
+                <label className="block text-xs font-medium text-[#525866] mb-1">Primary Team</label>
+                <select
+                  value={memberForm.department}
+                  onChange={(e) => {
+                    const nextPrimary = e.target.value as FunctionalTeam;
+                    setMemberForm({
+                      ...memberForm,
+                      department: nextPrimary,
+                      departments: getMemberTeams({
+                        department: nextPrimary,
+                        departments: memberForm.departments,
+                      }),
+                    });
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                >
                   {FUNCTIONAL_TEAMS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
                 </select>
+              </div>
+              <div className="sm:col-span-2">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-medium text-[#525866]">
+                    Assigned Teams &amp; Discussion Groups
+                  </label>
+                  <span className="text-[11px] text-[#687080]">
+                    {memberForm.departments.length} selected · Primary team stays included
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-2.5 bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg">
+                  {FUNCTIONAL_TEAMS.map((t) => {
+                    const isPrimary = memberForm.department === t.id;
+                    const checked = isPrimary || memberForm.departments.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        disabled={isPrimary}
+                        onClick={() =>
+                          setMemberForm({
+                            ...memberForm,
+                            departments: toggleMemberTeam(
+                              memberForm.departments,
+                              t.id,
+                              memberForm.department
+                            ),
+                          })
+                        }
+                        className={`flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border text-left transition-colors ${
+                          isPrimary
+                            ? 'bg-[#0A0A0A] border-[#0A0A0A] text-[#FECD04] font-semibold cursor-default'
+                            : checked
+                            ? 'bg-[#FFF8D6] border-[#FECD04] text-[#0A0A0A] font-semibold'
+                            : 'bg-white border-[#E5E5E2] text-[#525866] hover:border-[#0A0A0A]/40'
+                        }`}
+                      >
+                        <span
+                          className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${
+                            isPrimary
+                              ? 'bg-[#FECD04] border-[#FECD04] text-[#0A0A0A]'
+                              : checked
+                              ? 'bg-[#0A0A0A] border-[#0A0A0A] text-[#FECD04]'
+                              : 'border-[#D0D5DD] bg-white'
+                          }`}
+                        >
+                          {checked && <Check className="w-2.5 h-2.5" />}
+                        </span>
+                        <span className="truncate">{t.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1 text-[11px] text-[#687080]">
+                  Secondary teams automatically add this employee to those department WhatsApp groups without double-counting capacity hours.
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#525866] mb-1">Link to User Account</label>

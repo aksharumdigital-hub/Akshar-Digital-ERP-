@@ -1728,8 +1728,28 @@ export interface MyDaySnapshot {
     workMode: 'office' | 'remote' | 'hybrid';
     status: 'open' | 'submitted' | 'approved' | 'rejected';
   }[];
+  todayTimesheets: {
+    id: string;
+    source: 'shift' | 'activity_timer' | 'task_timer' | 'manual';
+    activityTitle: string;
+    checkInTime: string;
+    checkOutTime: string;
+    hours: number;
+    workMode: 'office' | 'remote' | 'hybrid';
+    status: 'open' | 'submitted' | 'approved' | 'rejected';
+  }[];
   shiftHoursToday: number;
   timerHoursToday: number;
+  activityTimerHoursToday: number;
+  taskTimerHoursToday: number;
+  manualHoursToday: number;
+  attendanceHoursToday: number;
+  totalWorkedHoursToday: number;
+  weeklyTargetHours: number;
+  dailyTargetHours: number;
+  remainingHoursToday: number;
+  overtimeHoursToday: number;
+  targetProgressPercent: number;
   todayTasks: {
     id: string;
     leadId: string;
@@ -1749,6 +1769,15 @@ export interface MyDaySnapshot {
   todayLeadsValue: number;
   todayDeadlines: MyDayDeadlineItem[];
   overdueDeadlines: MyDayDeadlineItem[];
+}
+
+export function getDailyTargetHours(weeklyCapacityHours?: number | null, workingDaysPerWeek = 5): number {
+  const weekly =
+    typeof weeklyCapacityHours === 'number' && Number.isFinite(weeklyCapacityHours) && weeklyCapacityHours > 0
+      ? weeklyCapacityHours
+      : 40;
+  const days = workingDaysPerWeek > 0 ? workingDaysPerWeek : 5;
+  return Math.round((weekly / days) * 100) / 100;
 }
 
 export function getMyDaySnapshot(params: {
@@ -1774,6 +1803,7 @@ export function getMyDaySnapshot(params: {
     memberId: string;
     date: string;
     source: 'shift' | 'activity_timer' | 'task_timer' | 'manual';
+    activityTitle?: string;
     workMode: 'office' | 'remote' | 'hybrid';
     checkInTime: string;
     checkOutTime: string;
@@ -1782,9 +1812,19 @@ export function getMyDaySnapshot(params: {
   }[];
   currentUserUid: string;
   linkedMemberId?: string | null;
+  weeklyCapacityHours?: number | null;
   todayIso: string;
 }): MyDaySnapshot {
-  const { leads, activities, attendance, timesheets, currentUserUid, linkedMemberId, todayIso } = params;
+  const {
+    leads,
+    activities,
+    attendance,
+    timesheets,
+    currentUserUid,
+    linkedMemberId,
+    weeklyCapacityHours,
+    todayIso,
+  } = params;
 
   const matchedAttendance =
     attendance.find(
@@ -1812,15 +1852,65 @@ export function getMyDaySnapshot(params: {
       status: t.status,
     }));
 
-  const shiftHoursToday =
-    Math.round(todayShifts.reduce((sum, s) => sum + s.hours, 0) * 100) / 100;
+  const todayTimesheets = myTodayTimesheets.map((t) => ({
+    id: t.id,
+    source: t.source,
+    activityTitle: t.activityTitle || (t.source === 'manual' ? 'Manual Entry' : t.source === 'shift' ? 'Shift Log' : 'Timer Log'),
+    checkInTime: t.checkInTime,
+    checkOutTime: t.checkOutTime,
+    hours: Number.isFinite(t.hours) ? t.hours : 0,
+    workMode: t.workMode,
+    status: t.status,
+  }));
 
-  const timerHoursToday =
-    Math.round(
-      myTodayTimesheets
-        .filter((t) => t.source === 'activity_timer' || t.source === 'task_timer')
-        .reduce((sum, s) => sum + (Number.isFinite(s.hours) ? s.hours : 0), 0) * 100
-    ) / 100;
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+
+  const shiftHoursToday = round2(todayShifts.reduce((sum, s) => sum + s.hours, 0));
+
+  const activityTimerHoursToday = round2(
+    myTodayTimesheets
+      .filter((t) => t.source === 'activity_timer')
+      .reduce((sum, s) => sum + (Number.isFinite(s.hours) ? s.hours : 0), 0)
+  );
+
+  const taskTimerHoursToday = round2(
+    myTodayTimesheets
+      .filter((t) => t.source === 'task_timer')
+      .reduce((sum, s) => sum + (Number.isFinite(s.hours) ? s.hours : 0), 0)
+  );
+
+  const manualHoursToday = round2(
+    myTodayTimesheets
+      .filter((t) => t.source === 'manual')
+      .reduce((sum, s) => sum + (Number.isFinite(s.hours) ? s.hours : 0), 0)
+  );
+
+  const timerHoursToday = round2(activityTimerHoursToday + taskTimerHoursToday);
+
+  const attendanceHoursToday = round2(
+    matchedAttendance && Number.isFinite(matchedAttendance.hoursWorked)
+      ? Math.max(0, matchedAttendance.hoursWorked)
+      : 0
+  );
+
+  // Avoid double-counting historical shift rows already mirrored into attendance.hoursWorked
+  const totalWorkedHoursToday = round2(
+    Math.max(attendanceHoursToday, shiftHoursToday) + manualHoursToday + timerHoursToday
+  );
+
+  const weeklyTargetHours =
+    typeof weeklyCapacityHours === 'number' &&
+    Number.isFinite(weeklyCapacityHours) &&
+    weeklyCapacityHours > 0
+      ? round2(weeklyCapacityHours)
+      : 40;
+  const dailyTargetHours = getDailyTargetHours(weeklyTargetHours);
+  const remainingHoursToday = Math.max(0, round2(dailyTargetHours - totalWorkedHoursToday));
+  const overtimeHoursToday = Math.max(0, round2(totalWorkedHoursToday - dailyTargetHours));
+  const targetProgressPercent =
+    dailyTargetHours > 0
+      ? Math.min(100, Math.round((totalWorkedHoursToday / dailyTargetHours) * 100))
+      : 0;
 
   const isMyActivity = (a: (typeof activities)[number]) =>
     a.assignedToUid === currentUserUid || (!a.assignedToUid && a.ownerId === currentUserUid);
@@ -1929,8 +2019,19 @@ export function getMyDaySnapshot(params: {
         }
       : null,
     todayShifts,
+    todayTimesheets,
     shiftHoursToday,
     timerHoursToday,
+    activityTimerHoursToday,
+    taskTimerHoursToday,
+    manualHoursToday,
+    attendanceHoursToday,
+    totalWorkedHoursToday,
+    weeklyTargetHours,
+    dailyTargetHours,
+    remainingHoursToday,
+    overtimeHoursToday,
+    targetProgressPercent,
     todayTasks,
     completedTasksToday,
     todayLeadsCreated,
@@ -2366,15 +2467,26 @@ export const MESSAGE_CHANNELS: {
   id: import('../types/crm').MessageChannel;
   label: string;
   description: string;
+  kind?: 'general' | 'department' | 'legacy';
 }[] = [
-  { id: 'general', label: 'general', description: 'Agency-wide announcements, wins & daily standups' },
-  { id: 'projects', label: 'projects', description: 'Campaign delivery, timelines & client handoffs' },
-  { id: 'creative', label: 'creative', description: 'Design critiques, copy drafts & brand concepts' },
-  { id: 'production', label: 'production', description: 'Video shoots, photo direction & edit reviews' },
-  { id: 'sales', label: 'sales', description: 'Lead outreach, discovery calls & pitch strategy' },
-  { id: 'deals', label: 'deals', description: 'Proposals, negotiations & closed-won celebrations' },
-  { id: 'finance', label: 'finance', description: 'Invoices, retainers & production expenses' },
-  { id: 'automation', label: 'automation', description: 'Operational alerts & workflow logs' },
+  { id: 'general', label: 'General (All Agency)', description: 'Agency-wide announcements, wins & daily standups', kind: 'general' },
+  { id: 'founding', label: 'Founding Team', description: 'Leadership strategy, OKRs & executive decisions', kind: 'department' },
+  { id: 'operation', label: 'Operation Team', description: 'Workflows, delivery coordination & agency ops', kind: 'department' },
+  { id: 'marketing', label: 'Marketing Team', description: 'Brand campaigns, content calendars & positioning', kind: 'department' },
+  { id: 'ads', label: 'Ads Team', description: 'Meta, Google Ads, ROAS & performance media', kind: 'department' },
+  { id: 'sales', label: 'Sales Team', description: 'Lead outreach, discovery calls, proposals & deals', kind: 'department' },
+  { id: 'content', label: 'Content Team', description: 'Copywriting, scripts, hooks & editorial drafts', kind: 'department' },
+  { id: 'video', label: 'Video Team', description: 'Reels, shoots, edits & motion graphics reviews', kind: 'department' },
+  { id: 'photo', label: 'Photo Team', description: 'Photography shoots, selects & color grading', kind: 'department' },
+  { id: 'design', label: 'Design Team', description: 'Brand identity, creatives, UI & static assets', kind: 'department' },
+  { id: 'finance', label: 'Finance Team', description: 'Invoices, retainers, payroll & expenses', kind: 'department' },
+  { id: 'surtiebhaiyo', label: 'SurtieBhaiyo Team', description: 'SurtieBhaiyo (SB) unit campaigns & coordination', kind: 'department' },
+  { id: 'surtiebhaiyo_studios', label: 'SurtieBhaiyo Studios Team', description: 'SBS studio bookings, shoots & productions', kind: 'department' },
+  { id: 'projects', label: 'Projects (Legacy)', description: 'Earlier project handoff channel', kind: 'legacy' },
+  { id: 'creative', label: 'Creative (Legacy)', description: 'Earlier creative critiques channel', kind: 'legacy' },
+  { id: 'production', label: 'Production (Legacy)', description: 'Earlier production channel', kind: 'legacy' },
+  { id: 'deals', label: 'Deals (Legacy)', description: 'Earlier closed deals channel', kind: 'legacy' },
+  { id: 'automation', label: 'Automation (Legacy)', description: 'Earlier automation alerts channel', kind: 'legacy' },
 ];
 
 export const PERMISSION_LEVELS: {
@@ -3138,5 +3250,917 @@ export function calculateTaskSummary(
   };
 }
 
+export const ADMIN_ALERT_RECIPIENT_UID = 'ALL_ADMINS';
 
+/**
+ * Convert Firestore Timestamp-like objects, Date, ISO strings, or numbers into epoch ms.
+ */
+export function toTimestampMs(value: unknown): number {
+  if (!value) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 0 : value.getTime();
+  if (typeof value === 'string') {
+    const parsed = new Date(value).getTime();
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof value === 'object') {
+    const obj = value as { toDate?: () => Date; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toDate === 'function') {
+      const d = obj.toDate();
+      return d instanceof Date && !Number.isNaN(d.getTime()) ? d.getTime() : 0;
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      const nanos = typeof obj.nanoseconds === 'number' && Number.isFinite(obj.nanoseconds) ? obj.nanoseconds : 0;
+      return Math.floor(obj.seconds * 1000 + nanos / 1_000_000);
+    }
+  }
+  return 0;
+}
 
+export interface DailyShiftSessionLike {
+  id: string;
+  checkInIso: string;
+  checkOutIso: string;
+  checkInTime: string;
+  checkOutTime: string;
+  durationSeconds: number;
+  hours: number;
+  workMode: 'office' | 'remote' | 'hybrid';
+  status: 'open' | 'submitted' | 'approved' | 'rejected';
+}
+
+export interface DailyShiftSummary<T extends DailyShiftSessionLike = DailyShiftSessionLike> {
+  sessionCount: number;
+  closedSessionCount: number;
+  openShift: T | null;
+  firstCheckInTime: string;
+  lastCheckOutTime: string;
+  totalShiftSeconds: number;
+  totalShiftHours: number;
+  attendanceStatus: AttendanceStatus;
+  isLate: boolean;
+}
+
+/**
+ * Aggregate multiple check-in / check-out shift sessions recorded on the same day.
+ * Never overwrites prior sessions — sums all closed durations and keeps the earliest check-in
+ * and latest check-out for daily attendance sync.
+ */
+export function summarizeDailyShiftSessions<T extends DailyShiftSessionLike>(
+  shifts: T[],
+  fallbackWorkMode: 'office' | 'remote' | 'hybrid' = 'office',
+  graceCutoffTime = '10:00'
+): DailyShiftSummary<T> {
+  const ordered = [...shifts].sort((a, b) => {
+    const aMs = a.checkInIso ? new Date(a.checkInIso).getTime() : parseTimeToMinutes(a.checkInTime) ?? 0;
+    const bMs = b.checkInIso ? new Date(b.checkInIso).getTime() : parseTimeToMinutes(b.checkInTime) ?? 0;
+    return aMs - bMs;
+  });
+
+  const openShifts = ordered.filter((s) => s.status === 'open');
+  const openShift = openShifts.length > 0 ? openShifts[openShifts.length - 1] : null;
+  const closedShifts = ordered.filter((s) => s.status !== 'open');
+
+  let totalShiftSeconds = 0;
+  for (const s of closedShifts) {
+    if (typeof s.durationSeconds === 'number' && Number.isFinite(s.durationSeconds) && s.durationSeconds > 0) {
+      totalShiftSeconds += s.durationSeconds;
+    } else if (typeof s.hours === 'number' && Number.isFinite(s.hours) && s.hours > 0) {
+      totalShiftSeconds += Math.round(s.hours * 3600);
+    }
+  }
+  totalShiftSeconds = Math.min(86400, Math.max(0, Math.round(totalShiftSeconds)));
+  const totalShiftHours = Math.round((totalShiftSeconds / 3600) * 100) / 100;
+
+  const firstCheckInTime = ordered.find((s) => Boolean(s.checkInTime))?.checkInTime || '';
+  const lastCheckOutTime = [...closedShifts].reverse().find((s) => Boolean(s.checkOutTime))?.checkOutTime || '';
+  const workMode = openShift?.workMode || ordered[ordered.length - 1]?.workMode || fallbackWorkMode;
+
+  const calc = calculateAttendanceFromCheckInOut({
+    checkInTime: firstCheckInTime,
+    checkOutTime: openShift && totalShiftHours === 0 ? '' : lastCheckOutTime,
+    workMode,
+    durationSeconds: openShift && totalShiftSeconds === 0 ? undefined : totalShiftSeconds,
+    graceCutoffTime,
+  });
+
+  return {
+    sessionCount: ordered.length,
+    closedSessionCount: closedShifts.length,
+    openShift,
+    firstCheckInTime,
+    lastCheckOutTime,
+    totalShiftSeconds,
+    totalShiftHours,
+    attendanceStatus: calc.status,
+    isLate: calc.isLate,
+  };
+}
+
+export interface IncomingNotificationLike {
+  id: string;
+  read: boolean;
+  createdAt?: unknown;
+}
+
+/**
+ * Compute newly arrived unread notifications compared against a previously seen ID set.
+ * On the very first snapshot (`isInitialLoad = true`), returns an empty array so existing
+ * historical alerts never spam the user when opening the app.
+ */
+export function detectIncomingNotifications<T extends IncomingNotificationLike>(
+  items: T[],
+  seenIds: Set<string>,
+  isInitialLoad: boolean,
+  maxPopouts = 3
+): { incoming: T[]; nextSeenIds: Set<string> } {
+  const nextSeenIds = new Set(seenIds);
+  if (isInitialLoad) {
+    for (const item of items) {
+      if (item.id) nextSeenIds.add(item.id);
+    }
+    return { incoming: [], nextSeenIds };
+  }
+
+  const fresh: T[] = [];
+  for (const item of items) {
+    if (!item.id) continue;
+    if (!nextSeenIds.has(item.id)) {
+      nextSeenIds.add(item.id);
+      if (!item.read) fresh.push(item);
+    }
+  }
+
+  fresh.sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+  return {
+    incoming: fresh.slice(0, Math.max(1, maxPopouts)),
+    nextSeenIds,
+  };
+}
+
+export interface ErpAssistantContextInput {
+  userName: string;
+  userEmail: string;
+  userUid: string;
+  linkedMemberId?: string;
+  userRole: string;
+  isCrmAdmin: boolean;
+  accessibleModules: string[];
+  activeModule: string;
+  selectedUnit: string;
+  todayIso: string;
+  weeklyCapacityHours: number;
+  leads: {
+    id: string;
+    title: string;
+    company: string;
+    recordType?: 'lead' | 'opportunity';
+    stage: LeadStage;
+    expectedRevenue: number;
+    probability: number;
+    source: string;
+    serviceType: string;
+    expectedCloseDate: string;
+    leadOwner?: string;
+    businessUnit?: BusinessUnit;
+    dateCreated?: string;
+    ownerId: string;
+    assignedToUid?: string;
+    activities?: Record<string, string>;
+  }[];
+  activities: {
+    id: string;
+    leadId: string;
+    company: string;
+    title: string;
+    activityType: string;
+    status: string;
+    dueDate: string;
+    assignedToUid: string;
+    assignedToName: string;
+    ownerId: string;
+    accumulatedSeconds: number;
+    timerStartedAtMs: number | null;
+    businessUnit?: BusinessUnit;
+  }[];
+  crmHistory: {
+    entityType: string;
+    entityLabel: string;
+    action: string;
+    summary: string;
+    actorName?: string;
+    createdAt?: unknown;
+  }[];
+  members: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    department: string;
+    employmentType: string;
+    hourlyRate: number;
+    weeklyCapacityHours: number;
+    active: boolean;
+    ownerId: string;
+  }[];
+  attendance: {
+    id: string;
+    memberId: string;
+    memberUserId?: string;
+    memberName: string;
+    functionalTeam: FunctionalTeam;
+    businessUnit: BusinessUnit;
+    date: string;
+    status: AttendanceStatus;
+    checkIn: string;
+    checkOut: string;
+    hoursWorked: number;
+    notes: string;
+    ownerId: string;
+  }[];
+  timesheets: {
+    id: string;
+    userId: string;
+    memberId: string;
+    memberName: string;
+    date: string;
+    source: 'shift' | 'activity_timer' | 'task_timer' | 'manual';
+    workMode: 'office' | 'remote' | 'hybrid';
+    checkInTime: string;
+    checkOutTime: string;
+    hours: number;
+    status: 'open' | 'submitted' | 'approved' | 'rejected';
+    functionalTeam: FunctionalTeam;
+    activityTitle?: string;
+  }[];
+  leaveRequests: {
+    id: string;
+    memberId: string;
+    memberName: string;
+    functionalTeam: FunctionalTeam;
+    businessUnit: BusinessUnit;
+    leaveType: 'annual' | 'sick' | 'casual' | 'unpaid' | 'wfh';
+    startDate: string;
+    endDate: string;
+    days: number;
+    reason: string;
+    status: 'pending' | 'approved' | 'rejected';
+    ownerId: string;
+  }[];
+  payrollRecords: {
+    status: 'draft' | 'processed' | 'paid';
+    netPay: number;
+  }[];
+  holidaysCount: number;
+  projects: {
+    id: string;
+    name: string;
+    clientName: string;
+    clientId: string;
+    orderId: string;
+    serviceType: string;
+    status: 'planning' | 'in_progress' | 'review' | 'completed' | 'on_hold';
+    assigneeName: string;
+    dueDate: string;
+    budget: number;
+    hoursBudgeted: number;
+    hoursLogged: number;
+    progress: number;
+    notes: string;
+    ownerId: string;
+    businessUnit?: BusinessUnit;
+    functionalTeam?: FunctionalTeam;
+  }[];
+  tasks: {
+    id: string;
+    title: string;
+    description: string;
+    dueDate: string;
+    priority: 'low' | 'medium' | 'high';
+    status: 'todo' | 'in_progress' | 'done';
+    linkedLeadId: string;
+    linkedOrderId: string;
+    category: string;
+    ownerId: string;
+    assignedToName?: string;
+    estimatedHours?: number;
+    accumulatedSeconds?: number;
+    checkedInAtMs?: number | null;
+    sessionCount?: number;
+    businessUnit?: BusinessUnit;
+    functionalTeam?: FunctionalTeam;
+  }[];
+  clients: {
+    name: string;
+    company?: string;
+    status?: string;
+    businessUnit?: BusinessUnit;
+  }[];
+  invoices: {
+    invoiceNumber: string;
+    clientName: string;
+    status: 'draft' | 'sent' | 'partial' | 'paid' | 'overdue' | 'void';
+    currency: CurrencyCode;
+    amount: number;
+    amountPaid: number;
+    dueDate: string;
+    businessUnit?: BusinessUnit;
+  }[];
+  expenses: {
+    title: string;
+    vendor: string;
+    category: string;
+    currency: CurrencyCode;
+    amount: number;
+    status: 'pending' | 'approved' | 'reimbursed';
+    billable: boolean;
+    date: string;
+  }[];
+  approvals: {
+    title: string;
+    category: string;
+    status: 'pending' | 'revision_requested' | 'approved' | 'rejected';
+    requestedBy?: string;
+    dueDate?: string;
+    businessUnit?: BusinessUnit;
+  }[];
+  messagesCount: number;
+  notifications: {
+    category: string;
+    title: string;
+    body: string;
+    senderName?: string;
+    read: boolean;
+    recipientUid: string;
+    createdAt?: unknown;
+  }[];
+  gamification?: {
+    totalXp: number;
+    level: number;
+    levelTitle: string;
+  };
+  nowMs?: number;
+}
+
+/**
+ * Builds a bounded, strictly numeric & structured ERP BI snapshot for the AI assistant
+ * using the same calculation helpers that power the live dashboards.
+ */
+export function buildErpAssistantContext(input: ErpAssistantContextInput) {
+  const nowMs = input.nowMs ?? Date.now();
+  const crmOverview = calculateCrmOverviewStats(
+    input.leads as Parameters<typeof calculateCrmOverviewStats>[0]
+  );
+  const finance = calculateFinanceSummary(
+    input.invoices as Parameters<typeof calculateFinanceSummary>[0],
+    input.expenses as Parameters<typeof calculateFinanceSummary>[1]
+  );
+  const projectStats = calculateProjectStats(
+    input.projects as Parameters<typeof calculateProjectStats>[0]
+  );
+  const taskStats = calculateTaskSummary(
+    input.tasks as Parameters<typeof calculateTaskSummary>[0],
+    input.todayIso,
+    nowMs
+  );
+  const workforce = calculateWorkforceSummary({
+    members: input.members as Parameters<typeof calculateWorkforceSummary>[0]['members'],
+    attendance: input.attendance as Parameters<typeof calculateWorkforceSummary>[0]['attendance'],
+    leaveRequests: input.leaveRequests as Parameters<typeof calculateWorkforceSummary>[0]['leaveRequests'],
+    todayIso: input.todayIso,
+  });
+  const bi = calculateBiDashboardStats({
+    leads: input.leads as Parameters<typeof calculateBiDashboardStats>[0]['leads'],
+    activities: input.activities as Parameters<typeof calculateBiDashboardStats>[0]['activities'],
+    timesheets: input.timesheets,
+    attendance: input.attendance as Parameters<typeof calculateBiDashboardStats>[0]['attendance'],
+    leaveRequests: input.leaveRequests as Parameters<typeof calculateBiDashboardStats>[0]['leaveRequests'],
+    payrollRecords: input.payrollRecords,
+    members: input.members as Parameters<typeof calculateBiDashboardStats>[0]['members'],
+    nowMs,
+  });
+  const myDay = getMyDaySnapshot({
+    leads: input.leads as Parameters<typeof getMyDaySnapshot>[0]['leads'],
+    activities: input.activities as Parameters<typeof getMyDaySnapshot>[0]['activities'],
+    attendance: input.attendance as Parameters<typeof getMyDaySnapshot>[0]['attendance'],
+    timesheets: input.timesheets,
+    currentUserUid: input.userUid,
+    linkedMemberId: input.linkedMemberId,
+    weeklyCapacityHours: input.weeklyCapacityHours,
+    todayIso: input.todayIso,
+  });
+  const exec = calculateExecutiveSummary({
+    tasks: input.tasks.map((t) => ({
+      status: t.status,
+      dueDate: t.dueDate,
+      businessUnit: t.businessUnit || 'ADCA',
+    })),
+    approvals: input.approvals.map((a) => ({
+      status: a.status,
+      businessUnit: a.businessUnit || 'ADCA',
+    })),
+    invoices: input.invoices.map((inv) => ({
+      status: inv.status,
+      amount: inv.amount,
+      amountPaid: inv.amountPaid,
+      businessUnit: inv.businessUnit || 'ADCA',
+    })),
+    todayIso: input.todayIso,
+  });
+
+  const topOpenDeals = input.leads
+    .filter((l) => l.stage !== 'won' && l.stage !== 'lost')
+    .sort((a, b) => (b.expectedRevenue || 0) - (a.expectedRevenue || 0))
+    .slice(0, 8)
+    .map((l) => ({
+      company: l.company,
+      title: l.title,
+      type: l.recordType || 'opportunity',
+      stage: l.stage,
+      value: l.expectedRevenue,
+      owner: l.leadOwner || 'Unassigned',
+      unit: l.businessUnit || 'ADCA',
+      closeDate: l.expectedCloseDate || '',
+    }));
+
+  const overdueActivities = input.activities
+    .filter((a) => a.status !== 'done' && a.status !== 'cancelled' && a.dueDate && a.dueDate < input.todayIso)
+    .slice(0, 8)
+    .map((a) => ({
+      company: a.company,
+      title: a.title,
+      dueDate: a.dueDate,
+      assignee: a.assignedToName || 'Unassigned',
+      status: a.status,
+    }));
+
+  const urgentTasks = input.tasks
+    .filter((t) => t.status !== 'done')
+    .sort((a, b) => {
+      const pOrder = { high: 0, medium: 1, low: 2 };
+      return (pOrder[a.priority] ?? 2) - (pOrder[b.priority] ?? 2) || (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
+    })
+    .slice(0, 8)
+    .map((t) => ({
+      title: t.title,
+      status: t.status,
+      priority: t.priority,
+      dueDate: t.dueDate || '',
+      assignee: t.assignedToName || 'Unassigned',
+      unit: t.businessUnit || 'ADCA',
+      checkedIn: Boolean(t.checkedInAtMs),
+    }));
+
+  const activeProjects = input.projects
+    .filter((p) => p.status !== 'completed')
+    .slice(0, 6)
+    .map((p) => ({
+      name: p.name,
+      client: p.clientName,
+      status: p.status,
+      progress: p.progress,
+      assignee: p.assigneeName || 'Unassigned',
+      dueDate: p.dueDate || '',
+      budget: p.budget,
+    }));
+
+  const unpaidInvoices = input.invoices
+    .filter((inv) => inv.status !== 'paid' && inv.status !== 'void')
+    .sort((a, b) => (b.amount - b.amountPaid) - (a.amount - a.amountPaid))
+    .slice(0, 6)
+    .map((inv) => ({
+      number: inv.invoiceNumber,
+      client: inv.clientName,
+      status: inv.status,
+      currency: inv.currency,
+      balanceDue: Math.max(0, inv.amount - inv.amountPaid),
+      dueDate: inv.dueDate,
+    }));
+
+  const pendingApprovals = input.approvals
+    .filter((a) => a.status === 'pending' || a.status === 'revision_requested')
+    .slice(0, 6)
+    .map((a) => ({
+      title: a.title,
+      category: a.category,
+      status: a.status,
+      requestedBy: a.requestedBy || '',
+      dueDate: a.dueDate || '',
+    }));
+
+  const unreadPersonalCount = input.notifications.filter(
+    (n) => !n.read && n.category !== 'admin_event' && n.recipientUid === input.userUid
+  ).length;
+  const unreadAdminCount = input.isCrmAdmin
+    ? input.notifications.filter((n) => !n.read && n.category === 'admin_event').length
+    : 0;
+  const recentAdminEvents = input.isCrmAdmin
+    ? [...input.notifications]
+        .filter((n) => n.category === 'admin_event')
+        .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt))
+        .slice(0, 6)
+        .map((n) => ({ title: n.title, body: n.body.slice(0, 140), actor: n.senderName || '' }))
+    : [];
+
+  return {
+    generatedAt: input.todayIso,
+    viewer: {
+      name: input.userName,
+      role: input.userRole,
+      isCrmAdmin: input.isCrmAdmin,
+      activeModule: input.activeModule,
+      selectedUnitFilter: input.selectedUnit,
+      accessibleModules: input.accessibleModules,
+      gamification: input.gamification || null,
+    },
+    myDay: {
+      shiftHoursToday: myDay.shiftHoursToday,
+      timerHoursToday: myDay.timerHoursToday,
+      totalWorkedHoursToday: myDay.totalWorkedHoursToday,
+      dailyTargetHours: myDay.dailyTargetHours,
+      weeklyTargetHours: myDay.weeklyTargetHours,
+      remainingHoursToday: myDay.remainingHoursToday,
+      overtimeHoursToday: myDay.overtimeHoursToday,
+      todayShiftSessions: myDay.todayShifts.length,
+      todayAttendanceStatus: myDay.todayAttendance?.status || 'not_checked_in',
+      todayDeadlinesCount: myDay.todayDeadlines.length,
+      overdueDeadlinesCount: myDay.overdueDeadlines.length,
+      todayLeadsCreated: myDay.todayLeadsCreated.length,
+    },
+    executiveSummary: exec,
+    crm: {
+      totalRecords: crmOverview.totalRecords,
+      totalLeads: crmOverview.totalLeads,
+      totalOpportunities: crmOverview.totalOpportunities,
+      conversionRatePercent: crmOverview.conversionRatePercent,
+      pipeline: crmOverview.pipeline,
+      byUnit: crmOverview.byUnit,
+      topSources: bi.sales.bySource.slice(0, 5),
+      avgDealSize: bi.sales.avgDealSize,
+      totalActivities: bi.activity.totalActivities,
+      completedActivities: bi.activity.doneActivities,
+      activityCompletionRatePercent: bi.activity.completionRatePercent,
+      totalLoggedActivityHours: bi.activity.totalLoggedHours,
+      overdueActivitiesCount: overdueActivities.length,
+      topOpenDeals,
+      overdueActivities,
+      recentHistory: input.crmHistory.slice(0, 6).map((h) => ({
+        entity: h.entityType,
+        label: h.entityLabel,
+        action: h.action,
+        summary: h.summary.slice(0, 140),
+      })),
+    },
+    workforce: {
+      totalMembers: workforce.totalMembers,
+      activeMembers: workforce.activeMembers,
+      weeklyCapacityHours: workforce.weeklyCapacityHours,
+      presentToday: workforce.presentToday,
+      remoteToday: workforce.remoteToday,
+      absentToday: workforce.absentToday,
+      onLeaveToday: workforce.onLeaveToday,
+      hoursLoggedToday: workforce.hoursLoggedToday,
+      attendanceRatePercent: bi.hrms.attendanceRatePercent,
+      pendingLeaves: workforce.pendingLeaves,
+      approvedLeaves: workforce.approvedLeaves,
+      payroll: bi.hrms.payrollSummary,
+      holidaysCount: input.holidaysCount,
+    },
+    tasksAndProjects: {
+      tasks: taskStats,
+      urgentTasks,
+      projects: projectStats,
+      activeProjects,
+    },
+    clients: {
+      totalClients: input.clients.length,
+      sample: input.clients.slice(0, 8).map((c) => ({
+        name: c.name,
+        company: c.company || '',
+        status: c.status || 'active',
+        unit: c.businessUnit || 'ADCA',
+      })),
+    },
+    finance: {
+      summary: finance,
+      totalInvoices: input.invoices.length,
+      totalExpenses: input.expenses.length,
+      unpaidInvoices,
+    },
+    approvals: {
+      total: input.approvals.length,
+      pendingCount: exec.overall.pendingApprovals,
+      pendingItems: pendingApprovals,
+    },
+    activity: {
+      discussionMessagesCount: input.messagesCount,
+      unreadPersonalNotifications: unreadPersonalCount,
+      unreadAdminAlerts: unreadAdminCount,
+      recentAdminEvents,
+    },
+  };
+}
+
+/**
+ * Returns a deduplicated, normalized list of all teams assigned to a member.
+ * Always includes the member's primary `department`.
+ */
+export function getMemberTeams(member: {
+  department?: string;
+  departments?: string[];
+}): FunctionalTeam[] {
+  const validSet = new Set<FunctionalTeam>(FUNCTIONAL_TEAMS.map((t) => t.id));
+  const out: FunctionalTeam[] = [];
+  const seen = new Set<FunctionalTeam>();
+
+  const primary = normalizeFunctionalTeam(member.department || 'operation');
+  if (validSet.has(primary)) {
+    out.push(primary);
+    seen.add(primary);
+  }
+
+  if (Array.isArray(member.departments)) {
+    for (const raw of member.departments) {
+      const norm = normalizeFunctionalTeam(raw);
+      if (validSet.has(norm) && !seen.has(norm)) {
+        out.push(norm);
+        seen.add(norm);
+      }
+    }
+  }
+  return out;
+}
+
+export function memberBelongsToTeam(
+  member: { department?: string; departments?: string[] },
+  teamId: FunctionalTeam
+): boolean {
+  return getMemberTeams(member).includes(teamId);
+}
+
+/**
+ * Toggles a secondary team membership while always preserving the primary team.
+ */
+export function toggleMemberTeam(
+  currentTeams: FunctionalTeam[],
+  teamId: FunctionalTeam,
+  primaryTeam: FunctionalTeam
+): FunctionalTeam[] {
+  const normalizedPrimary = normalizeFunctionalTeam(primaryTeam);
+  const current = new Set<FunctionalTeam>(currentTeams.map((t) => normalizeFunctionalTeam(t)));
+  current.add(normalizedPrimary);
+
+  if (teamId !== normalizedPrimary) {
+    if (current.has(teamId)) {
+      current.delete(teamId);
+    } else if (current.size < 12) {
+      current.add(teamId);
+    }
+  }
+  return Array.from(current);
+}
+
+/**
+ * Generates a deterministic, order-independent thread ID for 1-on-1 direct chats.
+ */
+export function getDirectChatThreadId(uidA: string, uidB: string): string {
+  const cleanA = uidA.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50);
+  const cleanB = uidB.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50);
+  if (!cleanA || !cleanB) return '';
+  const [first, second] = [cleanA, cleanB].sort();
+  return `dm_${first}__${second}`;
+}
+
+export const CHAT_QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '🙏', '🔥', '✅', '🎉'] as const;
+
+export interface ReactionSummaryItem {
+  emoji: string;
+  count: number;
+  uids: string[];
+  mine: boolean;
+}
+
+/**
+ * Aggregates per-user reaction map `{ [uid]: emoji }` into sorted pills for rendering.
+ */
+export function summarizeReactions(
+  reactions: Record<string, string> | undefined,
+  currentUserUid: string
+): ReactionSummaryItem[] {
+  if (!reactions || typeof reactions !== 'object') return [];
+  const map = new Map<string, string[]>();
+  for (const [uid, emoji] of Object.entries(reactions)) {
+    if (!emoji || typeof emoji !== 'string') continue;
+    const list = map.get(emoji) ?? [];
+    list.push(uid);
+    map.set(emoji, list);
+  }
+  return Array.from(map.entries())
+    .map(([emoji, uids]) => ({
+      emoji,
+      count: uids.length,
+      uids,
+      mine: uids.includes(currentUserUid),
+    }))
+    .sort((a, b) => b.count - a.count || a.emoji.localeCompare(b.emoji));
+}
+
+/**
+ * Toggles a user's reaction emoji in a per-user reaction map.
+ */
+export function toggleReactionMap(
+  reactions: Record<string, string> | undefined,
+  userUid: string,
+  emoji: string
+): Record<string, string> {
+  const next: Record<string, string> = { ...(reactions ?? {}) };
+  if (next[userUid] === emoji) {
+    delete next[userUid];
+  } else {
+    next[userUid] = emoji;
+  }
+  return next;
+}
+
+/**
+ * Computes next poll vote list for a user (single-choice or multi-select).
+ */
+export function togglePollVote(
+  poll: { options: string[]; allowMultiple: boolean; votes?: Record<string, number[]> },
+  userUid: string,
+  optionIndex: number
+): number[] {
+  if (optionIndex < 0 || optionIndex >= poll.options.length) return [];
+  const current = Array.isArray(poll.votes?.[userUid])
+    ? poll.votes![userUid].filter((i) => Number.isInteger(i) && i >= 0 && i < poll.options.length)
+    : [];
+  if (poll.allowMultiple) {
+    return current.includes(optionIndex)
+      ? current.filter((i) => i !== optionIndex)
+      : [...current, optionIndex].sort((a, b) => a - b);
+  }
+  return current.length === 1 && current[0] === optionIndex ? [] : [optionIndex];
+}
+
+export interface PollOptionTally {
+  index: number;
+  label: string;
+  voterUids: string[];
+  votes: number;
+  percent: number;
+  selectedByMe: boolean;
+}
+
+/**
+ * Summarizes live poll votes into percentages and voter lists.
+ */
+export function summarizePoll(
+  poll: { options: string[]; votes?: Record<string, number[]> },
+  currentUserUid: string
+): { totalVotes: number; totalVoters: number; options: PollOptionTally[] } {
+  const votesObj = poll.votes && typeof poll.votes === 'object' ? poll.votes : {};
+  const voters = Object.entries(votesObj).filter(([, list]) => Array.isArray(list) && list.length > 0);
+  const perOption: string[][] = poll.options.map(() => []);
+
+  let totalVotes = 0;
+  for (const [uid, list] of voters) {
+    const seen = new Set<number>();
+    for (const idx of list) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < poll.options.length && !seen.has(idx)) {
+        seen.add(idx);
+        perOption[idx].push(uid);
+        totalVotes += 1;
+      }
+    }
+  }
+
+  return {
+    totalVotes,
+    totalVoters: voters.length,
+    options: poll.options.map((label, index) => {
+      const voterUids = perOption[index];
+      return {
+        index,
+        label,
+        voterUids,
+        votes: voterUids.length,
+        percent: voters.length > 0 ? Math.round((voterUids.length / voters.length) * 100) : 0,
+        selectedByMe: voterUids.includes(currentUserUid),
+      };
+    }),
+  };
+}
+
+/**
+ * Extracts safe http/https URLs from message text for the Media, Links & Docs gallery.
+ */
+export function extractSafeUrlsFromText(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi) ?? [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:!?)]+$/, '');
+    const safe = getSafeHttpUrl(cleaned);
+    if (safe && !seen.has(safe)) {
+      seen.add(safe);
+      out.push(safe);
+    }
+  }
+  return out;
+}
+
+export type ChatTextToken =
+  | { type: 'text'; value: string }
+  | { type: 'bold'; value: string }
+  | { type: 'italic'; value: string }
+  | { type: 'strike'; value: string }
+  | { type: 'code'; value: string }
+  | { type: 'codeblock'; value: string }
+  | { type: 'url'; value: string }
+  | { type: 'mention'; value: string };
+
+/**
+ * Safely tokenizes WhatsApp-style inline formatting (*bold*, _italic_, ~strike~, `code`, ```block```,
+ * URLs, and @mentions) without producing raw HTML.
+ */
+export function tokenizeWhatsAppText(text: string): ChatTextToken[] {
+  if (!text) return [];
+  const pattern =
+    /(```[\s\S]+?```|`[^`\n]+`|https?:\/\/[^\s<>"{}|\\^`\[\]]+|@all|@[A-Za-z][A-Za-z0-9_.-]{1,28}|\*(?=[^\s*])[^*\n]*?[^\s*]\*|_(?=[^\s_])[^_\n]*?[^\s_]_|~(?=[^\s~])[^~\n]*?[^\s~]~)/g;
+  const tokens: ChatTextToken[] = [];
+  let lastIndex = 0;
+
+  for (const match of text.matchAll(pattern)) {
+    const raw = match[0];
+    const start = match.index ?? 0;
+    if (start > lastIndex) {
+      tokens.push({ type: 'text', value: text.slice(lastIndex, start) });
+    }
+
+    if (raw.startsWith('```') && raw.endsWith('```') && raw.length > 6) {
+      tokens.push({ type: 'codeblock', value: raw.slice(3, -3).replace(/^\n/, '').replace(/\n$/, '') });
+    } else if (raw.startsWith('`') && raw.endsWith('`') && raw.length > 2) {
+      tokens.push({ type: 'code', value: raw.slice(1, -1) });
+    } else if (/^https?:\/\//i.test(raw)) {
+      const cleaned = raw.replace(/[.,;:!?)]+$/, '');
+      const trailing = raw.slice(cleaned.length);
+      const safe = getSafeHttpUrl(cleaned);
+      if (safe) {
+        tokens.push({ type: 'url', value: safe });
+        if (trailing) tokens.push({ type: 'text', value: trailing });
+      } else {
+        tokens.push({ type: 'text', value: raw });
+      }
+    } else if (raw.startsWith('@')) {
+      tokens.push({ type: 'mention', value: raw });
+    } else if (raw.startsWith('*') && raw.endsWith('*') && raw.length > 2) {
+      tokens.push({ type: 'bold', value: raw.slice(1, -1) });
+    } else if (raw.startsWith('_') && raw.endsWith('_') && raw.length > 2) {
+      tokens.push({ type: 'italic', value: raw.slice(1, -1) });
+    } else if (raw.startsWith('~') && raw.endsWith('~') && raw.length > 2) {
+      tokens.push({ type: 'strike', value: raw.slice(1, -1) });
+    } else {
+      tokens.push({ type: 'text', value: raw });
+    }
+    lastIndex = start + raw.length;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push({ type: 'text', value: text.slice(lastIndex) });
+  }
+  return tokens;
+}
+
+/**
+ * Counts unread messages in a group channel given the viewer's last-read timestamp (ms).
+ */
+export function countUnreadGroupMessages(
+  messages: { ownerId: string; createdAt?: unknown }[],
+  currentUserUid: string,
+  lastReadMs: number
+): number {
+  let count = 0;
+  for (const m of messages) {
+    if (m.ownerId === currentUserUid) continue;
+    const ms = toTimestampMs(m.createdAt);
+    if (ms > lastReadMs) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Counts unread incoming direct messages for the recipient.
+ */
+export function countUnreadDirectMessages(
+  dms: { ownerId: string; recipientUid: string; readByRecipient?: boolean }[],
+  currentUserUid: string
+): number {
+  let count = 0;
+  for (const dm of dms) {
+    if (dm.recipientUid === currentUserUid && dm.ownerId !== currentUserUid && !dm.readByRecipient) {
+      count += 1;
+    }
+  }
+  return count;
+}

@@ -6,11 +6,13 @@ import {
   ExternalLink,
   Inbox,
   Mail,
+  Search,
   Send,
+  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
-import { buildSafeMailtoUrl } from '../lib/domain';
+import { buildSafeMailtoUrl, toTimestampMs } from '../lib/domain';
 import { notificationInputSchema } from '../lib/validation';
 import type { AppNotification, NotificationCategory } from '../types/crm';
 
@@ -26,6 +28,7 @@ interface NotificationsModuleProps {
   currentUserUid: string;
   currentUserName: string;
   currentUserEmail: string;
+  isCrmAdmin?: boolean;
   onSendMessage: (
     data: Omit<AppNotification, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
@@ -44,7 +47,19 @@ const CATEGORY_LABELS: Record<NotificationCategory, string> = {
   payroll_update: 'Payroll Update',
   message: 'In-Mail',
   system: 'System',
+  admin_event: 'Admin ERP Alert',
 };
+
+function formatAlertTime(value: unknown): string {
+  const ms = toTimestampMs(value);
+  if (!ms) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(ms));
+}
 
 export function NotificationsModule({
   notifications,
@@ -52,13 +67,15 @@ export function NotificationsModule({
   currentUserUid,
   currentUserName,
   currentUserEmail,
+  isCrmAdmin = false,
   onSendMessage,
   onMarkRead,
   onMarkAllRead,
   onDeleteNotification,
   onOpenLead,
 }: NotificationsModuleProps) {
-  const [tab, setTab] = useState<'alerts' | 'inbox' | 'sent'>('alerts');
+  const [tab, setTab] = useState<'alerts' | 'admin' | 'inbox' | 'sent'>(isCrmAdmin ? 'admin' : 'alerts');
+  const [feedSearch, setFeedSearch] = useState('');
   const [showCompose, setShowCompose] = useState(false);
   const [recipientUid, setRecipientUid] = useState(
     assignableUsers.find((u) => u.uid !== currentUserUid)?.uid || assignableUsers[0]?.uid || ''
@@ -68,37 +85,75 @@ export function NotificationsModule({
   const [formError, setFormError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
+  const sortNewest = (items: AppNotification[]) =>
+    [...items].sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+
   const alerts = useMemo(
     () =>
-      notifications.filter(
-        (n) => n.channel === 'notification' && (n.recipientUid === currentUserUid || n.ownerId === currentUserUid)
+      sortNewest(
+        notifications.filter(
+          (n) =>
+            n.channel === 'notification' &&
+            n.category !== 'admin_event' &&
+            (n.recipientUid === currentUserUid || n.ownerId === currentUserUid)
+        )
       ),
     [notifications, currentUserUid]
   );
 
+  const adminFeed = useMemo(() => {
+    if (!isCrmAdmin) return [];
+    const q = feedSearch.trim().toLowerCase();
+    return sortNewest(
+      notifications.filter((n) => {
+        if (n.category !== 'admin_event') return false;
+        if (!q) return true;
+        return (
+          n.title.toLowerCase().includes(q) ||
+          n.body.toLowerCase().includes(q) ||
+          n.senderName.toLowerCase().includes(q) ||
+          n.senderEmail.toLowerCase().includes(q)
+        );
+      })
+    );
+  }, [notifications, isCrmAdmin, feedSearch]);
+
   const inboxMail = useMemo(
     () =>
-      notifications.filter(
-        (n) => n.channel === 'inmail' && n.recipientUid === currentUserUid
+      sortNewest(
+        notifications.filter((n) => n.channel === 'inmail' && n.recipientUid === currentUserUid)
       ),
     [notifications, currentUserUid]
   );
 
   const sentMail = useMemo(
     () =>
-      notifications.filter(
-        (n) => n.channel === 'inmail' && n.senderUid === currentUserUid
+      sortNewest(
+        notifications.filter((n) => n.channel === 'inmail' && n.senderUid === currentUserUid)
       ),
     [notifications, currentUserUid]
   );
 
-  const unreadCount = useMemo(
+  const unreadPersonalCount = useMemo(
     () =>
-      notifications.filter((n) => !n.read && n.recipientUid === currentUserUid).length,
+      notifications.filter(
+        (n) => !n.read && n.category !== 'admin_event' && n.recipientUid === currentUserUid
+      ).length,
     [notifications, currentUserUid]
   );
 
-  const activeList = tab === 'alerts' ? alerts : tab === 'inbox' ? inboxMail : sentMail;
+  const unreadAdminCount = useMemo(
+    () =>
+      isCrmAdmin
+        ? notifications.filter((n) => !n.read && n.category === 'admin_event').length
+        : 0,
+    [notifications, isCrmAdmin]
+  );
+
+  const unreadCount = unreadPersonalCount + unreadAdminCount;
+
+  const activeList =
+    tab === 'admin' ? adminFeed : tab === 'alerts' ? alerts : tab === 'inbox' ? inboxMail : sentMail;
 
   const selectedRecipient = useMemo(
     () => assignableUsers.find((u) => u.uid === recipientUid) || null,
@@ -203,35 +258,53 @@ export function NotificationsModule({
       </div>
 
       {/* Tabs */}
-      <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md">
-        {(
-          [
-            ['alerts', 'Alerts', alerts.filter((a) => !a.read && a.recipientUid === currentUserUid).length, Bell],
-            ['inbox', 'In-Mail Inbox', inboxMail.filter((a) => !a.read).length, Inbox],
-            ['sent', 'Sent', sentMail.length, Send],
-          ] as const
-        ).map(([id, label, count, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
-              tab === id ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" />
-            {label}
-            {count > 0 && (
-              <span
-                className={`font-mono text-[10px] tabular-nums px-1.5 py-0.5 rounded ${
-                  tab === id ? 'bg-[#FECD04] text-[#0A0A0A]' : 'bg-white text-[#0A0A0A]'
-                }`}
-              >
-                {count}
-              </span>
-            )}
-          </button>
-        ))}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center p-1 bg-[#F2F2EE] rounded-md">
+          {(
+            [
+              ...(isCrmAdmin
+                ? ([['admin', 'Admin ERP Feed', unreadAdminCount, ShieldAlert]] as const)
+                : []),
+              ['alerts', 'Alerts', alerts.filter((a) => !a.read && a.recipientUid === currentUserUid).length, Bell],
+              ['inbox', 'In-Mail Inbox', inboxMail.filter((a) => !a.read).length, Inbox],
+              ['sent', 'Sent', sentMail.length, Send],
+            ] as const
+          ).map(([id, label, count, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+                tab === id ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {label}
+              {count > 0 && (
+                <span
+                  className={`font-mono text-[10px] tabular-nums px-1.5 py-0.5 rounded ${
+                    tab === id ? 'bg-[#FECD04] text-[#0A0A0A]' : 'bg-white text-[#0A0A0A]'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'admin' && isCrmAdmin && (
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-[#687080] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={feedSearch}
+              onChange={(e) => setFeedSearch(e.target.value)}
+              placeholder="Filter ERP events, user, module..."
+              className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
+            />
+          </div>
+        )}
       </div>
 
       {/* List */}
@@ -240,18 +313,29 @@ export function NotificationsModule({
           <Bell className="w-7 h-7 text-[#8A92A0] mx-auto" />
           <p className="mt-2 text-sm font-semibold text-[#0A0A0A]">Nothing here yet</p>
           <p className="mt-1 text-xs text-[#687080]">
-            {tab === 'alerts'
-              ? 'Alerts appear when leads, activities, leaves, or payroll items are assigned or updated.'
-              : tab === 'inbox'
-              ? 'Messages sent to you via In-Mail will appear here in real time.'
-              : 'Compose an In-Mail message to any connected user or team member.'}
+            {tab === 'admin'
+              ? 'Live activity notifications for every action across CRM, Tasks, Projects, Attendance, HRMS, Finance, and Discussions appear here.'
+              : tab === 'alerts'
+                ? 'Alerts appear when leads, activities, leaves, or payroll items are assigned or updated.'
+                : tab === 'inbox'
+                  ? 'Messages sent to you via In-Mail will appear here in real time.'
+                  : 'Compose an In-Mail message to any connected user or team member.'}
           </p>
         </div>
       ) : (
         <ul className="space-y-2.5">
           {activeList.map((item) => {
-            const isIncomingUnread = !item.read && item.recipientUid === currentUserUid;
-            const targetEmail = tab === 'sent' ? item.recipientEmail : item.recipientEmail || item.senderEmail;
+            const isAdminEvent = item.category === 'admin_event';
+            const canToggleRead =
+              item.recipientUid === currentUserUid || (isAdminEvent && isCrmAdmin);
+            const isIncomingUnread = !item.read && canToggleRead;
+            const timeLabel = formatAlertTime(item.createdAt);
+            const targetEmail =
+              tab === 'sent'
+                ? item.recipientEmail
+                : isAdminEvent
+                  ? item.senderEmail
+                  : item.recipientEmail || item.senderEmail;
             const mailtoUrl = targetEmail
               ? buildSafeMailtoUrl({
                   to: targetEmail,
@@ -270,7 +354,13 @@ export function NotificationsModule({
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#F2F2EE] text-[#525866]">
+                      <span
+                        className={`text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                          isAdminEvent
+                            ? 'bg-[#0A0A0A] text-[#FECD04]'
+                            : 'bg-[#F2F2EE] text-[#525866]'
+                        }`}
+                      >
                         {CATEGORY_LABELS[item.category]}
                       </span>
                       {isIncomingUnread && (
@@ -281,8 +371,13 @@ export function NotificationsModule({
                       <span className="text-[11px] text-[#687080]">
                         {tab === 'sent'
                           ? `To: ${item.recipientName || item.recipientEmail}`
-                          : `From: ${item.senderName || item.senderEmail}`}
+                          : `By: ${item.senderName || item.senderEmail}`}
                       </span>
+                      {timeLabel && (
+                        <span className="text-[11px] font-mono text-[#8A92A0] tabular-nums">
+                          {timeLabel}
+                        </span>
+                      )}
                     </div>
                     <h2 className="text-sm font-semibold text-[#0A0A0A]">{item.title}</h2>
                     <p className="text-sm text-[#525866] whitespace-pre-wrap leading-relaxed">
@@ -311,7 +406,7 @@ export function NotificationsModule({
                         Email
                       </a>
                     )}
-                    {item.recipientUid === currentUserUid && (
+                    {canToggleRead && (
                       <button
                         type="button"
                         onClick={() => void onMarkRead(item, !item.read)}

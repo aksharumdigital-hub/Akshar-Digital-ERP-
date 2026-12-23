@@ -4,6 +4,7 @@ import {
   ATTENDANCE_CSV_HEADERS,
   bucketTasksByDate,
   buildAttendanceCsv,
+  buildErpAssistantContext,
   buildInvoiceDocumentText,
   buildLeadsCsv,
   buildMimeEmail,
@@ -30,9 +31,13 @@ import {
   calculateUserGamificationStats,
   calculateWorkforceSummary,
   countAccessibleModules,
+  countUnreadDirectMessages,
+  countUnreadGroupMessages,
   CRM_CSV_HEADERS,
   DEFAULT_MY_DAY_SHORTCUTS,
+  detectIncomingNotifications,
   evaluateWorkflowCondition,
+  extractSafeUrlsFromText,
   formatDurationSeconds,
   FUNCTIONAL_TEAMS,
   generateNextInvoiceNumber,
@@ -40,9 +45,11 @@ import {
   generateNextOrderNumber,
   getActivityElapsedSeconds,
   getDefaultProbabilityForStage,
+  getDirectChatThreadId,
   getFunctionalTeamMeta,
   getLeadRecordType,
   getMatchingWorkflows,
+  getMemberTeams,
   getMyDaySnapshot,
   getPermissionPreset,
   getSafeHttpUrl,
@@ -53,6 +60,7 @@ import {
   isTaskCheckedIn,
   isTerminalInvoiceStatus,
   LEAD_ACTIVITIES,
+  memberBelongsToTeam,
   normalizeFunctionalTeam,
   normalizeMyDayShortcuts,
   PRIMARY_ADMIN_EMAIL,
@@ -61,8 +69,16 @@ import {
   renderWorkflowTemplate,
   resolveUserPermissions,
   sanitizeTeamMemberWritePayload,
+  toggleMemberTeam,
+  togglePollVote,
+  toggleReactionMap,
+  tokenizeWhatsAppText,
+  summarizeDailyShiftSessions,
+  summarizePoll,
+  summarizeReactions,
   TIMESHEET_CSV_HEADERS,
   toDateIso,
+  toTimestampMs,
   XP_RULES,
 } from './domain';
 import type {
@@ -847,15 +863,26 @@ test('getMyDaySnapshot surfaces today check-in, tasks, leads created, deadlines,
     timesheets: [
       { id: 'ts1', userId: 'u1', memberId: 'm1', date: '2026-12-22', source: 'shift', workMode: 'office', checkInTime: '09:30', checkOutTime: '17:30', hours: 8, status: 'submitted' },
       { id: 'ts2', userId: 'u1', memberId: 'm1', date: '2026-12-22', source: 'activity_timer', workMode: 'office', checkInTime: '11:00', checkOutTime: '11:30', hours: 0.5, status: 'submitted' },
+      { id: 'ts3', userId: 'u1', memberId: 'm1', date: '2026-12-22', source: 'task_timer', workMode: 'office', checkInTime: '12:00', checkOutTime: '13:00', hours: 1, status: 'submitted' },
     ],
     currentUserUid: 'u1',
     linkedMemberId: 'm1',
+    weeklyCapacityHours: 40,
     todayIso: '2026-12-22',
   });
 
   assert.equal(snapshot.todayAttendance?.status, 'present');
   assert.equal(snapshot.shiftHoursToday, 8);
-  assert.equal(snapshot.timerHoursToday, 0.5);
+  assert.equal(snapshot.activityTimerHoursToday, 0.5);
+  assert.equal(snapshot.taskTimerHoursToday, 1);
+  assert.equal(snapshot.timerHoursToday, 1.5);
+  // 8h attendance/shift (not double-counted!) + 1.5h timers = 9.5h total worked
+  assert.equal(snapshot.totalWorkedHoursToday, 9.5);
+  assert.equal(snapshot.weeklyTargetHours, 40);
+  assert.equal(snapshot.dailyTargetHours, 8);
+  assert.equal(snapshot.remainingHoursToday, 0);
+  assert.equal(snapshot.overtimeHoursToday, 1.5);
+  assert.equal(snapshot.targetProgressPercent, 100);
   assert.equal(snapshot.todayTasks.length, 3);
   assert.equal(snapshot.completedTasksToday, 1);
   assert.equal(snapshot.todayLeadsCreated.length, 1);
@@ -1323,6 +1350,375 @@ test('normalizeMyDayShortcuts and reorderMyDayShortcuts sanitize, filter by perm
   assert.deepEqual(reorderMyDayShortcuts(['leads', 'tasks'], 'tasks', 'next'), ['leads', 'tasks']);
   assert.ok(DEFAULT_MY_DAY_SHORTCUTS.length > 0);
 });
+
+test('toTimestampMs parses numbers, Date, ISO strings, Firestore Timestamp-like objects, and rejects invalid values', () => {
+  const iso = '2026-12-22T09:30:00.000Z';
+  const expected = Date.parse(iso);
+  assert.equal(toTimestampMs(expected), expected);
+  assert.equal(toTimestampMs(new Date(iso)), expected);
+  assert.equal(toTimestampMs(iso), expected);
+  assert.equal(toTimestampMs({ toDate: () => new Date(iso) }), expected);
+  assert.equal(toTimestampMs({ seconds: Math.floor(expected / 1000), nanoseconds: 500_000_000 }), Math.floor(expected / 1000) * 1000 + 500);
+  assert.equal(toTimestampMs(null), 0);
+  assert.equal(toTimestampMs('not-a-timestamp'), 0);
+  assert.equal(toTimestampMs(Number.NaN), 0);
+});
+
+test('summarizeDailyShiftSessions aggregates multiple daily check-ins without overwriting prior sessions', () => {
+  // Two closed sessions + one open 3rd session on the same day
+  const multi = summarizeDailyShiftSessions([
+    {
+      id: 's2',
+      checkInIso: '2026-12-22T13:30:00.000Z',
+      checkOutIso: '2026-12-22T17:30:00.000Z',
+      checkInTime: '13:30',
+      checkOutTime: '17:30',
+      durationSeconds: 14400, // 4h
+      hours: 4,
+      workMode: 'office',
+      status: 'submitted',
+    },
+    {
+      id: 's1',
+      checkInIso: '2026-12-22T09:30:00.000Z',
+      checkOutIso: '2026-12-22T12:30:00.000Z',
+      checkInTime: '09:30',
+      checkOutTime: '12:30',
+      durationSeconds: 10800, // 3h
+      hours: 3,
+      workMode: 'office',
+      status: 'submitted',
+    },
+    {
+      id: 's3',
+      checkInIso: '2026-12-22T18:00:00.000Z',
+      checkOutIso: '',
+      checkInTime: '18:00',
+      checkOutTime: '',
+      durationSeconds: 0,
+      hours: 0,
+      workMode: 'remote',
+      status: 'open',
+    },
+  ]);
+
+  assert.equal(multi.sessionCount, 3);
+  assert.equal(multi.closedSessionCount, 2);
+  assert.equal(multi.openShift?.id, 's3');
+  assert.equal(multi.firstCheckInTime, '09:30');
+  assert.equal(multi.lastCheckOutTime, '17:30');
+  assert.equal(multi.totalShiftSeconds, 25200);
+  assert.equal(multi.totalShiftHours, 7);
+  assert.equal(multi.isLate, false);
+
+  // Late first check-in with two closed sessions totaling 8h
+  const lateClosed = summarizeDailyShiftSessions([
+    {
+      id: 'l1',
+      checkInIso: '2026-12-22T10:25:00.000Z',
+      checkOutIso: '2026-12-22T14:25:00.000Z',
+      checkInTime: '10:25',
+      checkOutTime: '14:25',
+      durationSeconds: 14400,
+      hours: 4,
+      workMode: 'office',
+      status: 'submitted',
+    },
+    {
+      id: 'l2',
+      checkInIso: '2026-12-22T15:00:00.000Z',
+      checkOutIso: '2026-12-22T19:00:00.000Z',
+      checkInTime: '15:00',
+      checkOutTime: '19:00',
+      durationSeconds: 14400,
+      hours: 4,
+      workMode: 'office',
+      status: 'submitted',
+    },
+  ]);
+  assert.equal(lateClosed.openShift, null);
+  assert.equal(lateClosed.totalShiftHours, 8);
+  assert.equal(lateClosed.firstCheckInTime, '10:25');
+  assert.equal(lateClosed.lastCheckOutTime, '19:00');
+  assert.equal(lateClosed.isLate, true);
+  assert.equal(lateClosed.attendanceStatus, 'late');
+});
+
+test('summarizeDailyShiftSessions handles a single open shift without marking absent', () => {
+  const onlyOpen = summarizeDailyShiftSessions([
+    {
+      id: 'o1',
+      checkInIso: '2026-12-22T09:45:00.000Z',
+      checkOutIso: '',
+      checkInTime: '09:45',
+      checkOutTime: '',
+      durationSeconds: 0,
+      hours: 0,
+      workMode: 'office',
+      status: 'open',
+    },
+  ]);
+  assert.equal(onlyOpen.sessionCount, 1);
+  assert.equal(onlyOpen.closedSessionCount, 0);
+  assert.equal(onlyOpen.openShift?.id, 'o1');
+  assert.equal(onlyOpen.totalShiftHours, 0);
+  assert.equal(onlyOpen.attendanceStatus, 'present');
+  assert.equal(onlyOpen.isLate, false);
+});
+
+test('detectIncomingNotifications suppresses initial snapshot and returns only new unseen unread alerts sorted newest-first', () => {
+  const initialItems = [
+    { id: 'n1', read: false, createdAt: '2026-12-22T09:00:00Z' },
+    { id: 'n2', read: true, createdAt: '2026-12-22T09:05:00Z' },
+  ];
+  const firstPass = detectIncomingNotifications(initialItems, new Set(), true, 3);
+  assert.equal(firstPass.incoming.length, 0);
+  assert.deepEqual([...firstPass.nextSeenIds].sort(), ['n1', 'n2']);
+
+  // Subsequent snapshot adds 4 new items (1 already read, 3 unread) + keeps old n1
+  const secondItems = [
+    ...initialItems,
+    { id: 'n3', read: true, createdAt: '2026-12-22T09:10:00Z' },
+    { id: 'n4', read: false, createdAt: '2026-12-22T09:11:00Z' },
+    { id: 'n5', read: false, createdAt: '2026-12-22T09:13:00Z' },
+    { id: 'n6', read: false, createdAt: '2026-12-22T09:12:00Z' },
+  ];
+  const secondPass = detectIncomingNotifications(secondItems, firstPass.nextSeenIds, false, 2);
+  assert.deepEqual(
+    secondPass.incoming.map((n) => n.id),
+    ['n5', 'n6']
+  );
+  assert.equal(secondPass.nextSeenIds.has('n3'), true);
+  assert.equal(secondPass.nextSeenIds.has('n4'), true);
+
+  // Third pass with same items emits nothing new
+  const thirdPass = detectIncomingNotifications(secondItems, secondPass.nextSeenIds, false, 2);
+  assert.equal(thirdPass.incoming.length, 0);
+});
+
+test('buildErpAssistantContext computes cross-module BI snapshot accurately and scopes admin alerts by role', () => {
+  const baseInput = {
+    userName: 'Akshar Admin',
+    userEmail: 'admin@akshar.test',
+    userUid: 'u1',
+    linkedMemberId: 'm1',
+    userRole: 'Founder',
+    isCrmAdmin: true,
+    accessibleModules: ['overview', 'leads', 'finance'],
+    activeModule: 'overview',
+    selectedUnit: 'ALL',
+    todayIso: '2026-12-22',
+    weeklyCapacityHours: 40,
+    leads: [
+      {
+        id: 'l1',
+        title: 'Social Retainer',
+        company: 'Acme Studio',
+        recordType: 'opportunity' as const,
+        stage: 'proposal' as const,
+        expectedRevenue: 50000,
+        probability: 60,
+        source: 'Referral',
+        serviceType: 'Ads',
+        expectedCloseDate: '2026-12-25',
+        leadOwner: 'Meet',
+        businessUnit: 'ADCA' as const,
+        dateCreated: '2026-12-22',
+        ownerId: 'u1',
+      },
+    ],
+    activities: [
+      {
+        id: 'a1',
+        leadId: 'l1',
+        company: 'Acme Studio',
+        title: 'Follow-up call',
+        activityType: 'call',
+        status: 'todo',
+        dueDate: '2026-12-20',
+        assignedToUid: 'u1',
+        assignedToName: 'Meet',
+        ownerId: 'u1',
+        accumulatedSeconds: 1800,
+        timerStartedAtMs: null,
+        businessUnit: 'ADCA' as const,
+      },
+    ],
+    crmHistory: [],
+    members: [
+      {
+        id: 'm1',
+        name: 'Meet',
+        email: 'meet@akshar.test',
+        role: 'Lead',
+        department: 'sales',
+        employmentType: 'full_time',
+        hourlyRate: 50,
+        weeklyCapacityHours: 40,
+        active: true,
+        ownerId: 'u1',
+      },
+    ],
+    attendance: [
+      {
+        id: 'att1',
+        memberId: 'm1',
+        memberUserId: 'u1',
+        memberName: 'Meet',
+        functionalTeam: 'sales' as const,
+        businessUnit: 'ADCA' as const,
+        date: '2026-12-22',
+        status: 'present' as const,
+        checkIn: '09:30',
+        checkOut: '17:30',
+        hoursWorked: 8,
+        notes: '',
+        ownerId: 'u1',
+      },
+    ],
+    timesheets: [],
+    leaveRequests: [],
+    payrollRecords: [{ status: 'paid' as const, netPay: 40000 }],
+    holidaysCount: 2,
+    projects: [],
+    tasks: [],
+    clients: [{ name: 'Acme Studio', company: 'Acme', status: 'active', businessUnit: 'ADCA' as const }],
+    invoices: [
+      {
+        invoiceNumber: 'INV-2026-001',
+        clientName: 'Acme Studio',
+        status: 'overdue' as const,
+        currency: 'INR' as const,
+        amount: 25000,
+        amountPaid: 5000,
+        dueDate: '2026-12-10',
+        businessUnit: 'ADCA' as const,
+      },
+    ],
+    expenses: [],
+    approvals: [{ title: 'Ad Budget', category: 'budget', status: 'pending' as const, businessUnit: 'ADCA' as const }],
+    messagesCount: 4,
+    notifications: [
+      { category: 'admin_event', title: '[Leads] Created', body: 'New lead', senderName: 'Hishita', read: false, recipientUid: 'ALL_ADMINS', createdAt: '2026-12-22T10:00:00Z' },
+      { category: 'lead_assigned', title: 'Assigned', body: 'Check Acme', read: false, recipientUid: 'u1', createdAt: '2026-12-22T09:00:00Z' },
+    ],
+    nowMs: Date.parse('2026-12-22T12:00:00Z'),
+  };
+
+  const adminCtx = buildErpAssistantContext(baseInput);
+  assert.equal(adminCtx.crm.totalOpportunities, 1);
+  assert.equal(adminCtx.crm.overdueActivitiesCount, 1);
+  assert.equal(adminCtx.finance.summary.outstandingReceivables, 20000);
+  assert.equal(adminCtx.workforce.presentToday, 1);
+  assert.equal(adminCtx.myDay.totalWorkedHoursToday, 8);
+  assert.equal(adminCtx.approvals.pendingCount, 1);
+  assert.equal(adminCtx.activity.unreadAdminAlerts, 1);
+  assert.equal(adminCtx.activity.recentAdminEvents.length, 1);
+  assert.equal(adminCtx.activity.unreadPersonalNotifications, 1);
+
+  const staffCtx = buildErpAssistantContext({ ...baseInput, isCrmAdmin: false });
+  assert.equal(staffCtx.activity.unreadAdminAlerts, 0);
+  assert.equal(staffCtx.activity.recentAdminEvents.length, 0);
+  assert.equal(staffCtx.activity.unreadPersonalNotifications, 1);
+});
+
+test('multi-team assignment helpers normalize, preserve primary team, and support membership checks', () => {
+  const member = { department: 'marketing', departments: ['ads', 'marketing', 'design', 'ads'] };
+  assert.deepEqual(getMemberTeams(member), ['marketing', 'ads', 'design']);
+  assert.equal(memberBelongsToTeam(member, 'marketing'), true);
+  assert.equal(memberBelongsToTeam(member, 'ads'), true);
+  assert.equal(memberBelongsToTeam(member, 'finance'), false);
+
+  // Legacy member without departments array falls back to primary department
+  assert.deepEqual(getMemberTeams({ department: 'video' }), ['video']);
+
+  // Cannot remove primary team; can add and remove secondary teams
+  assert.deepEqual(toggleMemberTeam(['marketing', 'ads'], 'marketing', 'marketing'), [
+    'marketing',
+    'ads',
+  ]);
+  assert.deepEqual(toggleMemberTeam(['marketing', 'ads'], 'ads', 'marketing'), ['marketing']);
+  assert.deepEqual(toggleMemberTeam(['marketing'], 'sales', 'marketing'), ['marketing', 'sales']);
+});
+
+test('getDirectChatThreadId returns deterministic order-independent thread IDs', () => {
+  const t1 = getDirectChatThreadId('userB_123', 'userA_456');
+  const t2 = getDirectChatThreadId('userA_456', 'userB_123');
+  assert.equal(t1, t2);
+  assert.equal(t1, 'dm_userA_456__userB_123');
+  assert.equal(getDirectChatThreadId('', 'userA'), '');
+});
+
+test('WhatsApp chat helpers summarize/toggle reactions and polls accurately', () => {
+  const r1 = toggleReactionMap(undefined, 'u1', '👍');
+  assert.deepEqual(r1, { u1: '👍' });
+  const r2 = toggleReactionMap(r1, 'u2', '👍');
+  const r3 = toggleReactionMap(r2, 'u3', '❤️');
+  const summary = summarizeReactions(r3, 'u1');
+  assert.equal(summary[0].emoji, '👍');
+  assert.equal(summary[0].count, 2);
+  assert.equal(summary[0].mine, true);
+  assert.equal(summary[1].emoji, '❤️');
+  assert.equal(summary[1].mine, false);
+  // Toggling same emoji removes user reaction
+  assert.deepEqual(toggleReactionMap(r3, 'u1', '👍'), { u2: '👍', u3: '❤️' });
+
+  const singlePoll = { options: ['Option A', 'Option B'], allowMultiple: false, votes: { u1: [0] } };
+  assert.deepEqual(togglePollVote(singlePoll, 'u1', 1), [1]);
+  assert.deepEqual(togglePollVote(singlePoll, 'u1', 0), []);
+  const multiPoll = { options: ['A', 'B', 'C'], allowMultiple: true, votes: { u1: [0], u2: [0, 2] } };
+  assert.deepEqual(togglePollVote(multiPoll, 'u1', 2), [0, 2]);
+  const tally = summarizePoll(multiPoll, 'u1');
+  assert.equal(tally.totalVoters, 2);
+  assert.equal(tally.options[0].votes, 2);
+  assert.equal(tally.options[0].percent, 100);
+  assert.equal(tally.options[2].votes, 1);
+  assert.equal(tally.options[2].percent, 50);
+  assert.equal(tally.options[0].selectedByMe, true);
+  assert.equal(tally.options[2].selectedByMe, false);
+});
+
+test('tokenizeWhatsAppText and extractSafeUrlsFromText handle formatting, mentions, and safe URLs', () => {
+  const tokens = tokenizeWhatsAppText('Hey @all *launch* _now_ ~old~ `v2` https://example.com/deck.');
+  assert.equal(tokens.some((t) => t.type === 'mention' && t.value === '@all'), true);
+  assert.equal(tokens.some((t) => t.type === 'bold' && t.value === 'launch'), true);
+  assert.equal(tokens.some((t) => t.type === 'italic' && t.value === 'now'), true);
+  assert.equal(tokens.some((t) => t.type === 'strike' && t.value === 'old'), true);
+  assert.equal(tokens.some((t) => t.type === 'code' && t.value === 'v2'), true);
+  assert.equal(tokens.some((t) => t.type === 'url' && t.value === 'https://example.com/deck'), true);
+
+  const urls = extractSafeUrlsFromText('Check https://a.com and http://b.org, ignore javascript:alert(1)');
+  assert.deepEqual(urls, ['https://a.com/', 'http://b.org/']);
+});
+
+test('unread counters ignore own messages and respect read receipts / lastReadMs', () => {
+  assert.equal(
+    countUnreadGroupMessages(
+      [
+        { ownerId: 'me', createdAt: '2026-12-23T10:00:00Z' },
+        { ownerId: 'other', createdAt: '2026-12-23T09:00:00Z' },
+        { ownerId: 'other', createdAt: '2026-12-23T11:00:00Z' },
+      ],
+      'me',
+      Date.parse('2026-12-23T10:00:00Z')
+    ),
+    1
+  );
+  assert.equal(
+    countUnreadDirectMessages(
+      [
+        { ownerId: 'other', recipientUid: 'me', readByRecipient: false },
+        { ownerId: 'other', recipientUid: 'me', readByRecipient: true },
+        { ownerId: 'me', recipientUid: 'other', readByRecipient: false },
+      ],
+      'me'
+    ),
+    1
+  );
+});
+
+
+
 
 
 

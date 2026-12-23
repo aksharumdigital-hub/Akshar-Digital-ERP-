@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
@@ -35,6 +35,8 @@ import { BiDashboardsModule } from './components/BiDashboardsModule';
 import { CrmModule, type AssignableUserOption } from './components/CrmModule';
 import { CrmActivitiesView } from './components/CrmActivitiesView';
 import { NotificationsModule } from './components/NotificationsModule';
+import { LiveNotificationStack, NotificationBellPopover } from './components/NotificationPopout';
+import { ErpAssistantBot } from './components/ErpAssistantBot';
 import { HrmsModule } from './components/HrmsModule';
 import { ProjectsModule } from './components/ProjectsModule';
 import { DiscussionsModule } from './components/DiscussionsModule';
@@ -58,6 +60,7 @@ import {
   createAttendanceRecord,
   createClient,
   createCrmHistoryEntry,
+  createDirectMessage,
   createExpense,
   createHrDocument,
   createHrHoliday,
@@ -75,6 +78,7 @@ import {
   deleteApproval,
   deleteAttendanceRecord,
   deleteClient,
+  deleteDirectMessage,
   deleteExpense,
   deleteHrDocument,
   deleteHrHoliday,
@@ -89,9 +93,13 @@ import {
   deleteTeamMember,
   deleteTimesheetEntry,
   grantMemberCrmAdmin,
+  markDirectMessageRead,
   markNotificationRead,
   moveLeadStage,
   saveUserMyDayShortcuts,
+  setAgencyMessagePinned,
+  setDirectMessagePinned,
+  subscribeAdminNotifications,
   subscribeCollection,
   subscribeDirectory,
   subscribeOwnerOrShared,
@@ -100,9 +108,15 @@ import {
   syncSelfMemberLink,
   syncUserToWorkforce,
   toggleTeamMemberActive,
+  updateAgencyMessageBody,
+  updateAgencyMessagePoll,
+  updateAgencyMessageReactions,
   updateApprovalStatus,
   updateAttendanceRecord,
   updateClient,
+  updateDirectMessageBody,
+  updateDirectMessagePoll,
+  updateDirectMessageReactions,
   updateExpenseStatus,
   updateInvoiceStatus,
   updateLead,
@@ -118,12 +132,15 @@ import {
   updateTimesheetStatus,
 } from './lib/firestoreService';
 import {
+  ADMIN_ALERT_RECIPIENT_UID,
+  buildErpAssistantContext,
   buildLeadsCsv,
-  calculateAttendanceFromCheckInOut,
   calculateTaskCheckOutPayload,
   calculateUserGamificationStats,
   DEFAULT_MY_DAY_SHORTCUTS,
+  detectIncomingNotifications,
   formatDurationSeconds,
+  formatHoursCompact,
   getActivityElapsedSeconds,
   getFunctionalTeamMeta,
   getLeadRecordType,
@@ -137,6 +154,7 @@ import {
   resolveUserPermissions,
   selectBestTeamMemberForUser,
   STAGE_LABELS,
+  summarizeDailyShiftSessions,
 } from './lib/domain';
 import type {
   AgencyMessage,
@@ -146,9 +164,11 @@ import type {
   ApprovalStatus,
   AttendanceRecord,
   BusinessUnit,
+  ChatPoll,
   Client,
   CrmHistoryEntry,
   CustomActivityStatus,
+  DirectMessage,
   ErpPermissionModule,
   Expense,
   ExpenseStatus,
@@ -247,6 +267,53 @@ function CrmApp() {
   });
   const [userShortcuts, setUserShortcuts] = useState<MyDayShortcutId[]>(DEFAULT_MY_DAY_SHORTCUTS);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  const [livePopouts, setLivePopouts] = useState<AppNotification[]>([]);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const personalSeenIdsRef = useRef<Set<string>>(new Set());
+  const personalInitRef = useRef(false);
+  const adminSeenIdsRef = useRef<Set<string>>(new Set());
+  const adminInitRef = useRef(false);
+  const popoutTimersRef = useRef<Map<string, number>>(new Map());
+
+  const dismissPopout = useCallback((id: string) => {
+    const timer = popoutTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      popoutTimersRef.current.delete(id);
+    }
+    setLivePopouts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const enqueuePopouts = useCallback(
+    (incoming: AppNotification[]) => {
+      if (incoming.length === 0) return;
+      setLivePopouts((prev) => {
+        const map = new Map<string, AppNotification>();
+        for (const item of incoming) map.set(item.id, item);
+        for (const item of prev) {
+          if (!map.has(item.id)) map.set(item.id, item);
+        }
+        return Array.from(map.values()).slice(0, 3);
+      });
+      for (const item of incoming) {
+        const existingTimer = popoutTimersRef.current.get(item.id);
+        if (existingTimer) window.clearTimeout(existingTimer);
+        const timer = window.setTimeout(() => {
+          dismissPopout(item.id);
+        }, 6500);
+        popoutTimersRef.current.set(item.id, timer);
+      }
+    },
+    [dismissPopout]
+  );
+
+  useEffect(() => {
+    const timers = popoutTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   const toggleSidebar = useCallback(() => {
     setSidebarOpen((prev) => {
@@ -268,7 +335,8 @@ function CrmApp() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [leadActivities, setLeadActivities] = useState<LeadActivityItem[]>([]);
   const [crmHistory, setCrmHistory] = useState<CrmHistoryEntry[]>([]);
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [personalNotifications, setPersonalNotifications] = useState<AppNotification[]>([]);
+  const [adminNotifications, setAdminNotifications] = useState<AppNotification[]>([]);
   const [timesheets, setTimesheets] = useState<TimesheetEntry[]>([]);
   const [users, setUsers] = useState<WorkspaceUser[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
@@ -281,6 +349,7 @@ function CrmApp() {
   const [tasks, setTasks] = useState<AgencyTask[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [agencyMessages, setAgencyMessages] = useState<AgencyMessage[]>([]);
+  const [directMessages, setDirectMessages] = useState<DirectMessage[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
@@ -321,7 +390,21 @@ function CrmApp() {
         'notifications',
         uid,
         'recipientUid',
-        setNotifications,
+        (items) => {
+          setPersonalNotifications(items);
+          const recipientItems = items.filter(
+            (n) => n.recipientUid === uid && n.category !== 'admin_event'
+          );
+          const { incoming, nextSeenIds } = detectIncomingNotifications(
+            recipientItems,
+            personalSeenIdsRef.current,
+            !personalInitRef.current,
+            3
+          );
+          personalSeenIdsRef.current = nextSeenIds;
+          personalInitRef.current = true;
+          enqueuePopouts(incoming);
+        },
         onSubError,
         80
       ),
@@ -372,6 +455,14 @@ function CrmApp() {
       subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 80),
       subscribeDirectory<Project>('projects', setProjects, onSubError, 80),
       subscribeDirectory<AgencyMessage>('messages', setAgencyMessages, onSubError, 80),
+      subscribeOwnerOrShared<DirectMessage>(
+        'directMessages',
+        uid,
+        'recipientUid',
+        setDirectMessages,
+        onSubError,
+        100
+      ),
       subscribeCollection<Invoice>('invoices', uid, setInvoices, onSubError, 80),
       subscribeCollection<Expense>('expenses', uid, setExpenses, onSubError, 80),
       subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 80),
@@ -405,8 +496,10 @@ function CrmApp() {
 
     return () => {
       for (const unsub of unsubs) unsub();
+      personalInitRef.current = false;
+      personalSeenIdsRef.current = new Set();
     };
-  }, [needsAuth, user?.uid, showToast]);
+  }, [needsAuth, user?.uid, showToast, enqueuePopouts]);
 
   const currentUserName = user?.displayName || user?.email?.split('@')[0] || 'Agency Member';
   const currentUserEmail = (user?.email || '').trim().toLowerCase();
@@ -466,6 +559,22 @@ function CrmApp() {
           subscribeDirectory<Lead>('leads', setLeads, onSubError, 150),
           subscribeDirectory<LeadActivityItem>('leadActivities', setLeadActivities, onSubError, 150),
           subscribeDirectory<CrmHistoryEntry>('crmHistory', setCrmHistory, onSubError, 150),
+          subscribeAdminNotifications(
+            (items) => {
+              setAdminNotifications(items);
+              const { incoming, nextSeenIds } = detectIncomingNotifications(
+                items,
+                adminSeenIdsRef.current,
+                !adminInitRef.current,
+                3
+              );
+              adminSeenIdsRef.current = nextSeenIds;
+              adminInitRef.current = true;
+              enqueuePopouts(incoming);
+            },
+            onSubError,
+            120
+          ),
         ]
       : [
           subscribeOwnerOrShared<Lead>('leads', uid, 'assignedToUid', setLeads, onSubError, 80),
@@ -487,10 +596,25 @@ function CrmApp() {
           ),
         ];
 
+    if (!isCrmAdmin) {
+      setAdminNotifications([]);
+      adminInitRef.current = false;
+      adminSeenIdsRef.current = new Set();
+    }
+
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [needsAuth, user?.uid, isCrmAdmin, showToast]);
+  }, [needsAuth, user?.uid, isCrmAdmin, showToast, enqueuePopouts]);
+
+  const notifications = useMemo(() => {
+    const map = new Map<string, AppNotification>();
+    for (const n of personalNotifications) map.set(n.id, n);
+    if (isCrmAdmin) {
+      for (const n of adminNotifications) map.set(n.id, n);
+    }
+    return Array.from(map.values());
+  }, [personalNotifications, adminNotifications, isCrmAdmin]);
 
   const userGamification = useMemo(() => {
     if (!user?.uid) {
@@ -558,15 +682,6 @@ function CrmApp() {
     return Array.from(map.values());
   }, [user?.uid, linkedMember, currentUserName, currentUserEmail, users, teamMembers]);
 
-  const openShift = useMemo(() => {
-    if (!user?.uid) return null;
-    return (
-      timesheets.find(
-        (t) => t.source === 'shift' && t.status === 'open' && t.userId === user.uid
-      ) || null
-    );
-  }, [timesheets, user?.uid]);
-
   const runningActivity = useMemo(() => {
     if (!user?.uid) return null;
     return (
@@ -591,18 +706,32 @@ function CrmApp() {
     );
   }, [tasks, user?.uid]);
 
+  const openShift = useMemo(() => {
+    if (!user?.uid) return null;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const mine = timesheets.filter(
+      (t) =>
+        t.date === todayIso &&
+        t.source === 'shift' &&
+        t.status === 'open' &&
+        (t.userId === user.uid || (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
+    );
+    if (mine.length === 0) return null;
+    return mine.sort((a, b) => (b.checkInIso || '').localeCompare(a.checkInIso || ''))[0];
+  }, [timesheets, user?.uid, linkedMember?.id]);
+
   useEffect(() => {
-    if (!openShift && !runningActivity && !runningTask) return;
+    if (!runningActivity && !runningTask && !openShift) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [openShift, runningActivity, runningTask]);
+  }, [runningActivity, runningTask, openShift]);
 
   const shiftElapsedSeconds = useMemo(() => {
     if (!openShift?.checkInIso) return 0;
-    const startedMs = Date.parse(openShift.checkInIso);
+    const startedMs = new Date(openShift.checkInIso).getTime();
     if (Number.isNaN(startedMs)) return 0;
     return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-  }, [openShift, nowMs]);
+  }, [openShift?.checkInIso, nowMs]);
 
   const activityElapsedSeconds = useMemo(() => {
     if (!runningActivity) return 0;
@@ -643,8 +772,14 @@ function CrmApp() {
   );
   const unreadCount = useMemo(() => {
     if (!user?.uid) return 0;
-    return notifications.filter((n) => !n.read && n.recipientUid === user.uid).length;
-  }, [notifications, user?.uid]);
+    const personalUnread = personalNotifications.filter(
+      (n) => !n.read && n.category !== 'admin_event' && n.recipientUid === user.uid
+    ).length;
+    const adminUnread = isCrmAdmin
+      ? adminNotifications.filter((n) => !n.read && n.category === 'admin_event').length
+      : 0;
+    return personalUnread + adminUnread;
+  }, [personalNotifications, adminNotifications, isCrmAdmin, user?.uid]);
   const activeMemberCount = useMemo(
     () => teamMembers.filter((m) => m.active).length,
     [teamMembers]
@@ -707,7 +842,16 @@ function CrmApp() {
     setLeads([]);
     setLeadActivities([]);
     setCrmHistory([]);
-    setNotifications([]);
+    setPersonalNotifications([]);
+    setAdminNotifications([]);
+    setLivePopouts([]);
+    setAssistantOpen(false);
+    personalInitRef.current = false;
+    personalSeenIdsRef.current = new Set();
+    adminInitRef.current = false;
+    adminSeenIdsRef.current = new Set();
+    for (const timer of popoutTimersRef.current.values()) window.clearTimeout(timer);
+    popoutTimersRef.current.clear();
     setTimesheets([]);
     setUsers([]);
     setTeamMembers([]);
@@ -720,6 +864,7 @@ function CrmApp() {
     setTasks([]);
     setProjects([]);
     setAgencyMessages([]);
+    setDirectMessages([]);
     setInvoices([]);
     setExpenses([]);
     setApprovals([]);
@@ -774,6 +919,236 @@ function CrmApp() {
     [user?.uid, currentUserName, currentUserEmail]
   );
 
+  const notifyAdmins = useCallback(
+    async (params: {
+      module: string;
+      title: string;
+      body: string;
+      linkedLeadId?: string;
+      linkedActivityId?: string;
+    }) => {
+      if (!user?.uid) return;
+      const actor = linkedMember?.name || currentUserName;
+      try {
+        await createNotification(user.uid, {
+          channel: 'notification',
+          category: 'admin_event',
+          title: `[${params.module}] ${params.title}`.slice(0, 160),
+          body: `${actor} (${currentUserEmail || 'user'}): ${params.body}`.slice(0, 2000),
+          recipientUid: ADMIN_ALERT_RECIPIENT_UID,
+          recipientEmail: PRIMARY_ADMIN_EMAIL,
+          recipientName: 'Admins',
+          senderUid: user.uid,
+          senderName: actor,
+          senderEmail: currentUserEmail,
+          linkedLeadId: params.linkedLeadId || '',
+          linkedActivityId: params.linkedActivityId || '',
+          read: false,
+        });
+      } catch (err) {
+        console.warn('Admin notification dispatch skipped:', err);
+      }
+    },
+    [user?.uid, linkedMember?.name, currentUserName, currentUserEmail]
+  );
+
+  // --- Multi-Session Daily Check-In / Check-Out Handlers ---
+
+  const handleCheckIn = async (workMode: WorkMode) => {
+    if (!user?.uid) return;
+    if (openShift) {
+      showToast(`You already have an active shift started at ${openShift.checkInTime}.`, 'error');
+      return;
+    }
+    const now = new Date();
+    const todayIso = now.toISOString().slice(0, 10);
+    const checkInTime = formatTimeHHMM(now);
+    const memberId = linkedMember?.id || user.uid;
+    const memberName = linkedMember?.name || currentUserName;
+    const teamMeta = getFunctionalTeamMeta(linkedMember?.department || 'operation');
+
+    const priorTodayShifts = timesheets.filter(
+      (t) =>
+        t.date === todayIso &&
+        t.source === 'shift' &&
+        (t.userId === user.uid || (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
+    );
+    const sessionNumber = priorTodayShifts.length + 1;
+
+    await createTimesheetEntry(user.uid, {
+      userId: user.uid,
+      memberId,
+      memberName,
+      date: todayIso,
+      source: 'shift',
+      workMode,
+      checkInIso: now.toISOString(),
+      checkOutIso: '',
+      checkInTime,
+      checkOutTime: '',
+      durationSeconds: 0,
+      hours: 0,
+      status: 'open',
+      linkedLeadId: '',
+      linkedActivityId: '',
+      activityTitle: `Shift Session #${sessionNumber}`,
+      businessUnit: teamMeta.businessUnit,
+      functionalTeam: teamMeta.id,
+      notes: `Check-in session #${sessionNumber} (${workMode}).`,
+    });
+
+    const summary = summarizeDailyShiftSessions(
+      [
+        ...priorTodayShifts,
+        {
+          id: 'pending-open',
+          checkInIso: now.toISOString(),
+          checkOutIso: '',
+          checkInTime,
+          checkOutTime: '',
+          durationSeconds: 0,
+          hours: 0,
+          workMode,
+          status: 'open' as const,
+        },
+      ],
+      workMode
+    );
+
+    const existingAttendance = attendance.find(
+      (a) =>
+        a.date === todayIso &&
+        (a.memberUserId === user.uid ||
+          (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
+    );
+
+    if (existingAttendance) {
+      await updateAttendanceRecord(existingAttendance.id, {
+        status: summary.attendanceStatus,
+        checkIn: summary.firstCheckInTime || checkInTime,
+        hoursWorked: summary.totalShiftHours,
+        workMode,
+        calculatedFromShift: true,
+        notes: `${summary.sessionCount} shift session${summary.sessionCount === 1 ? '' : 's'} · active session #${sessionNumber} started at ${checkInTime}.`,
+      });
+    } else {
+      await createAttendanceRecord(user.uid, {
+        memberId,
+        memberName,
+        memberUserId: user.uid,
+        date: todayIso,
+        status: summary.attendanceStatus,
+        checkIn: checkInTime,
+        checkOut: '',
+        hoursWorked: 0,
+        workMode,
+        calculatedFromShift: true,
+        businessUnit: teamMeta.businessUnit,
+        functionalTeam: teamMeta.id,
+        notes: `Shift session #${sessionNumber} started at ${checkInTime}.`,
+      });
+    }
+
+    void notifyAdmins({
+      module: 'Attendance',
+      title: `${memberName} checked in (Session #${sessionNumber})`,
+      body: `Checked in at ${checkInTime} (${workMode}). ${priorTodayShifts.length > 0 ? `Prior hours today: ${formatHoursCompact(summary.totalShiftHours)}.` : 'First session of the day.'}`,
+    });
+    showToast(`Checked in (Session #${sessionNumber}) at ${checkInTime} (${workMode}).`);
+  };
+
+  const handleCheckOut = async (shift: TimesheetEntry) => {
+    if (!user?.uid) return;
+    const now = new Date();
+    const todayIso = shift.date || now.toISOString().slice(0, 10);
+    const checkOutTime = formatTimeHHMM(now);
+    const startedMs = shift.checkInIso ? new Date(shift.checkInIso).getTime() : now.getTime();
+    const durationSeconds = Math.max(
+      0,
+      Math.min(86400, Math.floor((now.getTime() - (Number.isNaN(startedMs) ? now.getTime() : startedMs)) / 1000))
+    );
+    const hours = Math.round((durationSeconds / 3600) * 100) / 100;
+    const memberId = shift.memberId || linkedMember?.id || user.uid;
+    const memberName = shift.memberName || linkedMember?.name || currentUserName;
+    const teamMeta = getFunctionalTeamMeta(shift.functionalTeam || linkedMember?.department || 'operation');
+
+    await updateTimesheetEntry(shift.id, {
+      checkOutIso: now.toISOString(),
+      checkOutTime,
+      durationSeconds,
+      hours: Math.min(24, hours),
+      status: 'submitted',
+    });
+
+    const todayShiftsAfter = timesheets
+      .filter(
+        (t) =>
+          t.date === todayIso &&
+          t.source === 'shift' &&
+          (t.userId === user.uid || (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
+      )
+      .map((t) =>
+        t.id === shift.id
+          ? {
+              ...t,
+              checkOutIso: now.toISOString(),
+              checkOutTime,
+              durationSeconds,
+              hours: Math.min(24, hours),
+              status: 'submitted' as const,
+            }
+          : t
+      );
+
+    const summary = summarizeDailyShiftSessions(todayShiftsAfter, shift.workMode);
+
+    const existingAttendance = attendance.find(
+      (a) =>
+        a.date === todayIso &&
+        (a.memberUserId === user.uid ||
+          (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
+    );
+
+    const sessionNote = `${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} · total ${formatHoursCompact(summary.totalShiftHours)} (${summary.firstCheckInTime || shift.checkInTime} → ${checkOutTime}).`;
+
+    if (existingAttendance) {
+      await updateAttendanceRecord(existingAttendance.id, {
+        status: summary.attendanceStatus,
+        checkIn: summary.firstCheckInTime || shift.checkInTime,
+        checkOut: summary.lastCheckOutTime || checkOutTime,
+        hoursWorked: summary.totalShiftHours,
+        workMode: shift.workMode,
+        calculatedFromShift: true,
+        notes: sessionNote,
+      });
+    } else {
+      await createAttendanceRecord(user.uid, {
+        memberId,
+        memberName,
+        memberUserId: user.uid,
+        date: todayIso,
+        status: summary.attendanceStatus,
+        checkIn: summary.firstCheckInTime || shift.checkInTime,
+        checkOut: summary.lastCheckOutTime || checkOutTime,
+        hoursWorked: summary.totalShiftHours,
+        workMode: shift.workMode,
+        calculatedFromShift: true,
+        businessUnit: teamMeta.businessUnit,
+        functionalTeam: teamMeta.id,
+        notes: sessionNote,
+      });
+    }
+
+    void notifyAdmins({
+      module: 'Attendance',
+      title: `${memberName} checked out (${formatHoursCompact(hours)})`,
+      body: `Checked out at ${checkOutTime} (${shift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} today: ${formatHoursCompact(summary.totalShiftHours)}.`,
+    });
+    showToast(
+      `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total today: ${formatHoursCompact(summary.totalShiftHours)}.`
+    );
+  };
+
   // --- CRM Lead & Opportunity Handlers ---
 
   const logCrmHistory = useCallback(
@@ -825,6 +1200,12 @@ function CrmApp() {
         linkedLeadId: newId,
       });
     }
+    void notifyAdmins({
+      module: entityType === 'opportunity' ? 'Opportunities' : 'Leads',
+      title: `Created ${entityType}: ${data.company}`,
+      body: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage]})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
+      linkedLeadId: newId,
+    });
     showToast(data.recordType === 'lead' ? 'Lead saved.' : 'Opportunity added to pipeline.');
   };
 
@@ -919,6 +1300,22 @@ function CrmApp() {
       });
     }
 
+    const adminTitle =
+      data.recordType === 'opportunity' && data.convertedAt
+        ? `Converted lead to opportunity: ${label}`
+        : data.recordType === 'lead' && previous && getLeadRecordType(previous) === 'opportunity'
+          ? `Moved opportunity back to leads: ${label}`
+          : `Updated ${nextEntityType}: ${label}`;
+    void notifyAdmins({
+      module: nextEntityType === 'opportunity' ? 'Opportunities' : 'Leads',
+      title: adminTitle,
+      body:
+        data.recordType === 'opportunity' && data.convertedAt
+          ? `Converted "${previous?.title || data.title || label}" to Opportunity (${STAGE_LABELS[data.stage || 'qualified']}).`
+          : `Updated "${data.title || previous?.title || label}".`,
+      linkedLeadId: id,
+    });
+
     if (data.recordType === 'opportunity' && data.convertedAt) {
       showToast('Lead converted to Opportunity.');
     } else if (data.recordType === 'lead') {
@@ -942,6 +1339,12 @@ function CrmApp() {
       summary: `Stage changed: ${STAGE_LABELS[lead.stage]} → ${STAGE_LABELS[nextStage]} ("${lead.title}").`,
       assignedToUid: lead.assignedToUid || '',
       businessUnit: lead.businessUnit || 'ADCA',
+    });
+    void notifyAdmins({
+      module: getLeadRecordType(lead) === 'opportunity' ? 'Opportunities' : 'Leads',
+      title: `Stage changed: ${lead.company}`,
+      body: `Moved "${lead.title}" from ${STAGE_LABELS[lead.stage]} to ${STAGE_LABELS[nextStage]}.`,
+      linkedLeadId: lead.id,
     });
     showToast(`Moved to ${STAGE_LABELS[nextStage]}.`);
   };
@@ -969,6 +1372,11 @@ function CrmApp() {
             summary: `Deleted ${isLead ? 'lead' : 'opportunity'} "${lead.title}".`,
             assignedToUid: lead.assignedToUid || '',
             businessUnit: lead.businessUnit || 'ADCA',
+          });
+          void notifyAdmins({
+            module: isLead ? 'Leads' : 'Opportunities',
+            title: `Deleted ${isLead ? 'lead' : 'opportunity'}: ${lead.company}`,
+            body: `Deleted "${lead.title}" permanently.`,
           });
           showToast(isLead ? 'Lead deleted.' : 'Opportunity deleted.');
         }),
@@ -1005,6 +1413,13 @@ function CrmApp() {
         linkedActivityId: activityId,
       });
     }
+    void notifyAdmins({
+      module: 'Activities',
+      title: `Created activity: ${data.title}`,
+      body: `Added activity on ${data.company}${data.assignedToName ? ` · Assigned to ${data.assignedToName}` : ''}${data.dueDate ? ` · Due ${data.dueDate}` : ''}.`,
+      linkedLeadId: data.leadId,
+      linkedActivityId: activityId,
+    });
     showToast('Activity created.');
   };
 
@@ -1053,6 +1468,13 @@ function CrmApp() {
         linkedActivityId: item.id,
       });
     }
+    void notifyAdmins({
+      module: 'Activities',
+      title: `Updated activity: ${data.title || item.title}`,
+      body: `${changes.length > 0 ? `Updated ${changes.join(', ')}` : 'Updated details'} on ${item.company}.`,
+      linkedLeadId: item.leadId,
+      linkedActivityId: item.id,
+    });
     showToast('Activity updated.');
   };
 
@@ -1070,6 +1492,13 @@ function CrmApp() {
       summary: `Status changed: ${item.status.replace('_', ' ')} → ${status.replace('_', ' ')}.`,
       assignedToUid: item.assignedToUid || '',
       businessUnit: item.businessUnit || 'ADCA',
+    });
+    void notifyAdmins({
+      module: 'Activities',
+      title: `Activity ${status.replace('_', ' ')}: ${item.title}`,
+      body: `Changed "${item.title}" (${item.company}) from ${item.status.replace('_', ' ')} to ${status.replace('_', ' ')}.`,
+      linkedLeadId: item.leadId,
+      linkedActivityId: item.id,
     });
     showToast(`Activity marked ${status.replace('_', ' ')}.`);
   };
@@ -1105,6 +1534,13 @@ function CrmApp() {
         linkedActivityId: item.id,
       });
     }
+    void notifyAdmins({
+      module: 'Activities',
+      title: `Reassigned activity: ${item.title}`,
+      body: `Reassigned "${item.title}" (${item.company}) from ${item.assignedToName || 'Unassigned'} to ${assignee.name}.`,
+      linkedLeadId: item.leadId,
+      linkedActivityId: item.id,
+    });
     showToast(`Assigned to ${assignee.name}.`);
   };
 
@@ -1122,6 +1558,13 @@ function CrmApp() {
       summary: `Started timer on "${item.title}".`,
       assignedToUid: item.assignedToUid || '',
       businessUnit: item.businessUnit || 'ADCA',
+    });
+    void notifyAdmins({
+      module: 'Activities',
+      title: `Timer started: ${item.title}`,
+      body: `Started activity timer on "${item.title}" (${item.company}).`,
+      linkedLeadId: item.leadId,
+      linkedActivityId: item.id,
     });
     showToast(`Timer started for "${item.title}".`);
   };
@@ -1178,6 +1621,18 @@ function CrmApp() {
         functionalTeam: teamId,
         notes: 'Logged automatically from activity timer.',
       });
+    }
+    void notifyAdmins({
+      module: 'Activities',
+      title: `Timer stopped: ${item.title}`,
+      body:
+        deltaSeconds >= 1
+          ? `Stopped timer on "${item.title}" (${item.company}) · Logged ${formatDurationSeconds(deltaSeconds)}.`
+          : `Stopped timer on "${item.title}" (${item.company}).`,
+      linkedLeadId: item.leadId,
+      linkedActivityId: item.id,
+    });
+    if (deltaSeconds >= 1) {
       showToast(`Stopped timer & logged ${formatDurationSeconds(deltaSeconds)} to timesheets.`);
     } else {
       showToast('Timer stopped.');
@@ -1207,143 +1662,14 @@ function CrmApp() {
             assignedToUid: item.assignedToUid || '',
             businessUnit: item.businessUnit || 'ADCA',
           });
+          void notifyAdmins({
+            module: 'Activities',
+            title: `Deleted activity: ${item.title}`,
+            body: `Removed activity "${item.title}" from ${item.company}.`,
+          });
           showToast('Activity deleted.');
         }),
     });
-  };
-
-  // --- Check-In / Check-Out & Auto-Attendance ---
-
-  const handleCheckIn = async (workMode: WorkMode) => {
-    if (!user) return;
-    if (openShift) {
-      showToast('You are already checked in.', 'error');
-      return;
-    }
-    const now = new Date();
-    const todayIso = now.toISOString().slice(0, 10);
-    const checkInTime = formatTimeHHMM(now);
-    const teamId = normalizeFunctionalTeam(linkedMember?.department || 'operation');
-    const businessUnit = getFunctionalTeamMeta(teamId).businessUnit;
-    const memberId = linkedMember?.id || user.uid;
-    const memberName = linkedMember?.name || currentUserName;
-
-    await createTimesheetEntry(user.uid, {
-      userId: user.uid,
-      memberId,
-      memberName,
-      date: todayIso,
-      source: 'shift',
-      workMode,
-      checkInIso: now.toISOString(),
-      checkOutIso: '',
-      checkInTime,
-      checkOutTime: '',
-      durationSeconds: 0,
-      hours: 0,
-      status: 'open',
-      linkedLeadId: '',
-      linkedActivityId: '',
-      activityTitle: 'Daily Shift',
-      businessUnit,
-      functionalTeam: teamId,
-      notes: '',
-    });
-
-    const existingAttendance = attendance.find(
-      (a) => a.date === todayIso && (a.memberId === memberId || a.memberUserId === user.uid)
-    );
-    const calc = calculateAttendanceFromCheckInOut({
-      checkInTime,
-      checkOutTime: '',
-      workMode,
-    });
-
-    if (existingAttendance) {
-      await updateAttendanceRecord(existingAttendance.id, {
-        status: calc.status,
-        checkIn: existingAttendance.checkIn || checkInTime,
-        workMode,
-        calculatedFromShift: true,
-      });
-    } else {
-      await createAttendanceRecord(user.uid, {
-        memberId,
-        memberUserId: user.uid,
-        memberName,
-        functionalTeam: teamId,
-        businessUnit,
-        date: todayIso,
-        status: calc.status,
-        checkIn: checkInTime,
-        checkOut: '',
-        hoursWorked: 0,
-        workMode,
-        calculatedFromShift: true,
-        notes: 'Auto-started from Check-In.',
-      });
-    }
-
-    showToast(`Checked in at ${checkInTime} (${workMode}).`);
-  };
-
-  const handleCheckOut = async (shift: TimesheetEntry) => {
-    if (!user) return;
-    const now = new Date();
-    const checkOutTime = formatTimeHHMM(now);
-    const startedMs = Date.parse(shift.checkInIso);
-    const durationSeconds = Number.isNaN(startedMs)
-      ? 0
-      : Math.max(0, Math.min(86400, Math.floor((now.getTime() - startedMs) / 1000)));
-    const calc = calculateAttendanceFromCheckInOut({
-      checkInTime: shift.checkInTime,
-      checkOutTime,
-      workMode: shift.workMode,
-      durationSeconds,
-    });
-
-    await updateTimesheetEntry(shift.id, {
-      checkOutIso: now.toISOString(),
-      checkOutTime,
-      durationSeconds,
-      hours: calc.hoursWorked,
-      status: 'submitted',
-    });
-
-    const existingAttendance = attendance.find(
-      (a) => a.date === shift.date && (a.memberId === shift.memberId || a.memberUserId === user.uid)
-    );
-
-    if (existingAttendance) {
-      await updateAttendanceRecord(existingAttendance.id, {
-        status: calc.status,
-        checkIn: existingAttendance.checkIn || shift.checkInTime,
-        checkOut: checkOutTime,
-        hoursWorked: calc.hoursWorked,
-        workMode: shift.workMode,
-        calculatedFromShift: true,
-      });
-    } else {
-      await createAttendanceRecord(user.uid, {
-        memberId: shift.memberId,
-        memberUserId: user.uid,
-        memberName: shift.memberName,
-        functionalTeam: shift.functionalTeam,
-        businessUnit: shift.businessUnit,
-        date: shift.date,
-        status: calc.status,
-        checkIn: shift.checkInTime,
-        checkOut: checkOutTime,
-        hoursWorked: calc.hoursWorked,
-        workMode: shift.workMode,
-        calculatedFromShift: true,
-        notes: 'Calculated from Check-In / Check-Out.',
-      });
-    }
-
-    showToast(
-      `Checked out at ${checkOutTime}. Attendance marked ${calc.status.replace('_', ' ')} (${calc.hoursWorked}h).`
-    );
   };
 
   // --- Notifications & In-Mail Handlers ---
@@ -1353,6 +1679,11 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createNotification(user.uid, data);
+    void notifyAdmins({
+      module: 'In-Mail',
+      title: `Message sent to ${data.recipientName}`,
+      body: `Subject: "${data.title}".`,
+    });
     showToast(`In-Mail sent to ${data.recipientName}.`);
   };
 
@@ -1362,7 +1693,12 @@ function CrmApp() {
 
   const handleMarkAllNotificationsRead = async () => {
     if (!user) return;
-    const unread = notifications.filter((n) => !n.read && n.recipientUid === user.uid);
+    const unread = notifications.filter(
+      (n) =>
+        !n.read &&
+        ((n.recipientUid === user.uid && n.category !== 'admin_event') ||
+          (isCrmAdmin && n.category === 'admin_event'))
+    );
     await Promise.all(unread.map((n) => markNotificationRead(n.id, true)));
     showToast(`Marked ${unread.length} notification${unread.length === 1 ? '' : 's'} as read.`);
   };
@@ -1394,6 +1730,11 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createTeamMember(user.uid, data);
+    void notifyAdmins({
+      module: 'Workforce',
+      title: `Added employee: ${data.name}`,
+      body: `Added ${data.name} (${data.role}, ${data.department}).`,
+    });
     showToast(`Added ${data.name} to employee directory.`);
   };
 
@@ -1402,17 +1743,32 @@ function CrmApp() {
     data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     await updateTeamMember(memberId, data);
+    void notifyAdmins({
+      module: 'Workforce',
+      title: `Updated employee: ${data.name}`,
+      body: `Updated profile details for ${data.name} (${data.role}).`,
+    });
     showToast(`Updated ${data.name}.`);
   };
 
   const handleGrantCrmAdmin = async (member: TeamMember, matchedUid?: string) => {
     await grantMemberCrmAdmin(member, matchedUid);
+    void notifyAdmins({
+      module: 'Workforce',
+      title: `Granted CRM Admin: ${member.name}`,
+      body: `Synced ${member.name} as CRM Admin.`,
+    });
     showToast(`${member.name} synced as CRM Admin (sees all agency leads).`);
   };
 
   const handleSyncAllLinks = async () => {
     const result = await syncAllDirectoryLinks(users, teamMembers);
     if (result.linkedCount > 0) {
+      void notifyAdmins({
+        module: 'Workforce',
+        title: 'Synced directory links',
+        body: `Synced ${result.linkedCount} account link${result.linkedCount === 1 ? '' : 's'}.`,
+      });
       showToast(
         `Synced ${result.linkedCount} account link${result.linkedCount === 1 ? '' : 's'}.`
       );
@@ -1428,6 +1784,11 @@ function CrmApp() {
   const handleSyncMyLink = async () => {
     if (!user?.uid || !linkedMember) return;
     await syncSelfMemberLink(user.uid, linkedMember.id);
+    void notifyAdmins({
+      module: 'Workforce',
+      title: `Admin profile synced: ${linkedMember.name}`,
+      body: `Re-synced user link for ${linkedMember.name}.`,
+    });
     showToast('Your admin profile link is now synced.');
   };
 
@@ -1446,6 +1807,11 @@ function CrmApp() {
 
   const handleToggleMemberActive = async (member: TeamMember) => {
     await toggleTeamMemberActive(member.id, !member.active);
+    void notifyAdmins({
+      module: 'Workforce',
+      title: member.active ? `Deactivated employee: ${member.name}` : `Reactivated employee: ${member.name}`,
+      body: `Marked ${member.name} as ${member.active ? 'inactive' : 'active'}.`,
+    });
     showToast(member.active ? `${member.name} marked inactive.` : `${member.name} reactivated.`);
   };
 
@@ -1458,6 +1824,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteTeamMember(member.id);
+          void notifyAdmins({
+            module: 'Workforce',
+            title: `Removed employee: ${member.name}`,
+            body: `Removed ${member.name} from the employee directory.`,
+          });
           showToast('Employee removed.');
         }),
     });
@@ -1468,6 +1839,11 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createAttendanceRecord(user.uid, data);
+    void notifyAdmins({
+      module: 'Attendance',
+      title: `Logged attendance: ${data.memberName}`,
+      body: `${data.date} · ${data.status} (${data.hoursWorked}h).`,
+    });
     showToast(`Attendance logged for ${data.memberName}.`);
   };
 
@@ -1480,7 +1856,13 @@ function CrmApp() {
       >
     >
   ) => {
+    const existing = attendance.find((a) => a.id === recordId);
     await updateAttendanceRecord(recordId, data);
+    void notifyAdmins({
+      module: 'Attendance',
+      title: `Updated attendance: ${existing?.memberName || 'Employee'}`,
+      body: `Updated ${existing?.date || 'attendance'} record${data.status ? ` · ${data.status}` : ''}${typeof data.hoursWorked === 'number' ? ` (${data.hoursWorked}h)` : ''}.`,
+    });
     showToast('Attendance record updated.');
   };
 
@@ -1493,6 +1875,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteAttendanceRecord(record.id);
+          void notifyAdmins({
+            module: 'Attendance',
+            title: `Deleted attendance: ${record.memberName}`,
+            body: `Removed attendance log for ${record.date}.`,
+          });
           showToast('Attendance record deleted.');
         }),
     });
@@ -1503,11 +1890,21 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createTimesheetEntry(user.uid, data);
+    void notifyAdmins({
+      module: 'Timesheets',
+      title: `Logged timesheet: ${data.memberName}`,
+      body: `${data.date} · ${data.hours}h (${data.source.replace('_', ' ')}).`,
+    });
     showToast(`Timesheet entry logged (${data.hours}h).`);
   };
 
   const handleUpdateTimesheetStatus = async (entry: TimesheetEntry, status: TimesheetStatus) => {
     await updateTimesheetStatus(entry.id, status);
+    void notifyAdmins({
+      module: 'Timesheets',
+      title: `Timesheet ${status}: ${entry.memberName}`,
+      body: `Marked ${entry.date} (${entry.hours}h) as ${status}.`,
+    });
     if (user && entry.userId && entry.userId !== user.uid) {
       await sendSystemNotification({
         recipientUid: entry.userId,
@@ -1530,6 +1927,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteTimesheetEntry(entry.id);
+          void notifyAdmins({
+            module: 'Timesheets',
+            title: `Deleted timesheet: ${entry.memberName}`,
+            body: `Removed ${entry.hours}h log on ${entry.date}.`,
+          });
           showToast('Timesheet entry deleted.');
         }),
     });
@@ -1540,11 +1942,21 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createLeaveRequest(user.uid, data);
+    void notifyAdmins({
+      module: 'Leave',
+      title: `Leave requested: ${data.memberName}`,
+      body: `${data.leaveType} leave from ${data.startDate} to ${data.endDate} (${data.days} day${data.days === 1 ? '' : 's'}).`,
+    });
     showToast(`Leave request submitted for ${data.memberName}.`);
   };
 
   const handleUpdateLeaveStatus = async (request: LeaveRequest, status: LeaveStatus) => {
     await updateLeaveStatus(request.id, status);
+    void notifyAdmins({
+      module: 'Leave',
+      title: `Leave ${status}: ${request.memberName}`,
+      body: `Marked ${request.startDate} to ${request.endDate} as ${status}.`,
+    });
     if (user && request.memberUserId && request.memberUserId !== user.uid) {
       await sendSystemNotification({
         recipientUid: request.memberUserId,
@@ -1567,6 +1979,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteLeaveRequest(request.id);
+          void notifyAdmins({
+            module: 'Leave',
+            title: `Deleted leave: ${request.memberName}`,
+            body: `Removed leave request (${request.startDate} to ${request.endDate}).`,
+          });
           showToast('Leave request deleted.');
         }),
     });
@@ -1577,11 +1994,21 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createPayrollRecord(user.uid, data);
+    void notifyAdmins({
+      module: 'Payroll',
+      title: `Payroll created: ${data.memberName}`,
+      body: `Created ${data.month} payroll record (net ${data.currency} ${data.netPay}).`,
+    });
     showToast(`Payroll record created for ${data.memberName} (${data.month}).`);
   };
 
   const handleUpdatePayrollStatus = async (record: PayrollRecord, status: PayrollStatus) => {
     await updatePayrollStatus(record.id, status);
+    void notifyAdmins({
+      module: 'Payroll',
+      title: `Payroll ${status}: ${record.memberName}`,
+      body: `Updated ${record.month} payroll record to ${status}.`,
+    });
     if (user && record.employeeUid && record.employeeUid !== user.uid) {
       await sendSystemNotification({
         recipientUid: record.employeeUid,
@@ -1604,6 +2031,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deletePayrollRecord(record.id);
+          void notifyAdmins({
+            module: 'Payroll',
+            title: `Deleted payroll: ${record.memberName}`,
+            body: `Removed ${record.month} payroll record.`,
+          });
           showToast('Payroll record deleted.');
         }),
     });
@@ -1614,6 +2046,11 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createHrHoliday(user.uid, data);
+    void notifyAdmins({
+      module: 'HR Holidays',
+      title: `Added holiday: ${data.name}`,
+      body: `Scheduled "${data.name}" on ${data.date}.`,
+    });
     showToast(`Added holiday "${data.name}".`);
   };
 
@@ -1626,6 +2063,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteHrHoliday(holiday.id);
+          void notifyAdmins({
+            module: 'HR Holidays',
+            title: `Deleted holiday: ${holiday.name}`,
+            body: `Removed "${holiday.name}" (${holiday.date}) from calendar.`,
+          });
           showToast('Holiday deleted.');
         }),
     });
@@ -1636,6 +2078,11 @@ function CrmApp() {
   ) => {
     if (!user) return;
     await createHrDocument(user.uid, data);
+    void notifyAdmins({
+      module: 'HR Docs',
+      title: `Saved document: ${data.title}`,
+      body: `Added HR document "${data.title}" for ${data.memberName}.`,
+    });
     showToast(`Saved HR document "${data.title}".`);
   };
 
@@ -1648,6 +2095,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteHrDocument(docItem.id);
+          void notifyAdmins({
+            module: 'HR Docs',
+            title: `Deleted document: ${docItem.title}`,
+            body: `Removed HR document "${docItem.title}" for ${docItem.memberName}.`,
+          });
           showToast('Document deleted.');
         }),
     });
@@ -1660,6 +2112,11 @@ function CrmApp() {
   ) => {
     if (!user?.uid) return;
     await createProject(user.uid, data);
+    void notifyAdmins({
+      module: 'Projects',
+      title: `Created project: ${data.name}`,
+      body: `Created project "${data.name}" for ${data.clientName}.`,
+    });
     showToast(`Created project "${data.name}".`);
   };
 
@@ -1667,12 +2124,24 @@ function CrmApp() {
     projectId: string,
     data: Partial<Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => {
+    const existing = projects.find((p) => p.id === projectId);
     await updateProject(projectId, data);
+    void notifyAdmins({
+      module: 'Projects',
+      title: `Updated project: ${data.name || existing?.name || 'Project'}`,
+      body: `Updated details for "${data.name || existing?.name || 'Project'}".`,
+    });
     showToast('Project updated.');
   };
 
   const handleUpdateProjectStatus = async (projectId: string, status: ProjectStatus) => {
+    const existing = projects.find((p) => p.id === projectId);
     await updateProjectStatus(projectId, status);
+    void notifyAdmins({
+      module: 'Projects',
+      title: `Project ${status.replace('_', ' ')}: ${existing?.name || 'Project'}`,
+      body: `Moved "${existing?.name || 'Project'}" to ${status.replace('_', ' ')}.`,
+    });
     showToast(`Project moved to ${status.replace('_', ' ')}.`);
   };
 
@@ -1689,6 +2158,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteProject(project.id);
+          void notifyAdmins({
+            module: 'Projects',
+            title: `Deleted project: ${project.name}`,
+            body: `Removed project "${project.name}" (${project.clientName}).`,
+          });
           showToast('Project deleted.');
         }),
     });
@@ -1702,6 +2176,12 @@ function CrmApp() {
   ) => {
     if (!user?.uid) return;
     await createTask(user.uid, data);
+    void notifyAdmins({
+      module: 'Tasks',
+      title: `Created task: ${data.title}`,
+      body: `Created "${data.title}"${data.assignedToName ? ` · Assigned to ${data.assignedToName}` : ''}${data.dueDate ? ` · Due ${data.dueDate}` : ''}.`,
+      linkedLeadId: data.linkedLeadId || '',
+    });
     if (notifyAssignee && data.assignedToUid && data.assignedToUid !== user.uid) {
       await sendSystemNotification({
         recipientUid: data.assignedToUid,
@@ -1723,6 +2203,12 @@ function CrmApp() {
   ) => {
     const previous = tasks.find((t) => t.id === taskId);
     await updateTask(taskId, data);
+    void notifyAdmins({
+      module: 'Tasks',
+      title: `Updated task: ${data.title || previous?.title || 'Task'}`,
+      body: `Updated task "${data.title || previous?.title || 'Task'}".`,
+      linkedLeadId: data.linkedLeadId || previous?.linkedLeadId || '',
+    });
     if (
       user?.uid &&
       notifyAssignee &&
@@ -1744,7 +2230,14 @@ function CrmApp() {
   };
 
   const handleUpdateTaskStatus = async (taskId: string, status: TaskStatus) => {
+    const existing = tasks.find((t) => t.id === taskId);
     await updateTaskStatus(taskId, status);
+    void notifyAdmins({
+      module: 'Tasks',
+      title: `Task ${status.replace('_', ' ')}: ${existing?.title || 'Task'}`,
+      body: `Marked "${existing?.title || 'Task'}" as ${status.replace('_', ' ')}.`,
+      linkedLeadId: existing?.linkedLeadId || '',
+    });
     showToast(`Task marked ${status.replace('_', ' ')}.`);
   };
 
@@ -1763,6 +2256,12 @@ function CrmApp() {
       checkedInByName: linkedMember?.name || currentUserName,
       lastCheckInTime: checkInTime,
     });
+    void notifyAdmins({
+      module: 'Tasks',
+      title: `Checked in on task: ${task.title}`,
+      body: `Started working on "${task.title}" at ${checkInTime}.`,
+      linkedLeadId: task.linkedLeadId || '',
+    });
     showToast(`Checked in on "${task.title}" at ${checkInTime}.`);
   };
 
@@ -1777,6 +2276,15 @@ function CrmApp() {
       sessionCount: calc.nextSessionCount,
       lastCheckInTime: calc.checkInTime,
       lastCheckOutTime: calc.checkOutTime,
+    });
+    void notifyAdmins({
+      module: 'Tasks',
+      title: `Checked out of task: ${task.title}`,
+      body:
+        calc.deltaSeconds >= 1
+          ? `Logged ${formatDurationSeconds(calc.deltaSeconds)} on "${task.title}".`
+          : `Checked out of "${task.title}".`,
+      linkedLeadId: task.linkedLeadId || '',
     });
 
     if (calc.deltaSeconds >= 1) {
@@ -1825,6 +2333,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteTask(task.id);
+          void notifyAdmins({
+            module: 'Tasks',
+            title: `Deleted task: ${task.title}`,
+            body: `Removed task "${task.title}".`,
+          });
           showToast('Task deleted.');
         }),
     });
@@ -1835,6 +2348,11 @@ function CrmApp() {
   ) => {
     if (!user?.uid) return;
     await createAgencyMessage(user.uid, data);
+    void notifyAdmins({
+      module: 'Discussions',
+      title: `Posted in #${data.channel || 'general'}`,
+      body: (data.body || '').slice(0, 180) || 'Posted a new discussion message.',
+    });
   };
 
   const handleDeleteMessageRequest = (message: AgencyMessage) => {
@@ -1850,16 +2368,104 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteAgencyMessage(message.id);
+          void notifyAdmins({
+            module: 'Discussions',
+            title: `Deleted message in #${message.channel || 'general'}`,
+            body: 'Removed a discussion message.',
+          });
           showToast('Message deleted.');
         }),
     });
   };
+
+  const handlePostDirectMessage = async (
+    data: Omit<DirectMessage, 'id' | 'ownerId' | 'createdAt'>
+  ) => {
+    if (!user?.uid) return;
+    await createDirectMessage(user.uid, data);
+    // Log metadata only — never expose private DM message body to admin feed.
+    void notifyAdmins({
+      module: 'Discussions',
+      title: `Sent direct message to ${data.recipientName || 'teammate'}`,
+      body: 'Private 1-on-1 message activity.',
+    });
+  };
+
+  const handleDeleteDirectMessageRequest = (dm: DirectMessage) => {
+    if (!user?.uid || dm.ownerId !== user.uid) {
+      showToast('Only the sender can delete this direct message.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: 'Delete direct message?',
+      description: 'This removes the message from your private conversation.',
+      confirmLabel: 'Delete message',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteDirectMessage(dm.id);
+          void notifyAdmins({
+            module: 'Discussions',
+            title: 'Deleted a direct message',
+            body: 'Removed a private 1-on-1 message.',
+          });
+          showToast('Direct message deleted.');
+        }),
+    });
+  };
+
+  const handleUpdateMessageBody = useCallback(async (messageId: string, body: string) => {
+    await updateAgencyMessageBody(messageId, body);
+  }, []);
+
+  const handleUpdateMessageReactions = useCallback(
+    async (messageId: string, nextReactions: Record<string, string>) => {
+      await updateAgencyMessageReactions(messageId, nextReactions);
+    },
+    []
+  );
+
+  const handleSetMessagePinned = useCallback(async (messageId: string, pinned: boolean) => {
+    await setAgencyMessagePinned(messageId, pinned);
+  }, []);
+
+  const handleUpdateMessagePoll = useCallback(async (messageId: string, poll: ChatPoll) => {
+    await updateAgencyMessagePoll(messageId, poll);
+  }, []);
+
+  const handleUpdateDirectMessageBody = useCallback(async (dmId: string, body: string) => {
+    await updateDirectMessageBody(dmId, body);
+  }, []);
+
+  const handleUpdateDirectMessageReactions = useCallback(
+    async (dmId: string, nextReactions: Record<string, string>) => {
+      await updateDirectMessageReactions(dmId, nextReactions);
+    },
+    []
+  );
+
+  const handleSetDirectMessagePinned = useCallback(async (dmId: string, pinned: boolean) => {
+    await setDirectMessagePinned(dmId, pinned);
+  }, []);
+
+  const handleUpdateDirectMessagePoll = useCallback(async (dmId: string, poll: ChatPoll) => {
+    await updateDirectMessagePoll(dmId, poll);
+  }, []);
+
+  const handleMarkDirectMessageRead = useCallback(async (dmId: string) => {
+    await markDirectMessageRead(dmId);
+  }, []);
 
   const handleCreateClient = async (
     data: Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user?.uid) return;
     await createClient(user.uid, data);
+    void notifyAdmins({
+      module: 'Clients',
+      title: `Added client: ${data.name}`,
+      body: `Created client profile "${data.name}".`,
+    });
     showToast(`Added client "${data.name}".`);
   };
 
@@ -1867,7 +2473,13 @@ function CrmApp() {
     clientId: string,
     data: Partial<Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => {
+    const existing = clients.find((c) => c.id === clientId);
     await updateClient(clientId, data);
+    void notifyAdmins({
+      module: 'Clients',
+      title: `Updated client: ${data.name || existing?.name || 'Client'}`,
+      body: `Updated profile for "${data.name || existing?.name || 'Client'}".`,
+    });
     showToast('Client updated.');
   };
 
@@ -1884,6 +2496,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteClient(client.id);
+          void notifyAdmins({
+            module: 'Clients',
+            title: `Deleted client: ${client.name}`,
+            body: `Removed client "${client.name}" from ERP directory.`,
+          });
           showToast('Client deleted.');
         }),
     });
@@ -1894,6 +2511,11 @@ function CrmApp() {
   ) => {
     if (!user?.uid) return;
     await createInvoice(user.uid, data);
+    void notifyAdmins({
+      module: 'Finance',
+      title: `Created invoice ${data.invoiceNumber}`,
+      body: `Invoice for ${data.clientName} (${data.currency} ${data.amount}).`,
+    });
     showToast(`Created invoice ${data.invoiceNumber}.`);
   };
 
@@ -1903,6 +2525,11 @@ function CrmApp() {
     amountPaid?: number
   ) => {
     await updateInvoiceStatus(invoice.id, status, amountPaid);
+    void notifyAdmins({
+      module: 'Finance',
+      title: `Invoice ${invoice.invoiceNumber} marked ${status}`,
+      body: `Updated ${invoice.clientName}'s invoice (${invoice.currency} ${invoice.amount}) to ${status}.`,
+    });
     showToast(`Invoice ${invoice.invoiceNumber} marked ${status}.`);
   };
 
@@ -1919,6 +2546,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteInvoice(invoice.id);
+          void notifyAdmins({
+            module: 'Finance',
+            title: `Deleted invoice ${invoice.invoiceNumber}`,
+            body: `Removed invoice for ${invoice.clientName}.`,
+          });
           showToast('Invoice deleted.');
         }),
     });
@@ -1929,11 +2561,21 @@ function CrmApp() {
   ) => {
     if (!user?.uid) return;
     await createExpense(user.uid, data);
+    void notifyAdmins({
+      module: 'Finance',
+      title: `Recorded expense: ${data.title}`,
+      body: `${data.vendor || 'Expense'} · ${data.currency} ${data.amount}.`,
+    });
     showToast(`Recorded expense "${data.title}".`);
   };
 
   const handleUpdateExpenseStatus = async (expense: Expense, status: ExpenseStatus) => {
     await updateExpenseStatus(expense.id, status);
+    void notifyAdmins({
+      module: 'Finance',
+      title: `Expense ${status}: ${expense.title}`,
+      body: `Marked "${expense.title}" (${expense.currency} ${expense.amount}) as ${status}.`,
+    });
     showToast(`Expense marked ${status}.`);
   };
 
@@ -1950,6 +2592,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteExpense(expense.id);
+          void notifyAdmins({
+            module: 'Finance',
+            title: `Deleted expense: ${expense.title}`,
+            body: `Removed "${expense.title}" from Finance.`,
+          });
           showToast('Expense deleted.');
         }),
     });
@@ -1960,11 +2607,22 @@ function CrmApp() {
   ) => {
     if (!user?.uid) return;
     await createApproval(user.uid, data);
+    void notifyAdmins({
+      module: 'Approvals',
+      title: `Submitted approval: ${data.title}`,
+      body: `Submitted "${data.title}" (${data.category}) for review.`,
+    });
     showToast(`Submitted approval request "${data.title}".`);
   };
 
   const handleUpdateApprovalStatus = async (approvalId: string, status: ApprovalStatus) => {
+    const existing = approvals.find((a) => a.id === approvalId);
     await updateApprovalStatus(approvalId, status);
+    void notifyAdmins({
+      module: 'Approvals',
+      title: `Approval ${status.replace('_', ' ')}: ${existing?.title || 'Request'}`,
+      body: `Marked "${existing?.title || 'Approval'}" as ${status.replace('_', ' ')}.`,
+    });
     showToast(`Approval marked ${status.replace('_', ' ')}.`);
   };
 
@@ -1981,6 +2639,11 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteApproval(approval.id);
+          void notifyAdmins({
+            module: 'Approvals',
+            title: `Deleted approval: ${approval.title}`,
+            body: `Removed approval request "${approval.title}".`,
+          });
           showToast('Approval deleted.');
         }),
     });
@@ -2110,6 +2773,47 @@ function CrmApp() {
   const resolvedActiveSection: AppSection = visibleSections.includes(activeSection)
     ? activeSection
     : visibleSections[0] ?? 'overview';
+
+  const todayIsoForAi = new Date().toISOString().slice(0, 10);
+  const erpAssistantContext = assistantOpen
+    ? buildErpAssistantContext({
+        userName: linkedMember?.name || currentUserName,
+        userEmail: currentUserEmail,
+        userUid: user.uid,
+        linkedMemberId: linkedMember?.id,
+        userRole: linkedMember?.role || (isCrmAdmin ? 'Admin' : 'Team Member'),
+        isCrmAdmin,
+        accessibleModules: visibleSections,
+        activeModule: resolvedActiveSection,
+        selectedUnit,
+        todayIso: todayIsoForAi,
+        weeklyCapacityHours: linkedMember?.weeklyCapacityHours || 40,
+        leads: scopedLeads,
+        activities: scopedActivities,
+        crmHistory,
+        members: teamMembers,
+        attendance,
+        timesheets,
+        leaveRequests,
+        payrollRecords,
+        holidaysCount: hrHolidays.length,
+        projects,
+        tasks,
+        clients,
+        invoices,
+        expenses,
+        approvals,
+        messagesCount: agencyMessages.length,
+        notifications,
+        gamification: {
+          totalXp: userGamification.totalXp,
+          level: userGamification.level,
+          levelTitle: userGamification.levelTitle,
+        },
+        nowMs,
+      })
+    : {};
+  const assistantSummaryLabel = `${scopedLeads.length} leads · ${tasks.length} tasks · ${invoices.length} invoices · Live`;
 
   const shortcutDescriptions: Record<MyDayShortcutId, string> = {
     bi: 'Pipeline, sales & workforce insights',
@@ -2319,6 +3023,36 @@ function CrmApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                void (openShift ? handleCheckOut(openShift) : handleCheckIn(linkedMember?.workMode || 'office'))
+              }
+              title={
+                openShift
+                  ? `Check out of active shift (started ${openShift.checkInTime})`
+                  : 'Check in to start a shift session'
+              }
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                openShift
+                  ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
+                  : 'bg-[#0A0A0A] text-[#FECD04] hover:bg-[#222222]'
+              }`}
+            >
+              {openShift ? (
+                <>
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>Check Out</span>
+                  <span className="font-mono tabular-nums">{formatDurationSeconds(shiftElapsedSeconds)}</span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-3.5 h-3.5 shrink-0" />
+                  <span>Check In</span>
+                </>
+              )}
+            </button>
+
             {runningTask && (
               <button
                 type="button"
@@ -2345,42 +3079,16 @@ function CrmApp() {
               </button>
             )}
 
-            {openShift ? (
-              <button
-                type="button"
-                onClick={() => void handleCheckOut(openShift)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#DCFCE7] border border-[#86EFAC] hover:bg-[#BBF7D0] rounded-md transition-colors whitespace-nowrap"
-              >
-                <LogOut className="w-3.5 h-3.5 shrink-0" />
-                <span className="font-mono tabular-nums">
-                  {formatDurationSeconds(shiftElapsedSeconds)}
-                </span>
-                <span className="hidden sm:inline">Check Out</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleCheckIn(linkedMember?.workMode || 'office')}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#EFEFEB] rounded-md transition-colors whitespace-nowrap"
-              >
-                <LogIn className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Check In</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setActiveSection('notifications')}
-              aria-label="Open notifications and in-mail"
-              className="relative p-2 text-[#525252] hover:text-[#0A0A0A] hover:bg-[#F7F7F5] rounded-md transition-colors"
-            >
-              <Bell className="w-4 h-4" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 flex items-center justify-center text-[10px] font-bold bg-[#FECD04] text-[#0A0A0A] rounded-full">
-                  {unreadCount > 9 ? '9+' : unreadCount}
-                </span>
-              )}
-            </button>
+            <NotificationBellPopover
+              currentUserUid={user.uid}
+              isCrmAdmin={isCrmAdmin}
+              notifications={notifications}
+              unreadCount={unreadCount}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onOpenLead={handleOpenLeadFromNotification}
+              onOpenInbox={() => setActiveSection('notifications')}
+            />
 
             <label htmlFor="header-unit-select" className="sr-only">
               Filter business unit
@@ -2580,13 +3288,27 @@ function CrmApp() {
           {resolvedActiveSection === 'discussions' && (
             <DiscussionsModule
               messages={agencyMessages}
+              directMessages={directMessages}
+              teamMembers={teamMembers}
+              users={users}
               leads={leads}
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
               currentUserEmail={currentUserEmail}
               accessLevel={userPermissions.discussions}
               onPostMessage={handlePostMessage}
+              onUpdateMessageBody={handleUpdateMessageBody}
+              onUpdateMessageReactions={handleUpdateMessageReactions}
+              onSetMessagePinned={handleSetMessagePinned}
+              onUpdateMessagePoll={handleUpdateMessagePoll}
               onDeleteMessage={handleDeleteMessageRequest}
+              onPostDirectMessage={handlePostDirectMessage}
+              onUpdateDirectMessageBody={handleUpdateDirectMessageBody}
+              onUpdateDirectMessageReactions={handleUpdateDirectMessageReactions}
+              onSetDirectMessagePinned={handleSetDirectMessagePinned}
+              onUpdateDirectMessagePoll={handleUpdateDirectMessagePoll}
+              onMarkDirectMessageRead={handleMarkDirectMessageRead}
+              onDeleteDirectMessage={handleDeleteDirectMessageRequest}
               onOpenLead={handleOpenLeadFromNotification}
             />
           )}
@@ -2615,6 +3337,7 @@ function CrmApp() {
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
               currentUserEmail={currentUserEmail}
+              isCrmAdmin={isCrmAdmin}
               onSendMessage={handleSendInMail}
               onMarkRead={handleMarkNotificationRead}
               onMarkAllRead={handleMarkAllNotificationsRead}
@@ -2636,6 +3359,7 @@ function CrmApp() {
               members={teamMembers}
               attendance={attendance}
               timesheets={timesheets}
+              openShift={openShift}
               leaveRequests={leaveRequests}
               payrollRecords={payrollRecords}
               holidays={hrHolidays}
@@ -2643,7 +3367,6 @@ function CrmApp() {
               leads={leads}
               leadActivities={leadActivities}
               selectedUnit={selectedUnit}
-              openShift={openShift}
               onCheckIn={handleCheckIn}
               onCheckOut={handleCheckOut}
               onCreateMember={handleCreateMember}
@@ -2681,20 +3404,36 @@ function CrmApp() {
         onClose={() => !confirmBusy && setConfirmDialog(null)}
       />
 
-      {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-md text-xs font-medium shadow-lg border ${
-            toast.tone === 'error'
-              ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
-              : 'bg-[#0A0A0A] text-white border-[#2A2A2A]'
-          }`}
-        >
-          {toast.text}
-        </div>
-      )}
+      {/* Bottom-Right Pop-Out Live Notifications & Toast */}
+      <LiveNotificationStack
+        popouts={livePopouts}
+        toast={toast}
+        assistantOpen={assistantOpen}
+        onDismissPopout={dismissPopout}
+        onDismissToast={() => setToast(null)}
+        onOpenPopout={(item) => {
+          dismissPopout(item.id);
+          if (!item.read) {
+            void handleMarkNotificationRead(item, true);
+          }
+          if (item.linkedLeadId) {
+            handleOpenLeadFromNotification(item.linkedLeadId);
+          } else {
+            setActiveSection('notifications');
+          }
+        }}
+      />
+
+      {/* Akshar AI ERP Guide & Live BI Chatbot */}
+      <ErpAssistantBot
+        open={assistantOpen}
+        onOpenChange={setAssistantOpen}
+        currentUserUid={user.uid}
+        userName={linkedMember?.name || currentUserName}
+        activeModule={SECTION_TITLES[resolvedActiveSection]}
+        erpContext={erpAssistantContext}
+        contextSummaryLabel={assistantSummaryLabel}
+      />
     </div>
   );
 }

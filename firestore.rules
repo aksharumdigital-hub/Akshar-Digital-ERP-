@@ -264,6 +264,54 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidChatHttpUrl(val) {
+      return val is string && val.size() >= 8 && val.size() <= 500 && val.matches('^https?://[^\\s]+$');
+    }
+
+    function isValidChatReactions(mapData) {
+      return mapData is map && mapData.size() <= 100;
+    }
+
+    function isValidChatPoll(pollData) {
+      return pollData is map
+        && pollData.keys().hasAll(['question', 'allowMultiple', 'options', 'votes'])
+        && pollData.keys().hasOnly(['question', 'allowMultiple', 'options', 'votes'])
+        && pollData.question is string && pollData.question.size() >= 1 && pollData.question.size() <= 200
+        && pollData.allowMultiple is bool
+        && pollData.options is list && pollData.options.size() >= 2 && pollData.options.size() <= 8
+        && pollData.options[0] is string
+        && pollData.votes is map && pollData.votes.size() <= 200;
+    }
+
+    function isValidChatAttachment(att) {
+      return att is map
+        && att.keys().hasAll(['kind', 'title', 'url'])
+        && att.keys().hasOnly(['kind', 'title', 'url'])
+        && att.kind is string && att.kind in ['image', 'file', 'link']
+        && att.title is string && att.title.size() >= 1 && att.title.size() <= 120
+        && isValidChatHttpUrl(att.url);
+    }
+
+    function isValidChatContact(c) {
+      return c is map
+        && c.keys().hasAll(['name', 'role', 'email', 'phone'])
+        && c.keys().hasOnly(['name', 'role', 'email', 'phone', 'memberId'])
+        && c.name is string && c.name.size() >= 1 && c.name.size() <= 100
+        && c.role is string && c.role.size() <= 80
+        && isOptionalEmail(c.email)
+        && c.phone is string && c.phone.size() <= 40
+        && (!('memberId' in c) || isOptionalId(c.memberId));
+    }
+
+    function isValidChatLocation(loc) {
+      return loc is map
+        && loc.keys().hasAll(['label', 'address', 'url'])
+        && loc.keys().hasOnly(['label', 'address', 'url'])
+        && loc.label is string && loc.label.size() >= 1 && loc.label.size() <= 120
+        && loc.address is string && loc.address.size() <= 240
+        && isValidChatHttpUrl(loc.url);
+    }
+
     function isValidAgencyMessage(data) {
       return data.keys().hasAll([
           'channel', 'body', 'authorName', 'authorEmail',
@@ -271,19 +319,91 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'channel', 'body', 'authorName', 'authorEmail',
-          'linkedLeadId', 'linkedOrderId', 'ownerId', 'createdAt'
+          'linkedLeadId', 'linkedOrderId', 'messageType',
+          'replyToId', 'replyToAuthor', 'replyToPreview',
+          'forwarded', 'edited', 'editedAtMs', 'pinned',
+          'reactions', 'poll', 'attachment', 'contact', 'location',
+          'ownerId', 'createdAt'
         ])
         && data.channel is string && data.channel in [
-          'general', 'projects', 'creative', 'production', 'sales', 'deals', 'automation', 'finance'
+          'general', 'projects', 'creative', 'production', 'sales', 'deals', 'automation', 'finance',
+          'founding', 'operation', 'marketing', 'ads', 'content', 'video', 'photo', 'design',
+          'surtiebhaiyo', 'surtiebhaiyo_studios'
         ]
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
         && data.authorEmail is string && data.authorEmail.size() <= 160
         && isOptionalId(data.linkedLeadId)
         && isOptionalId(data.linkedOrderId)
+        && (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'poll', 'contact', 'location', 'attachment']))
+        && (!('replyToId' in data) || isOptionalId(data.replyToId))
+        && isOptionalString(data, 'replyToAuthor', 100)
+        && isOptionalString(data, 'replyToPreview', 200)
+        && (!('forwarded' in data) || data.forwarded is bool)
+        && (!('edited' in data) || data.edited is bool)
+        && (!('editedAtMs' in data) || (data.editedAtMs is number && data.editedAtMs > 0))
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('reactions' in data) || isValidChatReactions(data.reactions))
+        && (!('poll' in data) || isValidChatPoll(data.poll))
+        && (!('attachment' in data) || isValidChatAttachment(data.attachment))
+        && (!('contact' in data) || isValidChatContact(data.contact))
+        && (!('location' in data) || isValidChatLocation(data.location))
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp;
+    }
+
+    function isValidDirectMessage(data) {
+      return data.keys().hasAll([
+          'threadId', 'body', 'authorName', 'authorEmail',
+          'recipientUid', 'recipientName', 'recipientEmail',
+          'ownerId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'threadId', 'body', 'authorName', 'authorEmail',
+          'recipientUid', 'recipientName', 'recipientEmail',
+          'linkedLeadId', 'messageType',
+          'replyToId', 'replyToAuthor', 'replyToPreview',
+          'forwarded', 'edited', 'editedAtMs', 'pinned',
+          'reactions', 'poll', 'attachment', 'contact', 'location',
+          'readByRecipient', 'readAtMs',
+          'ownerId', 'createdAt'
+        ])
+        && data.threadId is string && data.threadId.size() >= 5 && data.threadId.size() <= 128
+        && data.threadId.matches('^dm_[a-zA-Z0-9_-]{1,50}__[a-zA-Z0-9_-]{1,50}$')
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.authorEmail is string && data.authorEmail.size() <= 160
+        && isValidId(data.recipientUid)
+        && data.recipientUid != data.ownerId
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 100
+        && data.recipientEmail is string && data.recipientEmail.size() <= 160
+        && (!('linkedLeadId' in data) || isOptionalId(data.linkedLeadId))
+        && (!('messageType' in data) || (data.messageType is string && data.messageType in ['text', 'poll', 'contact', 'location', 'attachment']))
+        && (!('replyToId' in data) || isOptionalId(data.replyToId))
+        && isOptionalString(data, 'replyToAuthor', 100)
+        && isOptionalString(data, 'replyToPreview', 200)
+        && (!('forwarded' in data) || data.forwarded is bool)
+        && (!('edited' in data) || data.edited is bool)
+        && (!('editedAtMs' in data) || (data.editedAtMs is number && data.editedAtMs > 0))
+        && (!('pinned' in data) || data.pinned is bool)
+        && (!('reactions' in data) || isValidChatReactions(data.reactions))
+        && (!('poll' in data) || isValidChatPoll(data.poll))
+        && (!('attachment' in data) || isValidChatAttachment(data.attachment))
+        && (!('contact' in data) || isValidChatContact(data.contact))
+        && (!('location' in data) || isValidChatLocation(data.location))
+        && (!('readByRecipient' in data) || data.readByRecipient is bool)
+        && (!('readAtMs' in data) || (data.readAtMs is number && data.readAtMs > 0))
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFunctionalTeamList(listData) {
+      return listData is list
+        && listData.size() <= 12
+        && listData.hasOnly([
+          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
+        ]);
     }
 
     function isValidClient(data) {
@@ -414,7 +534,7 @@ service cloud.firestore {
           'hourlyRate', 'weeklyCapacityHours', 'active', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'email', 'role', 'department', 'employmentType',
+          'name', 'email', 'role', 'department', 'departments', 'employmentType',
           'hourlyRate', 'weeklyCapacityHours', 'active',
           'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
           'workMode', 'phone', 'monthlySalary', 'notes', 'permissions',
@@ -428,6 +548,7 @@ service cloud.firestore {
           'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios',
           'creative', 'strategy', 'engineering', 'accounts', 'operations'
         ]
+        && (!('departments' in data) || isValidFunctionalTeamList(data.departments))
         && data.employmentType is string && data.employmentType in ['full_time', 'part_time', 'contractor']
         && data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 100000
         && data.weeklyCapacityHours is number && data.weeklyCapacityHours >= 0 && data.weeklyCapacityHours <= 168
@@ -623,7 +744,7 @@ service cloud.firestore {
         && data.channel is string && data.channel in ['notification', 'inmail']
         && data.category is string && data.category in [
           'lead_assigned', 'activity_assigned', 'task_assigned', 'leave_update',
-          'timesheet_update', 'payroll_update', 'message', 'system'
+          'timesheet_update', 'payroll_update', 'message', 'system', 'admin_event'
         ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
@@ -973,8 +1094,45 @@ service cloud.firestore {
       allow create: if isVerified()
         && isValidId(messageId)
         && isValidAgencyMessage(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isVerified()
+        && isValidId(messageId)
+        && isValidAgencyMessage(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().channel == existing().channel
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'edited', 'editedAtMs'])
+            && incoming().edited == true
+            && incoming().editedAtMs is number && incoming().editedAtMs > 0
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions'])
+            && 'reactions' in incoming()
+            && isValidChatReactions(incoming().reactions)
+            && (
+              (!('reactions' in existing()) && incoming().reactions.keys().hasOnly([request.auth.uid]))
+              || ('reactions' in existing() && existing().reactions is map && incoming().reactions.diff(existing().reactions).affectedKeys().hasOnly([request.auth.uid]))
+            )
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned'])
+            && 'pinned' in incoming()
+            && incoming().pinned is bool
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['poll'])
+            && 'poll' in existing() && existing().poll is map
+            && 'poll' in incoming() && isValidChatPoll(incoming().poll)
+            && incoming().poll.question == existing().poll.question
+            && incoming().poll.allowMultiple == existing().poll.allowMultiple
+            && incoming().poll.options == existing().poll.options
+            && incoming().poll.votes.diff(existing().poll.votes).affectedKeys().hasOnly([request.auth.uid])
+          )
+        );
       allow delete: if isVerified() && isValidId(messageId) && existing().ownerId == request.auth.uid;
     }
 
@@ -1106,7 +1264,7 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'email', 'role', 'department', 'employmentType',
+            'name', 'email', 'role', 'department', 'departments', 'employmentType',
             'hourlyRate', 'weeklyCapacityHours', 'active',
             'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
             'workMode', 'phone', 'monthlySalary', 'notes', 'permissions', 'updatedAt'
@@ -1304,10 +1462,14 @@ service cloud.firestore {
 
     match /notifications/{notificationId} {
       allow get: if isVerified() && isValidId(notificationId) && (
-        existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid
+        existing().ownerId == request.auth.uid
+        || existing().recipientUid == request.auth.uid
+        || (existing().category == 'admin_event' && isCrmAdmin())
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || resource.data.recipientUid == request.auth.uid
+        resource.data.ownerId == request.auth.uid
+        || resource.data.recipientUid == request.auth.uid
+        || (resource.data.category == 'admin_event' && isCrmAdmin())
       );
       allow create: if isVerified()
         && isValidId(notificationId)
@@ -1319,13 +1481,19 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(notificationId)
         && isValidNotification(incoming())
-        && (existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid)
+        && (
+          existing().ownerId == request.auth.uid
+          || existing().recipientUid == request.auth.uid
+          || (existing().category == 'admin_event' && isCrmAdmin())
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
       allow delete: if isVerified() && isValidId(notificationId) && (
-        existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid
+        existing().ownerId == request.auth.uid
+        || existing().recipientUid == request.auth.uid
+        || (existing().category == 'admin_event' && isCrmAdmin())
       );
     }
 
@@ -1434,6 +1602,66 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    match /directMessages/{dmId} {
+      allow get: if isVerified() && isValidId(dmId) && (
+        existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.recipientUid == request.auth.uid
+      );
+      allow create: if isVerified()
+        && isValidId(dmId)
+        && isValidDirectMessage(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidId(dmId)
+        && (existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid)
+        && isValidDirectMessage(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().threadId == existing().threadId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'edited', 'editedAtMs'])
+            && incoming().edited == true
+            && incoming().editedAtMs is number && incoming().editedAtMs > 0
+          )
+          || (
+            existing().recipientUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByRecipient', 'readAtMs'])
+            && incoming().readByRecipient == true
+            && incoming().readAtMs is number && incoming().readAtMs > 0
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions'])
+            && 'reactions' in incoming()
+            && isValidChatReactions(incoming().reactions)
+            && (
+              (!('reactions' in existing()) && incoming().reactions.keys().hasOnly([request.auth.uid]))
+              || ('reactions' in existing() && existing().reactions is map && incoming().reactions.diff(existing().reactions).affectedKeys().hasOnly([request.auth.uid]))
+            )
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned'])
+            && 'pinned' in incoming()
+            && incoming().pinned is bool
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['poll'])
+            && 'poll' in existing() && existing().poll is map
+            && 'poll' in incoming() && isValidChatPoll(incoming().poll)
+            && incoming().poll.question == existing().poll.question
+            && incoming().poll.allowMultiple == existing().poll.allowMultiple
+            && incoming().poll.options == existing().poll.options
+            && incoming().poll.votes.diff(existing().poll.votes).affectedKeys().hasOnly([request.auth.uid])
+          )
+        );
+      allow delete: if isVerified() && isValidId(dmId) && existing().ownerId == request.auth.uid;
     }
   }
 }
