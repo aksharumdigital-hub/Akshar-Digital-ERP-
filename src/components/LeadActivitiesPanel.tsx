@@ -5,6 +5,7 @@ import {
   Clock,
   Mail,
   Pause,
+  Pencil,
   Play,
   Plus,
   Trash2,
@@ -41,10 +42,15 @@ interface LeadActivitiesPanelProps {
   assignableUsers: AssignableOption[];
   currentUserUid: string;
   currentUserName: string;
+  isCrmAdmin?: boolean;
   teamMembers?: TeamMember[];
   onCreateActivity: (
     data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     notifyAssignee: boolean
+  ) => Promise<void>;
+  onUpdateActivity?: (
+    item: LeadActivityItem,
+    data: Partial<Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => Promise<void>;
   onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
   onStartTimer: (item: LeadActivityItem) => Promise<void>;
@@ -64,7 +70,9 @@ export function LeadActivitiesPanel({
   assignableUsers,
   currentUserUid,
   currentUserName,
+  isCrmAdmin = false,
   onCreateActivity,
+  onUpdateActivity,
   onUpdateActivityStatus,
   onStartTimer,
   onStopTimer,
@@ -73,8 +81,10 @@ export function LeadActivitiesPanel({
   onConvertToOpportunity,
 }: LeadActivitiesPanelProps) {
   const [showForm, setShowForm] = useState(false);
+  const [editingItem, setEditingItem] = useState<LeadActivityItem | null>(null);
   const [title, setTitle] = useState('');
   const [activityType, setActivityType] = useState<CustomActivityType>('call');
+  const [editStatus, setEditStatus] = useState<CustomActivityStatus>('todo');
   const [assignedToUid, setAssignedToUid] = useState(lead.assignedToUid || currentUserUid);
   const [dueDate, setDueDate] = useState(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
@@ -154,20 +164,42 @@ export function LeadActivitiesPanel({
 
     setSaving(true);
     try {
-      await onCreateActivity(
-        {
+      if (editingItem && onUpdateActivity) {
+        await onUpdateActivity(editingItem, {
           ...parsed.data,
-          timerStartedAtMs: null,
-          accumulatedSeconds: 0,
-        },
-        notifyAssignee
-      );
+          status: editStatus,
+        });
+      } else {
+        await onCreateActivity(
+          {
+            ...parsed.data,
+            timerStartedAtMs: null,
+            accumulatedSeconds: 0,
+          },
+          notifyAssignee
+        );
+      }
       setTitle('');
       setNotes('');
+      setEditingItem(null);
       setShowForm(false);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save activity.');
     } finally {
       setSaving(false);
     }
+  };
+
+  const startEditItem = (item: LeadActivityItem) => {
+    setFormError(null);
+    setEditingItem(item);
+    setTitle(item.title);
+    setActivityType(item.activityType);
+    setEditStatus(item.status);
+    setAssignedToUid(item.assignedToUid || currentUserUid);
+    setDueDate(item.dueDate || '');
+    setNotes(item.notes || '');
+    setShowForm(true);
   };
 
   return (
@@ -186,7 +218,18 @@ export function LeadActivitiesPanel({
           </div>
           <button
             type="button"
-            onClick={() => setShowForm((v) => !v)}
+            onClick={() => {
+              if (showForm) {
+                setShowForm(false);
+                setEditingItem(null);
+              } else {
+                setEditingItem(null);
+                setTitle('');
+                setNotes('');
+                setFormError(null);
+                setShowForm(true);
+              }
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -228,7 +271,9 @@ export function LeadActivitiesPanel({
           onSubmit={(e) => void handleSubmit(e)}
           className="bg-white border border-[#D0D5DD] rounded-lg p-4 space-y-3"
         >
-          <p className="text-xs font-semibold text-[#0A0A0A]">Create activity for {lead.company}</p>
+          <p className="text-xs font-semibold text-[#0A0A0A]">
+            {editingItem ? `Edit activity — ${editingItem.title}` : `Create activity for ${lead.company}`}
+          </p>
           <div>
             <label htmlFor="act-title" className="block text-[11px] font-medium text-[#525866] mb-1">
               Activity title * (pick a template or type custom)
@@ -309,21 +354,45 @@ export function LeadActivitiesPanel({
                 className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
               />
             </div>
+            {editingItem && (
+              <div className="sm:col-span-2">
+                <label htmlFor="act-status" className="block text-[11px] font-medium text-[#525866] mb-1">
+                  Status
+                </label>
+                <select
+                  id="act-status"
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as CustomActivityStatus)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                >
+                  {CUSTOM_ACTIVITY_STATUSES.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
-          <label className="flex items-center gap-2 text-xs text-[#525866] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={notifyAssignee}
-              onChange={(e) => setNotifyAssignee(e.target.checked)}
-              className="rounded border-[#D0D5DD]"
-            />
-            Send in-app notification &amp; prepare email alert for assignee
-          </label>
+          {!editingItem && (
+            <label className="flex items-center gap-2 text-xs text-[#525866] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={notifyAssignee}
+                onChange={(e) => setNotifyAssignee(e.target.checked)}
+                className="rounded border-[#D0D5DD]"
+              />
+              Send in-app notification &amp; prepare email alert for assignee
+            </label>
+          )}
           {formError && <p className="text-xs text-[#DC2626]">{formError}</p>}
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                setShowForm(false);
+                setEditingItem(null);
+              }}
               className="px-3 py-1.5 text-xs font-medium text-[#0A0A0A] border border-[#D0D5DD] rounded-md hover:bg-[#F7F7F5]"
             >
               Cancel
@@ -333,7 +402,7 @@ export function LeadActivitiesPanel({
               disabled={saving}
               className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md disabled:opacity-60"
             >
-              {saving ? 'Creating...' : 'Create activity'}
+              {saving ? 'Saving...' : editingItem ? 'Save changes' : 'Create activity'}
             </button>
           </div>
         </form>
@@ -505,11 +574,23 @@ export function LeadActivitiesPanel({
                         )}
                       </button>
                     )}
-                    {item.ownerId === currentUserUid && (
+                    {onUpdateActivity && (
+                      <button
+                        type="button"
+                        onClick={() => startEditItem(item)}
+                        aria-label={`Edit activity ${item.title}`}
+                        title="Edit activity"
+                        className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {(item.ownerId === currentUserUid || isCrmAdmin) && (
                       <button
                         type="button"
                         onClick={() => onDeleteActivity(item)}
                         aria-label={`Delete activity ${item.title}`}
+                        title="Delete activity"
                         className="p-1 text-[#687080] hover:text-[#DC2626] rounded"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

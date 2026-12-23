@@ -23,6 +23,8 @@ import {
   calculatePayrollBreakdown,
   calculatePipelineSummary,
   calculateProjectStats,
+  calculateTaskCheckOutPayload,
+  calculateTaskSummary,
   calculateTeamStructureSummary,
   calculateTeamWorkload,
   calculateUserGamificationStats,
@@ -43,10 +45,16 @@ import {
   getMyDaySnapshot,
   getPermissionPreset,
   getSafeHttpUrl,
+  getTaskElapsedSeconds,
   hasModuleAccess,
+  isCrmAdminMember,
+  isCrmAdminSyncedForCaller,
+  isTaskCheckedIn,
   isTerminalInvoiceStatus,
   LEAD_ACTIVITIES,
   normalizeFunctionalTeam,
+  PRIMARY_ADMIN_EMAIL,
+  selectBestTeamMemberForUser,
   renderWorkflowTemplate,
   resolveUserPermissions,
   TIMESHEET_CSV_HEADERS,
@@ -905,8 +913,9 @@ test('calculateBiDashboardStats aggregates sales funnel, source conversion, acti
 
 test('permission helpers default unset modules to admin, enforce levels, and return presets', () => {
   const defaultPerms = resolveUserPermissions(null);
-  assert.equal(countAccessibleModules(defaultPerms), 11);
+  assert.equal(countAccessibleModules(defaultPerms), 12);
   assert.equal(hasModuleAccess(defaultPerms, 'finance', 'admin'), true);
+  assert.equal(hasModuleAccess(defaultPerms, 'tasks', 'admin'), true);
 
   const restricted = resolveUserPermissions({
     permissions: {
@@ -915,7 +924,7 @@ test('permission helpers default unset modules to admin, enforce levels, and ret
       crm: 'edit',
     },
   });
-  assert.equal(countAccessibleModules(restricted), 10);
+  assert.equal(countAccessibleModules(restricted), 11);
   assert.equal(hasModuleAccess(restricted, 'finance', 'view'), false);
   assert.equal(hasModuleAccess(restricted, 'projects', 'view'), true);
   assert.equal(hasModuleAccess(restricted, 'projects', 'edit'), false);
@@ -926,17 +935,19 @@ test('permission helpers default unset modules to admin, enforce levels, and ret
   const standardPreset = getPermissionPreset('standard');
   assert.equal(standardPreset.finance, 'none');
   assert.equal(standardPreset.projects, 'edit');
+  assert.equal(standardPreset.tasks, 'edit');
   assert.equal(standardPreset.bi, 'view');
-  assert.equal(countAccessibleModules(standardPreset), 10);
+  assert.equal(countAccessibleModules(standardPreset), 11);
 
   const viewerPreset = getPermissionPreset('viewer');
   assert.equal(viewerPreset.workforce, 'none');
   assert.equal(viewerPreset.finance, 'none');
   assert.equal(viewerPreset.crm, 'view');
-  assert.equal(countAccessibleModules(viewerPreset), 9);
+  assert.equal(viewerPreset.tasks, 'view');
+  assert.equal(countAccessibleModules(viewerPreset), 10);
 
   const adminPreset = getPermissionPreset('admin');
-  assert.equal(countAccessibleModules(adminPreset), 11);
+  assert.equal(countAccessibleModules(adminPreset), 12);
   assert.equal(hasModuleAccess(adminPreset, 'workforce', 'admin'), true);
 });
 
@@ -1008,6 +1019,7 @@ test('calculateUserGamificationStats computes XP, levels, attendance streak, and
 test('calculateAgencyLeaderboard filters active members and sorts descending by XP', () => {
   const members: TeamMember[] = [
     { id: 'm1', name: 'Aarav', linkedUserId: 'u1', email: 'a@akshar.test', role: 'Designer', department: 'design', employmentType: 'full_time', hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'u1' },
+    { id: 'm1-admin', name: 'Aarav Admin', linkedUserId: 'u1', email: 'a@akshar.test', role: 'Admin', department: 'founding', employmentType: 'full_time', hourlyRate: 0, weeklyCapacityHours: 40, active: true, permissions: { crm: 'admin' }, ownerId: 'u1' },
     { id: 'm2', name: 'Riya', linkedUserId: 'u2', email: 'r@akshar.test', role: 'Sales Lead', department: 'sales', employmentType: 'full_time', hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'u2' },
     { id: 'm3', name: 'Inactive User', linkedUserId: 'u3', email: 'i@akshar.test', role: 'Video', department: 'video', employmentType: 'contractor', hourlyRate: 0, weeklyCapacityHours: 20, active: false, ownerId: 'u3' },
   ];
@@ -1016,7 +1028,7 @@ test('calculateAgencyLeaderboard filters active members and sorts descending by 
     members,
     leads: [{ ownerId: 'u2', assignedToUid: 'u2', stage: 'won' }],
     activities: [],
-    attendance: [{ memberId: 'm1', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-22', status: 'present' }],
+    attendance: [{ memberId: 'm1-admin', memberUserId: 'u1', ownerId: 'u1', date: '2026-12-22', status: 'present' }],
     projects: [],
     approvals: [],
     messages: [{ ownerId: 'u3' }],
@@ -1025,9 +1037,213 @@ test('calculateAgencyLeaderboard filters active members and sorts descending by 
 
   assert.equal(board.length, 2);
   assert.equal(board[0].name, 'Riya');
+  assert.equal(board[0].memberId, 'm2');
   assert.equal(board[0].totalXp, XP_RULES.leadCreated + XP_RULES.wonDeal);
-  assert.equal(board[1].name, 'Aarav');
+  assert.equal(board[1].name, 'Aarav Admin');
+  assert.equal(board[1].memberId, 'm1-admin');
   assert.equal(board[1].totalXp, XP_RULES.checkInDay);
+});
+
+test('task check-in/check-out helpers calculate elapsed seconds, session logs, and summaries accurately', () => {
+  const startMs = Date.parse('2026-12-22T09:00:00Z');
+  const nowMs = Date.parse('2026-12-22T10:30:00Z'); // +5400s (1.5h)
+
+  const activeTask: AgencyTask = {
+    id: 't1',
+    title: 'Design social launch carousel',
+    description: '',
+    dueDate: '2026-12-22',
+    priority: 'high',
+    status: 'in_progress',
+    linkedLeadId: '',
+    linkedOrderId: '',
+    category: 'Design',
+    estimatedHours: 4,
+    checkedInAtMs: startMs,
+    accumulatedSeconds: 1800, // 0.5h previous session
+    sessionCount: 1,
+    ownerId: 'u1',
+  };
+
+  const overdueTask: AgencyTask = {
+    id: 't2',
+    title: 'Upload shoot selects',
+    description: '',
+    dueDate: '2026-12-19',
+    priority: 'medium',
+    status: 'todo',
+    linkedLeadId: '',
+    linkedOrderId: '',
+    category: 'Video & Photo',
+    estimatedHours: 2,
+    checkedInAtMs: null,
+    accumulatedSeconds: 0,
+    sessionCount: 0,
+    ownerId: 'u1',
+  };
+
+  const doneTask: AgencyTask = {
+    id: 't3',
+    title: 'Finalize invoice PDF',
+    description: '',
+    dueDate: '2026-12-18',
+    priority: 'low',
+    status: 'done',
+    linkedLeadId: '',
+    linkedOrderId: '',
+    category: 'Operations',
+    estimatedHours: 1,
+    checkedInAtMs: null,
+    accumulatedSeconds: 3600,
+    sessionCount: 2,
+    ownerId: 'u1',
+  };
+
+  assert.equal(isTaskCheckedIn(activeTask), true);
+  assert.equal(isTaskCheckedIn(overdueTask), false);
+  assert.equal(getTaskElapsedSeconds(activeTask, nowMs), 7200);
+  assert.equal(getTaskElapsedSeconds(doneTask, nowMs), 3600);
+
+  const checkout = calculateTaskCheckOutPayload(activeTask, nowMs);
+  assert.equal(checkout.deltaSeconds, 5400);
+  assert.equal(checkout.nextAccumulatedSeconds, 7200);
+  assert.equal(checkout.nextSessionCount, 2);
+  assert.equal(checkout.hours, 1.5);
+  assert.equal(checkout.date, '2026-12-22');
+
+  const summary = calculateTaskSummary([activeTask, overdueTask, doneTask], '2026-12-22', nowMs);
+  assert.equal(summary.total, 3);
+  assert.equal(summary.todo, 1);
+  assert.equal(summary.inProgress, 1);
+  assert.equal(summary.done, 1);
+  assert.equal(summary.overdue, 1);
+  assert.equal(summary.checkedInCount, 1);
+  assert.equal(summary.totalLoggedHours, 3);
+  assert.equal(summary.totalEstimatedHours, 7);
+  assert.equal(summary.totalSessions, 3);
+});
+
+test('isCrmAdminMember identifies primary admin and active CRM admin members only', () => {
+  assert.equal(isCrmAdminMember(PRIMARY_ADMIN_EMAIL, null), true);
+  assert.equal(isCrmAdminMember('AKSHARUMDIGITAL@GMAIL.COM', { active: false, permissions: { crm: 'none' } }), true);
+  assert.equal(isCrmAdminMember('emp@akshar.test', { active: true, permissions: { crm: 'admin' } }), true);
+  assert.equal(isCrmAdminMember('emp@akshar.test', { active: false, permissions: { crm: 'admin' } }), false);
+  assert.equal(isCrmAdminMember('emp@akshar.test', { active: true, permissions: { crm: 'edit' } }), false);
+  assert.equal(isCrmAdminMember('emp@akshar.test', { active: true, permissions: { crm: 'view' } }), false);
+  assert.equal(isCrmAdminMember('emp@akshar.test', { active: true }), false);
+  assert.equal(isCrmAdminMember('emp@akshar.test', null), false);
+});
+
+test('selectBestTeamMemberForUser prefers active CRM Admin profile over duplicate stale docs', () => {
+  const members = [
+    {
+      id: 'm-stale',
+      email: 'akshar@adca.test',
+      active: true,
+      linkedUserId: 'u-akshar',
+      permissions: { crm: 'edit' as const },
+    },
+    {
+      id: 'm-admin',
+      email: 'akshar@adca.test',
+      active: true,
+      linkedUserId: 'u-akshar',
+      permissions: { crm: 'admin' as const },
+    },
+    {
+      id: 'm-inactive-admin',
+      email: 'akshar@adca.test',
+      active: false,
+      linkedUserId: 'u-akshar',
+      permissions: { crm: 'admin' as const },
+    },
+  ];
+
+  // Even if preferredMemberId points to m-stale, the active CRM Admin profile must win.
+  assert.equal(
+    selectBestTeamMemberForUser(members, 'u-akshar', 'AKSHAR@ADCA.TEST', 'm-stale')?.id,
+    'm-admin'
+  );
+  // If no admin profile exists, keep preferredMemberId to avoid churning user links.
+  assert.equal(
+    selectBestTeamMemberForUser(
+      [
+        { id: 'm1', email: 'a@test.com', active: true, linkedUserId: 'u1', permissions: { crm: 'edit' as const } },
+        { id: 'm2', email: 'a@test.com', active: true, linkedUserId: 'u1', permissions: { crm: 'edit' as const } },
+      ],
+      'u1',
+      'a@test.com',
+      'm2'
+    )?.id,
+    'm2'
+  );
+  assert.equal(selectBestTeamMemberForUser(members, 'other', 'other@test.com'), null);
+});
+
+test('isCrmAdminSyncedForCaller mirrors Firestore isCrmAdmin() strictly', () => {
+  const members = [
+    { id: 'm-stale', active: true, linkedUserId: 'u-akshar', permissions: { crm: 'edit' as const } },
+    { id: 'm-admin', active: true, linkedUserId: 'u-akshar', permissions: { crm: 'admin' as const } },
+    { id: 'm-unlinked', active: true, linkedUserId: '', permissions: { crm: 'admin' as const } },
+    { id: 'm-inactive', active: false, linkedUserId: 'u-akshar', permissions: { crm: 'admin' as const } },
+  ];
+
+  // Primary admin always bypasses member link check.
+  assert.equal(
+    isCrmAdminSyncedForCaller({
+      userEmail: PRIMARY_ADMIN_EMAIL,
+      userUid: 'u-primary',
+      userMemberId: '',
+      members: [],
+    }),
+    true
+  );
+  // Non-primary admin requires userMemberId pointing to an active, linked CRM Admin doc.
+  assert.equal(
+    isCrmAdminSyncedForCaller({
+      userEmail: 'akshar@adca.test',
+      userUid: 'u-akshar',
+      userMemberId: 'm-admin',
+      members,
+    }),
+    true
+  );
+  assert.equal(
+    isCrmAdminSyncedForCaller({
+      userEmail: 'akshar@adca.test',
+      userUid: 'u-akshar',
+      userMemberId: 'm-stale',
+      members,
+    }),
+    false
+  );
+  assert.equal(
+    isCrmAdminSyncedForCaller({
+      userEmail: 'akshar@adca.test',
+      userUid: 'u-akshar',
+      userMemberId: 'm-unlinked',
+      members,
+    }),
+    false
+  );
+  assert.equal(
+    isCrmAdminSyncedForCaller({
+      userEmail: 'akshar@adca.test',
+      userUid: 'u-akshar',
+      userMemberId: 'm-inactive',
+      members,
+    }),
+    false
+  );
+  assert.equal(
+    isCrmAdminSyncedForCaller({
+      userEmail: 'akshar@adca.test',
+      userUid: 'u-akshar',
+      userMemberId: '',
+      members,
+    }),
+    false
+  );
 });
 
 

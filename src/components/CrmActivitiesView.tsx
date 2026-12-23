@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   Clock,
+  History,
   Mail,
   Pause,
+  Pencil,
   Play,
   Plus,
   Search,
@@ -19,7 +21,9 @@ import {
   LEAD_ACTIVITIES,
 } from '../lib/domain';
 import { leadActivityItemInputSchema } from '../lib/validation';
+import { CrmHistoryTimeline } from './CrmHistoryTimeline';
 import type {
+  CrmHistoryEntry,
   CustomActivityStatus,
   CustomActivityType,
   Lead,
@@ -35,12 +39,18 @@ interface AssignableOption {
 interface CrmActivitiesViewProps {
   leads: Lead[];
   activities: LeadActivityItem[];
+  crmHistory?: CrmHistoryEntry[];
   assignableUsers: AssignableOption[];
   currentUserUid: string;
   currentUserName: string;
+  isCrmAdmin?: boolean;
   onCreateActivity: (
     data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     notifyAssignee: boolean
+  ) => Promise<void>;
+  onUpdateActivity?: (
+    item: LeadActivityItem,
+    data: Partial<Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => Promise<void>;
   onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
   onStartTimer: (item: LeadActivityItem) => Promise<void>;
@@ -51,24 +61,30 @@ interface CrmActivitiesViewProps {
 export function CrmActivitiesView({
   leads,
   activities,
+  crmHistory = [],
   assignableUsers,
   currentUserUid,
   currentUserName,
+  isCrmAdmin = false,
   onCreateActivity,
+  onUpdateActivity,
   onUpdateActivityStatus,
   onStartTimer,
   onStopTimer,
   onDeleteActivity,
 }: CrmActivitiesViewProps) {
   const todayIso = new Date().toISOString().slice(0, 10);
+  const [viewTab, setViewTab] = useState<'list' | 'history'>('list');
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'running'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | CustomActivityStatus>('all');
   const [assigneeFilter, setAssigneeFilter] = useState('all');
   const [showModal, setShowModal] = useState(false);
+  const [editingActivity, setEditingActivity] = useState<LeadActivityItem | null>(null);
   const [leadId, setLeadId] = useState('');
   const [title, setTitle] = useState('');
   const [activityType, setActivityType] = useState<CustomActivityType>('call');
+  const [status, setStatus] = useState<CustomActivityStatus>('todo');
   const [assignedToUid, setAssignedToUid] = useState(currentUserUid);
   const [dueDate, setDueDate] = useState(todayIso);
   const [notes, setNotes] = useState('');
@@ -122,26 +138,52 @@ export function CrmActivitiesView({
 
   const openCreate = () => {
     setFormError(null);
+    setEditingActivity(null);
     setLeadId(leads[0]?.id || '');
     setTitle('');
+    setActivityType('call');
+    setStatus('todo');
     setNotes('');
     setDueDate(todayIso);
     setAssignedToUid(currentUserUid);
     setShowModal(true);
   };
 
-  const handleCreate = async (e: FormEvent) => {
+  const openEdit = (item: LeadActivityItem) => {
+    setFormError(null);
+    setEditingActivity(item);
+    setLeadId(item.leadId);
+    setTitle(item.title);
+    setActivityType(item.activityType);
+    setStatus(item.status);
+    setNotes(item.notes || '');
+    setDueDate(item.dueDate || '');
+    setAssignedToUid(item.assignedToUid || currentUserUid);
+    setShowModal(true);
+  };
+
+  const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const parentLead = leads.find((l) => l.id === leadId);
+    const parentLead =
+      leads.find((l) => l.id === leadId) ??
+      (editingActivity
+        ? {
+            id: editingActivity.leadId,
+            leadCode: editingActivity.leadCode || '',
+            company: editingActivity.company,
+            title: editingActivity.leadTitle,
+            businessUnit: editingActivity.businessUnit ?? 'ADCA',
+          }
+        : undefined);
     if (!parentLead) {
       setFormError('Select a lead to attach this activity to.');
       return;
     }
     const assignee = assignableUsers.find((u) => u.uid === assignedToUid) ?? {
-      uid: currentUserUid,
-      name: currentUserName,
-      email: '',
+      uid: editingActivity?.assignedToUid || currentUserUid,
+      name: editingActivity?.assignedToName || currentUserName,
+      email: editingActivity?.assignedToEmail || '',
     };
     const parsed = leadActivityItemInputSchema.safeParse({
       leadId: parentLead.id,
@@ -150,7 +192,7 @@ export function CrmActivitiesView({
       leadTitle: parentLead.title,
       title,
       activityType,
-      status: 'todo',
+      status: editingActivity ? status : 'todo',
       assignedToUid: assignee.uid,
       assignedToName: assignee.name,
       assignedToEmail: assignee.email,
@@ -164,15 +206,20 @@ export function CrmActivitiesView({
     }
     setSaving(true);
     try {
-      await onCreateActivity(
-        {
-          ...parsed.data,
-          timerStartedAtMs: null,
-          accumulatedSeconds: 0,
-        },
-        notifyAssignee
-      );
+      if (editingActivity && onUpdateActivity) {
+        await onUpdateActivity(editingActivity, parsed.data);
+      } else {
+        await onCreateActivity(
+          {
+            ...parsed.data,
+            timerStartedAtMs: null,
+            accumulatedSeconds: 0,
+          },
+          notifyAssignee
+        );
+      }
       setShowModal(false);
+      setEditingActivity(null);
     } finally {
       setSaving(false);
     }
@@ -189,15 +236,40 @@ export function CrmActivitiesView({
             Custom lead activities assigned across users — stopping a timer automatically logs to Timesheets.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          disabled={leads.length === 0}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap disabled:opacity-50 self-start md:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          New activity
-        </button>
+        <div className="flex items-center gap-2 self-start md:self-auto">
+          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md">
+            <button
+              type="button"
+              onClick={() => setViewTab('list')}
+              className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                viewTab === 'list' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              Activities ({activities.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab('history')}
+              className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                viewTab === 'history'
+                  ? 'bg-[#0A0A0A] text-[#FECD04]'
+                  : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              History ({crmHistory.filter((h) => h.entityType === 'activity').length})
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={openCreate}
+            disabled={leads.length === 0}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+          >
+            <Plus className="w-4 h-4" />
+            New activity
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -228,8 +300,18 @@ export function CrmActivitiesView({
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
+      {viewTab === 'history' ? (
+        <CrmHistoryTimeline
+          entries={crmHistory}
+          showFilterBar
+          defaultEntityFilter="activity"
+          emptyTitle="No activity history yet"
+          emptyDescription="Create, edit, reassign, complete, delete, or log a timer on any activity to see its history."
+        />
+      ) : (
+        <>
+          {/* Filters */}
+          <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
         <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md">
           {(
             [
@@ -355,26 +437,66 @@ export function CrmActivitiesView({
                       </p>
                     </td>
                     <td className="py-3 px-4 text-xs text-[#0A0A0A]">
-                      {item.assignedToName || 'Unassigned'}
-                      {mailtoUrl && (
-                        <a
-                          href={mailtoUrl}
-                          title={`Email ${item.assignedToName}`}
-                          className="ml-1.5 inline-flex align-middle text-[#687080] hover:text-[#0A0A0A]"
-                        >
-                          <Mail className="w-3.5 h-3.5" />
-                        </a>
-                      )}
+                      <div className="inline-flex items-center gap-1">
+                        {onUpdateActivity ? (
+                          <select
+                            aria-label={`Assignee for ${item.title}`}
+                            value={item.assignedToUid}
+                            onChange={(e) => {
+                              const found = assignableUsers.find((u) => u.uid === e.target.value);
+                              if (found) {
+                                void onUpdateActivity(item, {
+                                  assignedToUid: found.uid,
+                                  assignedToName: found.name,
+                                  assignedToEmail: found.email,
+                                });
+                              }
+                            }}
+                            className="text-xs text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded px-1.5 py-1 max-w-[140px] truncate"
+                          >
+                            {assignableUsers.map((u) => (
+                              <option key={u.uid} value={u.uid}>
+                                {u.name}
+                              </option>
+                            ))}
+                            {!assignableUsers.some((u) => u.uid === item.assignedToUid) && (
+                              <option value={item.assignedToUid}>
+                                {item.assignedToName || 'Assigned'}
+                              </option>
+                            )}
+                          </select>
+                        ) : (
+                          <span>{item.assignedToName || 'Unassigned'}</span>
+                        )}
+                        {mailtoUrl && (
+                          <a
+                            href={mailtoUrl}
+                            title={`Email ${item.assignedToName}`}
+                            className="inline-flex align-middle text-[#687080] hover:text-[#0A0A0A]"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-[#525866] tabular-nums">
                       {item.dueDate || '—'}
                     </td>
                     <td className="py-3 px-4">
-                      <span
-                        className={`px-2 py-0.5 text-[11px] font-semibold rounded ${statusMeta.bgClass} ${statusMeta.textClass}`}
+                      <select
+                        aria-label={`Status for ${item.title}`}
+                        value={item.status}
+                        onChange={(e) =>
+                          void onUpdateActivityStatus(item, e.target.value as CustomActivityStatus)
+                        }
+                        className={`px-2 py-0.5 text-[11px] font-semibold rounded border-0 cursor-pointer ${statusMeta.bgClass} ${statusMeta.textClass}`}
                       >
-                        {statusMeta.label}
-                      </span>
+                        {CUSTOM_ACTIVITY_STATUSES.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <div className="inline-flex items-center gap-2">
@@ -404,13 +526,14 @@ export function CrmActivitiesView({
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() =>
                             void onUpdateActivityStatus(item, isDone ? 'todo' : 'done')
                           }
                           aria-label={isDone ? 'Mark pending' : 'Mark done'}
+                          title={isDone ? 'Reopen activity' : 'Mark complete'}
                           className={`p-1.5 rounded border ${
                             isDone
                               ? 'bg-[#16A34A] border-[#16A34A] text-white'
@@ -419,14 +542,26 @@ export function CrmActivitiesView({
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>
-                        {item.ownerId === currentUserUid && (
+                        {onUpdateActivity && (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(item)}
+                            aria-label={`Edit ${item.title}`}
+                            title="Edit activity"
+                            className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {(item.ownerId === currentUserUid || isCrmAdmin) && (
                           <button
                             type="button"
                             onClick={() => onDeleteActivity(item)}
                             aria-label={`Delete ${item.title}`}
+                            title="Delete activity"
                             className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
@@ -438,6 +573,8 @@ export function CrmActivitiesView({
           </table>
         </div>
       )}
+        </>
+      )}
 
       {/* Create Activity Modal */}
       {showModal && (
@@ -448,23 +585,32 @@ export function CrmActivitiesView({
         >
           <div className="w-full max-w-lg bg-white border border-[#E5E5E2] rounded-lg p-6">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E2]">
-              <h2 className="text-base font-semibold text-[#0A0A0A]">New lead activity</h2>
+              <h2 className="text-base font-semibold text-[#0A0A0A]">
+                {editingActivity ? 'Edit activity' : 'New lead activity'}
+              </h2>
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => {
+                  setShowModal(false);
+                  setEditingActivity(null);
+                }}
                 className="p-1 text-[#687080] hover:text-[#0A0A0A]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={(e) => void handleCreate(e)} className="mt-4 space-y-3.5">
+            <form onSubmit={(e) => void handleSave(e)} className="mt-4 space-y-3.5">
               <div>
                 <label className="block text-xs font-medium text-[#525866] mb-1">Lead *</label>
                 <select
                   value={leadId}
+                  disabled={Boolean(editingActivity)}
                   onChange={(e) => setLeadId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md disabled:bg-[#F7F7F5]"
                 >
+                  {editingActivity && !leads.some((l) => l.id === editingActivity.leadId) && (
+                    <option value={editingActivity.leadId}>{editingActivity.company}</option>
+                  )}
                   {leads.map((l) => (
                     <option key={l.id} value={l.id}>
                       {l.company} {l.leadCode ? `(${l.leadCode})` : ''}
@@ -538,19 +684,40 @@ export function CrmActivitiesView({
                   className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
                 />
               </div>
-              <label className="flex items-center gap-2 text-xs text-[#525866]">
-                <input
-                  type="checkbox"
-                  checked={notifyAssignee}
-                  onChange={(e) => setNotifyAssignee(e.target.checked)}
-                />
-                Notify assignee in-app (and prepare email alert)
-              </label>
+              {editingActivity && (
+                <div>
+                  <label className="block text-xs font-medium text-[#525866] mb-1">Status</label>
+                  <select
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as CustomActivityStatus)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
+                  >
+                    {CUSTOM_ACTIVITY_STATUSES.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {!editingActivity && (
+                <label className="flex items-center gap-2 text-xs text-[#525866]">
+                  <input
+                    type="checkbox"
+                    checked={notifyAssignee}
+                    onChange={(e) => setNotifyAssignee(e.target.checked)}
+                  />
+                  Notify assignee in-app (and prepare email alert)
+                </label>
+              )}
               {formError && <p className="text-xs text-[#DC2626]">{formError}</p>}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={() => {
+                    setShowModal(false);
+                    setEditingActivity(null);
+                  }}
                   className="px-4 py-2 text-sm border border-[#D0D5DD] rounded-md"
                 >
                   Cancel
@@ -560,7 +727,7 @@ export function CrmActivitiesView({
                   disabled={saving}
                   className="px-4 py-2 text-sm font-semibold text-white bg-[#0A0A0A] rounded-md disabled:opacity-60"
                 >
-                  {saving ? 'Saving...' : 'Create activity'}
+                  {saving ? 'Saving...' : editingActivity ? 'Save changes' : 'Create activity'}
                 </button>
               </div>
             </form>

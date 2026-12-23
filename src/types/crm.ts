@@ -112,6 +112,18 @@ export interface AgencyTask {
   status: TaskStatus;
   linkedLeadId: string;
   linkedOrderId: string;
+  linkedProjectId?: string;
+  assignedToUid?: string;
+  assignedToName?: string;
+  assignedToEmail?: string;
+  estimatedHours?: number;
+  checkedInAtMs?: number | null;
+  checkedInByUid?: string;
+  checkedInByName?: string;
+  accumulatedSeconds?: number;
+  sessionCount?: number;
+  lastCheckInTime?: string;
+  lastCheckOutTime?: string;
   category: string;
   businessUnit?: BusinessUnit;
   functionalTeam?: FunctionalTeam;
@@ -358,6 +370,7 @@ export type ErpPermissionModule =
   | 'my_day'
   | 'bi'
   | 'crm'
+  | 'tasks'
   | 'projects'
   | 'discussions'
   | 'clients'
@@ -531,6 +544,7 @@ export type NotificationChannel = 'notification' | 'inmail';
 export type NotificationCategory =
   | 'lead_assigned'
   | 'activity_assigned'
+  | 'task_assigned'
   | 'leave_update'
   | 'timesheet_update'
   | 'payroll_update'
@@ -559,7 +573,7 @@ export interface AppNotification {
 
 // --- Check-In / Check-Out & Timesheets ---
 
-export type TimesheetSource = 'shift' | 'activity_timer' | 'manual';
+export type TimesheetSource = 'shift' | 'activity_timer' | 'task_timer' | 'manual';
 export type TimesheetStatus = 'open' | 'submitted' | 'approved' | 'rejected';
 
 export interface TimesheetEntry {
@@ -651,6 +665,7 @@ export type AppModuleId =
   | 'my-day'
   | 'bi'
   | 'crm'
+  | 'tasks'
   | 'workforce'
   | 'notifications'
   | 'discussions'
@@ -665,3 +680,34 @@ export type AppModuleId =
   | 'messages'
   | 'meetings'
   | 'workspace';
+
+export type CrmHistoryEntityType = 'lead' | 'opportunity' | 'activity';
+
+export type CrmHistoryAction =
+  | 'created'
+  | 'updated'
+  | 'stage_changed'
+  | 'converted'
+  | 'reassigned'
+  | 'status_changed'
+  | 'timer_started'
+  | 'timer_stopped'
+  | 'deleted';
+
+export interface CrmHistoryEntry {
+  id: string;
+  entityType: CrmHistoryEntityType;
+  entityId: string;
+  leadId: string;
+  entityLabel: string;
+  action: CrmHistoryAction;
+  summary: string;
+  actorUid: string;
+  actorName: string;
+  actorEmail: string;
+  assignedToUid: string;
+  businessUnit?: BusinessUnit;
+  ownerId: string;
+  createdAt?: unknown;
+}
+

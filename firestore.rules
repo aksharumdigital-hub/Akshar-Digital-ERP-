@@ -25,6 +25,37 @@ service cloud.firestore {
       return isSignedIn();
     }
 
+    function isPrimaryAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'aksharumdigital@gmail.com';
+    }
+
+    function callerMemberId() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId is string
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId
+        : '';
+    }
+
+    function hasCrmAdminPermission(data) {
+      return 'permissions' in data
+        && data.permissions is map
+        && 'crm' in data.permissions
+        && data.permissions.crm == 'admin';
+    }
+
+    function isCrmAdmin() {
+      return isPrimaryAdmin() || (
+        isVerified()
+        && callerMemberId() != ''
+        && exists(/databases/$(database)/documents/teamMembers/$(callerMemberId()))
+        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.linkedUserId == request.auth.uid
+        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.active == true
+        && hasCrmAdminPermission(get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data)
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -152,7 +183,11 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'title', 'description', 'dueDate', 'priority', 'status',
-          'linkedLeadId', 'linkedOrderId', 'category', 'businessUnit', 'functionalTeam', 'ownerId', 'createdAt', 'updatedAt'
+          'linkedLeadId', 'linkedOrderId', 'linkedProjectId',
+          'assignedToUid', 'assignedToName', 'assignedToEmail',
+          'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+          'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+          'category', 'businessUnit', 'functionalTeam', 'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.description is string && data.description.size() <= 1200
@@ -161,11 +196,22 @@ service cloud.firestore {
         && data.status is string && data.status in ['todo', 'in_progress', 'done']
         && isOptionalId(data.linkedLeadId)
         && isOptionalId(data.linkedOrderId)
+        && (!('linkedProjectId' in data) || isOptionalId(data.linkedProjectId))
+        && (!('assignedToUid' in data) || isOptionalId(data.assignedToUid))
+        && isOptionalString(data, 'assignedToName', 100)
+        && (!('assignedToEmail' in data) || isOptionalEmail(data.assignedToEmail))
+        && (!('estimatedHours' in data) || (data.estimatedHours is number && data.estimatedHours >= 0 && data.estimatedHours <= 1000))
+        && (!('checkedInAtMs' in data) || data.checkedInAtMs == null || (data.checkedInAtMs is number && data.checkedInAtMs > 0))
+        && (!('checkedInByUid' in data) || isOptionalId(data.checkedInByUid))
+        && isOptionalString(data, 'checkedInByName', 100)
+        && (!('accumulatedSeconds' in data) || (data.accumulatedSeconds is number && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 36000000))
+        && (!('sessionCount' in data) || (data.sessionCount is number && data.sessionCount >= 0 && data.sessionCount <= 100000))
+        && isOptionalString(data, 'lastCheckInTime', 16)
+        && isOptionalString(data, 'lastCheckOutTime', 16)
         && data.category is string && data.category.size() <= 40
         && isOptionalBusinessUnit(data)
         && isOptionalFunctionalTeam(data)
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -356,8 +402,8 @@ service cloud.firestore {
     }
 
     function isValidPermissionsMap(mapData) {
-      return mapData is map && mapData.size() <= 11 && mapData.keys().hasOnly([
-        'my_day', 'bi', 'crm', 'projects', 'discussions', 'clients',
+      return mapData is map && mapData.size() <= 12 && mapData.keys().hasOnly([
+        'my_day', 'bi', 'crm', 'tasks', 'projects', 'discussions', 'clients',
         'finance', 'approvals', 'rewards', 'notifications', 'workforce'
       ]);
     }
@@ -576,7 +622,7 @@ service cloud.firestore {
         ])
         && data.channel is string && data.channel in ['notification', 'inmail']
         && data.category is string && data.category in [
-          'lead_assigned', 'activity_assigned', 'leave_update',
+          'lead_assigned', 'activity_assigned', 'task_assigned', 'leave_update',
           'timesheet_update', 'payroll_update', 'message', 'system'
         ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
@@ -614,7 +660,7 @@ service cloud.firestore {
         && isValidId(data.memberId)
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
         && data.date is string && data.date.size() >= 1 && data.date.size() <= 32
-        && data.source is string && data.source in ['shift', 'activity_timer', 'manual']
+        && data.source is string && data.source in ['shift', 'activity_timer', 'task_timer', 'manual']
         && data.workMode is string && data.workMode in ['office', 'remote', 'hybrid']
         && data.checkInIso is string && data.checkInIso.size() <= 40
         && data.checkOutIso is string && data.checkOutIso.size() <= 40
@@ -718,16 +764,48 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCrmHistory(data) {
+      return data.keys().hasAll([
+          'entityType', 'entityId', 'leadId', 'entityLabel', 'action', 'summary',
+          'actorUid', 'actorName', 'actorEmail', 'assignedToUid', 'ownerId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'entityType', 'entityId', 'leadId', 'entityLabel', 'action', 'summary',
+          'actorUid', 'actorName', 'actorEmail', 'assignedToUid', 'businessUnit',
+          'ownerId', 'createdAt'
+        ])
+        && data.entityType is string && data.entityType in ['lead', 'opportunity', 'activity']
+        && isValidId(data.entityId)
+        && isOptionalId(data.leadId)
+        && data.entityLabel is string && data.entityLabel.size() >= 1 && data.entityLabel.size() <= 160
+        && data.action is string && data.action in [
+          'created', 'updated', 'stage_changed', 'converted', 'reassigned',
+          'status_changed', 'timer_started', 'timer_stopped', 'deleted'
+        ]
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && isOptionalEmail(data.actorEmail)
+        && isOptionalId(data.assignedToUid)
+        && isOptionalBusinessUnit(data)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /leads/{leadId} {
       allow get: if isVerified() && isValidId(leadId) && (
         existing().ownerId == request.auth.uid
         || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+        || isCrmAdmin()
       );
       allow list: if isVerified() && (
         resource.data.ownerId == request.auth.uid
         || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
+        || isCrmAdmin()
       );
       allow create: if isVerified()
         && isValidId(leadId)
@@ -738,7 +816,11 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(leadId)
         && isValidLead(incoming())
-        && (existing().ownerId == request.auth.uid || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid))
+        && (
+          existing().ownerId == request.auth.uid
+          || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+          || isCrmAdmin()
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -755,7 +837,9 @@ service cloud.firestore {
             'socialLn', 'convertedAt', 'activities', 'activityDates', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(leadId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(leadId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /salesOrders/{orderId} {
@@ -787,25 +871,39 @@ service cloud.firestore {
     }
 
     match /tasks/{taskId} {
-      allow get: if isVerified() && isValidId(taskId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(taskId);
+      allow list: if isVerified();
       allow create: if isVerified()
         && isValidId(taskId)
         && isValidTask(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(taskId)
         && isValidTask(incoming())
-        && existing().ownerId == request.auth.uid
+        && (
+          existing().ownerId == request.auth.uid
+          || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+          || ('checkedInByUid' in existing() && existing().checkedInByUid == request.auth.uid)
+          || (!('assignedToUid' in existing()) || existing().assignedToUid == '')
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+            'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'dueDate', 'priority', 'status',
-            'linkedLeadId', 'linkedOrderId', 'category', 'businessUnit', 'functionalTeam', 'updatedAt'
+            'linkedLeadId', 'linkedOrderId', 'linkedProjectId',
+            'assignedToUid', 'assignedToName', 'assignedToEmail',
+            'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+            'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+            'category', 'businessUnit', 'functionalTeam', 'updatedAt'
           ])
         );
       allow delete: if isVerified() && isValidId(taskId) && existing().ownerId == request.auth.uid;
@@ -972,15 +1070,19 @@ service cloud.firestore {
         && isValidId(memberId)
         && isValidTeamMember(incoming())
         && incoming().ownerId == request.auth.uid
+        && (!hasCrmAdminPermission(incoming()) || isPrimaryAdmin() || isCrmAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(memberId)
         && isValidTeamMember(incoming())
-        && isTeamMemberEditableByCaller(existing())
+        && (isTeamMemberEditableByCaller(existing()) || isCrmAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (
+          (isPrimaryAdmin() || isCrmAdmin() || !incoming().diff(existing()).affectedKeys().hasAny(['permissions']))
+        )
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt'])
@@ -992,7 +1094,9 @@ service cloud.firestore {
             'workMode', 'phone', 'monthlySalary', 'notes', 'permissions', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(memberId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(memberId) && (
+        existing().ownerId == request.auth.uid || isPrimaryAdmin()
+      );
     }
 
     match /approvals/{approvalId} {
@@ -1083,24 +1187,59 @@ service cloud.firestore {
         && uid == request.auth.uid
         && isValidWorkspaceUser(incoming())
         && incoming().uid == request.auth.uid
+        && (
+          incoming().memberId == ''
+          || isPrimaryAdmin()
+          || (
+            exists(/databases/$(database)/documents/teamMembers/$(incoming().memberId))
+            && (
+              get(/databases/$(database)/documents/teamMembers/$(incoming().memberId)).data.ownerId == request.auth.uid
+              || get(/databases/$(database)/documents/teamMembers/$(incoming().memberId)).data.linkedUserId == request.auth.uid
+            )
+          )
+        )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(uid)
-        && uid == request.auth.uid
         && isValidWorkspaceUser(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            uid == request.auth.uid
+            && (
+              incoming().memberId == existing().memberId
+              || existing().memberId == ''
+              || isPrimaryAdmin()
+              || (
+                incoming().memberId != ''
+                && isValidId(incoming().memberId)
+                && exists(/databases/$(database)/documents/teamMembers/$(incoming().memberId))
+                && get(/databases/$(database)/documents/teamMembers/$(incoming().memberId)).data.linkedUserId == request.auth.uid
+                && get(/databases/$(database)/documents/teamMembers/$(incoming().memberId)).data.active == true
+              )
+            )
+          )
+          || (
+            isPrimaryAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'updatedAt'])
+          )
+        );
       allow delete: if false;
     }
 
     match /leadActivities/{activityId} {
       allow get: if isVerified() && isValidId(activityId) && (
-        existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid
+        existing().ownerId == request.auth.uid
+        || existing().assignedToUid == request.auth.uid
+        || isCrmAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || resource.data.assignedToUid == request.auth.uid
+        resource.data.ownerId == request.auth.uid
+        || resource.data.assignedToUid == request.auth.uid
+        || isCrmAdmin()
       );
       allow create: if isVerified()
         && isValidId(activityId)
@@ -1111,11 +1250,38 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(activityId)
         && isValidLeadActivityItem(incoming())
-        && (existing().ownerId == request.auth.uid || existing().assignedToUid == request.auth.uid)
+        && (
+          existing().ownerId == request.auth.uid
+          || existing().assignedToUid == request.auth.uid
+          || isCrmAdmin()
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isVerified() && isValidId(activityId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(activityId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+    }
+
+    match /crmHistory/{historyId} {
+      allow get: if isVerified() && isValidId(historyId) && (
+        existing().ownerId == request.auth.uid
+        || existing().actorUid == request.auth.uid
+        || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+        || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || resource.data.actorUid == request.auth.uid
+        || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
+        || isCrmAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(historyId)
+        && isValidCrmHistory(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
 
     match /notifications/{notificationId} {

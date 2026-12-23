@@ -14,7 +14,9 @@ import {
   Columns3,
   Download,
   ExternalLink,
+  History,
   List,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -37,8 +39,10 @@ import {
 } from '../lib/domain';
 import { leadInputSchema } from '../lib/validation';
 import { LeadActivitiesPanel } from './LeadActivitiesPanel';
+import { CrmHistoryTimeline } from './CrmHistoryTimeline';
 import type {
   BusinessUnit,
+  CrmHistoryEntry,
   CustomActivityStatus,
   Lead,
   LeadActivityItem,
@@ -57,9 +61,11 @@ interface CrmModuleProps {
   leads: Lead[];
   allLeads?: Lead[];
   leadActivities: LeadActivityItem[];
+  crmHistory?: CrmHistoryEntry[];
   assignableUsers: AssignableUserOption[];
   currentUserUid: string;
   currentUserName: string;
+  isCrmAdmin?: boolean;
   activeView: 'leads' | 'opportunities';
   onChangeView: (view: 'leads' | 'opportunities') => void;
   defaultUnit?: BusinessUnit;
@@ -80,6 +86,10 @@ interface CrmModuleProps {
   onCreateActivity: (
     data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     notifyAssignee: boolean
+  ) => Promise<void>;
+  onUpdateActivity?: (
+    item: LeadActivityItem,
+    data: Partial<Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => Promise<void>;
   onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
   onStartTimer: (item: LeadActivityItem) => Promise<void>;
@@ -120,9 +130,11 @@ export function CrmModule({
   leads,
   allLeads,
   leadActivities,
+  crmHistory = [],
   assignableUsers,
   currentUserUid,
   currentUserName,
+  isCrmAdmin = false,
   activeView,
   onChangeView,
   defaultUnit = 'ADCA',
@@ -138,6 +150,7 @@ export function CrmModule({
   onMoveStage,
   onDeleteLead,
   onCreateActivity,
+  onUpdateActivity,
   onUpdateActivityStatus,
   onStartTimer,
   onStopTimer,
@@ -148,13 +161,14 @@ export function CrmModule({
   const section = activeView;
   const setSection = onChangeView;
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
+  const [showHistoryView, setShowHistoryView] = useState(false);
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'created'>('all');
   const [stageFilter, setStageFilter] = useState<'all' | LeadStage>('all');
   const [ownerFilter, setOwnerFilter] = useState<string>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [modalTab, setModalTab] = useState<'details' | 'online'>('details');
-  const [drawerTab, setDrawerTab] = useState<'overview' | 'activities'>('overview');
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'activities' | 'history'>('overview');
   const [editingLead, setEditingLead] = useState<Lead | null>(null);
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -311,7 +325,7 @@ export function CrmModule({
     setShowCreateModal(true);
   };
 
-  const openDrawer = (lead: Lead, tab: 'overview' | 'activities' = 'overview') => {
+  const openDrawer = (lead: Lead, tab: 'overview' | 'activities' | 'history' = 'overview') => {
     setDrawerTab(tab);
     setSelectedLead(lead);
   };
@@ -524,9 +538,28 @@ export function CrmModule({
             <option value="mine">Assigned to me</option>
             <option value="created">Created by me</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setShowHistoryView((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+              showHistoryView
+                ? 'bg-[#0A0A0A] text-[#FECD04] border-[#0A0A0A]'
+                : 'bg-white text-[#0A0A0A] border-[#D0D5DD] hover:bg-[#F7F7F5]'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            History ({crmHistory.length})
+          </button>
+
+          {isCrmAdmin && (
+            <span className="inline-flex items-center px-2.5 py-1 text-[11px] font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md whitespace-nowrap">
+              Admin · All agency leads
+            </span>
+          )}
         </div>
 
-        {section === 'opportunities' && (
+        {section === 'opportunities' && !showHistoryView && (
           <div className="inline-flex items-center p-1 bg-[#F2F4F7] rounded-md self-start lg:self-auto">
             <button
               type="button"
@@ -552,8 +585,16 @@ export function CrmModule({
         )}
       </div>
 
-      {/* LEADS SECTION */}
-      {section === 'leads' ? (
+      {/* FULL CRM HISTORY VIEW */}
+      {showHistoryView ? (
+        <CrmHistoryTimeline
+          entries={crmHistory}
+          showFilterBar
+          defaultEntityFilter={section === 'leads' ? 'lead' : 'opportunity'}
+          emptyTitle="No CRM history yet"
+          emptyDescription="Create, edit, convert, assign, or delete any lead, opportunity, or activity to start building your timeline."
+        />
+      ) : section === 'leads' ? (
         rawLeads.length === 0 ? (
           <div className="bg-white border border-[#E5E5E2] rounded-lg py-16 px-6 text-center">
             <h2 className="text-base font-semibold text-[#0A0A0A]">Capture your first lead</h2>
@@ -708,7 +749,7 @@ export function CrmModule({
                           </button>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               onClick={() => void handleConvertToOpportunity(lead)}
@@ -717,14 +758,33 @@ export function CrmModule({
                               Convert
                               <ArrowRight className="w-3 h-3" />
                             </button>
-                            {lead.ownerId === currentUserUid && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(lead)}
+                              aria-label={`Edit lead ${lead.company}`}
+                              title="Edit lead"
+                              className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openDrawer(lead, 'history')}
+                              aria-label={`History for ${lead.company}`}
+                              title="View history"
+                              className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                            </button>
+                            {(lead.ownerId === currentUserUid || isCrmAdmin) && (
                               <button
                                 type="button"
                                 onClick={() => onDeleteLead(lead)}
                                 aria-label={`Delete lead ${lead.company}`}
+                                title="Delete lead"
                                 className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
                               >
-                                <Trash2 className="w-4 h-4" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
@@ -830,7 +890,7 @@ export function CrmModule({
                                 id={`move-${lead.id}`}
                                 value={lead.stage}
                                 onChange={(e) => void onMoveStage(lead, e.target.value as LeadStage)}
-                                className="text-xs bg-transparent text-[#525866] hover:text-[#0A0A0A] focus:outline-none cursor-pointer"
+                                className="text-xs bg-transparent text-[#525866] hover:text-[#0A0A0A] focus:outline-none cursor-pointer min-w-0 flex-1 truncate"
                               >
                                 {PIPELINE_STAGES.map((st) => (
                                   <option key={st.id} value={st.id}>
@@ -838,6 +898,37 @@ export function CrmModule({
                                   </option>
                                 ))}
                               </select>
+                              <div className="inline-flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(lead)}
+                                  aria-label={`Edit opportunity ${lead.title}`}
+                                  title="Edit"
+                                  className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openDrawer(lead, 'history')}
+                                  aria-label={`History for ${lead.title}`}
+                                  title="History"
+                                  className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                >
+                                  <History className="w-3.5 h-3.5" />
+                                </button>
+                                {(lead.ownerId === currentUserUid || isCrmAdmin) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteLead(lead)}
+                                    aria-label={`Delete opportunity ${lead.title}`}
+                                    title="Delete"
+                                    className="p-1 text-[#687080] hover:text-[#DC2626] rounded"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </article>
                         );
@@ -917,17 +1008,38 @@ export function CrmModule({
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
                       {formatCurrency(lead.expectedRevenue, 'USD')}
                     </td>
-                    <td className="py-3 px-4 text-right">
-                      {lead.ownerId === currentUserUid && (
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => onDeleteLead(lead)}
-                          aria-label={`Delete opportunity ${lead.title}`}
-                          className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                          onClick={() => openEditModal(lead)}
+                          aria-label={`Edit opportunity ${lead.title}`}
+                          title="Edit opportunity"
+                          className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => openDrawer(lead, 'history')}
+                          aria-label={`History for ${lead.title}`}
+                          title="View history"
+                          className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                        </button>
+                        {(lead.ownerId === currentUserUid || isCrmAdmin) && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteLead(lead)}
+                            aria-label={`Delete opportunity ${lead.title}`}
+                            title="Delete opportunity"
+                            className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -990,7 +1102,7 @@ export function CrmModule({
             </div>
 
             {/* Drawer Tabs */}
-            <div className="mt-4 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-md">
+            <div className="mt-4 grid grid-cols-3 gap-1 p-1 bg-[#F2F2EE] rounded-md">
               <button
                 type="button"
                 onClick={() => setDrawerTab('overview')}
@@ -998,7 +1110,7 @@ export function CrmModule({
                   drawerTab === 'overview' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
                 }`}
               >
-                Details &amp; Links
+                Details
               </button>
               <button
                 type="button"
@@ -1009,10 +1121,33 @@ export function CrmModule({
               >
                 Activities ({activityStatsByLead.get(activeSelected.id)?.total ?? 0})
               </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('history')}
+                className={`py-1.5 text-xs font-semibold rounded transition-colors tabular-nums ${
+                  drawerTab === 'history' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+                }`}
+              >
+                History (
+                {
+                  crmHistory.filter(
+                    (h) => h.leadId === activeSelected.id || h.entityId === activeSelected.id
+                  ).length
+                }
+                )
+              </button>
             </div>
 
             <div className="py-5 flex-1 space-y-5">
-              {drawerTab === 'activities' ? (
+              {drawerTab === 'history' ? (
+                <CrmHistoryTimeline
+                  entries={crmHistory.filter(
+                    (h) => h.leadId === activeSelected.id || h.entityId === activeSelected.id
+                  )}
+                  emptyTitle="No history for this record yet"
+                  emptyDescription="Any edit, stage change, activity update, timer log, or assignment will show up here automatically."
+                />
+              ) : drawerTab === 'activities' ? (
                 <LeadActivitiesPanel
                   lead={activeSelected}
                   isLeadRecord={getLeadRecordType(activeSelected) === 'lead'}
@@ -1020,7 +1155,9 @@ export function CrmModule({
                   assignableUsers={assignableUsers}
                   currentUserUid={currentUserUid}
                   currentUserName={currentUserName}
+                  isCrmAdmin={isCrmAdmin}
                   onCreateActivity={onCreateActivity}
+                  onUpdateActivity={onUpdateActivity}
                   onUpdateActivityStatus={onUpdateActivityStatus}
                   onStartTimer={onStartTimer}
                   onStopTimer={onStopTimer}
@@ -1160,7 +1297,7 @@ export function CrmModule({
             </div>
 
             <div className="pt-4 border-t border-[#E5E5E2] flex items-center justify-between gap-3">
-              {activeSelected.ownerId === currentUserUid ? (
+              {(activeSelected.ownerId === currentUserUid || isCrmAdmin) ? (
                 <button
                   type="button"
                   onClick={() => {

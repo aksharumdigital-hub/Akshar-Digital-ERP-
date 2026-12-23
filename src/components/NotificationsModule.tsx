@@ -38,6 +38,7 @@ interface NotificationsModuleProps {
 const CATEGORY_LABELS: Record<NotificationCategory, string> = {
   lead_assigned: 'Lead Assigned',
   activity_assigned: 'Activity Assigned',
+  task_assigned: 'Task Assigned',
   leave_update: 'Leave Update',
   timesheet_update: 'Timesheet Update',
   payroll_update: 'Payroll Update',

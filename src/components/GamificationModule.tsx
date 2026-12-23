@@ -285,7 +285,7 @@ export function GamificationModule({
                   const isMe = row.uid === currentUserUid;
                   return (
                     <tr
-                      key={row.uid}
+                      key={row.memberId || `${row.uid}-${idx}`}
                       className={isMe ? 'bg-[#FFFDF0]' : 'hover:bg-[#FAF9F6]'}
                     >
                       <td className="py-3 px-4 font-mono font-bold text-[#0A0A0A]">

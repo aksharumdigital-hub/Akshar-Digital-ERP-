@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Download,
   Kanban,
+  ListTodo,
   LogIn,
   LogOut,
   Menu,
@@ -39,6 +40,7 @@ import { GamificationModule } from './components/GamificationModule';
 import { ClientsModule } from './components/ClientsModule';
 import { FinanceModule } from './components/FinanceModule';
 import { ApprovalsModule } from './components/ApprovalsModule';
+import { TasksModule } from './components/TasksModule';
 import {
   emailSignIn,
   emailSignUp,
@@ -53,6 +55,7 @@ import {
   createApproval,
   createAttendanceRecord,
   createClient,
+  createCrmHistoryEntry,
   createExpense,
   createHrDocument,
   createHrHoliday,
@@ -63,6 +66,7 @@ import {
   createNotification,
   createPayrollRecord,
   createProject,
+  createTask,
   createTeamMember,
   createTimesheetEntry,
   deleteAgencyMessage,
@@ -79,13 +83,17 @@ import {
   deleteNotification,
   deletePayrollRecord,
   deleteProject,
+  deleteTask,
   deleteTeamMember,
   deleteTimesheetEntry,
+  grantMemberCrmAdmin,
   markNotificationRead,
   moveLeadStage,
   subscribeCollection,
   subscribeDirectory,
   subscribeOwnerOrShared,
+  syncAllDirectoryLinks,
+  syncSelfMemberLink,
   syncUserToWorkforce,
   toggleTeamMemberActive,
   updateApprovalStatus,
@@ -99,6 +107,8 @@ import {
   updatePayrollStatus,
   updateProject,
   updateProjectStatus,
+  updateTask,
+  updateTaskStatus,
   updateTeamMember,
   updateTimesheetEntry,
   updateTimesheetStatus,
@@ -106,24 +116,32 @@ import {
 import {
   buildLeadsCsv,
   calculateAttendanceFromCheckInOut,
+  calculateTaskCheckOutPayload,
   calculateUserGamificationStats,
   formatDurationSeconds,
   getActivityElapsedSeconds,
   getFunctionalTeamMeta,
   getLeadRecordType,
+  getTaskElapsedSeconds,
   hasModuleAccess,
+  isCrmAdminSyncedForCaller,
+  isTaskCheckedIn,
   normalizeFunctionalTeam,
+  PRIMARY_ADMIN_EMAIL,
   resolveUserPermissions,
+  selectBestTeamMemberForUser,
   STAGE_LABELS,
 } from './lib/domain';
 import type {
   AgencyMessage,
+  AgencyTask,
   AppNotification,
   ApprovalItem,
   ApprovalStatus,
   AttendanceRecord,
   BusinessUnit,
   Client,
+  CrmHistoryEntry,
   CustomActivityStatus,
   ErpPermissionModule,
   Expense,
@@ -141,6 +159,7 @@ import type {
   PayrollStatus,
   Project,
   ProjectStatus,
+  TaskStatus,
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
@@ -153,6 +172,7 @@ type AppSection =
   | 'bi'
   | 'rewards'
   | 'clients'
+  | 'tasks'
   | 'projects'
   | 'approvals'
   | 'discussions'
@@ -168,6 +188,7 @@ const SECTION_TITLES: Record<AppSection, string> = {
   opportunities: 'Opportunities',
   activities: 'Activities & Timers',
   clients: 'Clients & Retainers',
+  tasks: 'Task Management',
   projects: 'Project Management',
   approvals: 'Creative Approvals',
   discussions: 'Team Discussions',
@@ -184,6 +205,7 @@ const SECTION_PERMISSION_MAP: Record<AppSection, ErpPermissionModule> = {
   opportunities: 'crm',
   activities: 'crm',
   clients: 'clients',
+  tasks: 'tasks',
   projects: 'projects',
   approvals: 'approvals',
   discussions: 'discussions',
@@ -218,6 +240,7 @@ function CrmApp() {
   // Bounded live Firestore collections (free-tier friendly, zero composite indexes needed)
   const [leads, setLeads] = useState<Lead[]>([]);
   const [leadActivities, setLeadActivities] = useState<LeadActivityItem[]>([]);
+  const [crmHistory, setCrmHistory] = useState<CrmHistoryEntry[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [timesheets, setTimesheets] = useState<TimesheetEntry[]>([]);
   const [users, setUsers] = useState<WorkspaceUser[]>([]);
@@ -228,6 +251,7 @@ function CrmApp() {
   const [hrHolidays, setHrHolidays] = useState<HrHoliday[]>([]);
   const [hrDocuments, setHrDocuments] = useState<HrDocument[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
+  const [tasks, setTasks] = useState<AgencyTask[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [agencyMessages, setAgencyMessages] = useState<AgencyMessage[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -266,15 +290,6 @@ function CrmApp() {
       showToast(`Data sync issue: ${err.message.slice(0, 120)}`, 'error');
 
     const unsubs = [
-      subscribeOwnerOrShared<Lead>('leads', uid, 'assignedToUid', setLeads, onSubError, 80),
-      subscribeOwnerOrShared<LeadActivityItem>(
-        'leadActivities',
-        uid,
-        'assignedToUid',
-        setLeadActivities,
-        onSubError,
-        80
-      ),
       subscribeOwnerOrShared<AppNotification>(
         'notifications',
         uid,
@@ -327,6 +342,7 @@ function CrmApp() {
       subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 80),
       subscribeDirectory<HrHoliday>('hrHolidays', setHrHolidays, onSubError, 80),
       subscribeCollection<Client>('clients', uid, setClients, onSubError, 80),
+      subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 80),
       subscribeDirectory<Project>('projects', setProjects, onSubError, 80),
       subscribeDirectory<AgencyMessage>('messages', setAgencyMessages, onSubError, 80),
       subscribeCollection<Invoice>('invoices', uid, setInvoices, onSubError, 80),
@@ -342,20 +358,86 @@ function CrmApp() {
   const currentUserName = user?.displayName || user?.email?.split('@')[0] || 'Agency Member';
   const currentUserEmail = (user?.email || '').trim().toLowerCase();
 
-  const linkedMember = useMemo(() => {
-    if (!user?.uid) return null;
-    const byUid = teamMembers.find((m) => m.linkedUserId === user.uid);
-    if (byUid) return byUid;
-    if (currentUserEmail) {
-      return teamMembers.find((m) => m.email.trim().toLowerCase() === currentUserEmail) || null;
-    }
-    return null;
-  }, [teamMembers, user?.uid, currentUserEmail]);
+  const currentUserDoc = useMemo(
+    () => (user?.uid ? users.find((u) => u.uid === user.uid) || null : null),
+    [users, user?.uid]
+  );
+
+  const linkedMember = useMemo(
+    () =>
+      user?.uid
+        ? selectBestTeamMemberForUser(
+            teamMembers,
+            user.uid,
+            currentUserEmail,
+            currentUserDoc?.memberId
+          )
+        : null,
+    [teamMembers, user?.uid, currentUserEmail, currentUserDoc?.memberId]
+  );
 
   const userPermissions = useMemo(
     () => resolveUserPermissions(linkedMember),
     [linkedMember]
   );
+
+  const isPrimaryAdmin = currentUserEmail === PRIMARY_ADMIN_EMAIL;
+
+  const isCrmAdmin = useMemo(
+    () =>
+      isCrmAdminSyncedForCaller({
+        userEmail: currentUserEmail,
+        userUid: user?.uid || '',
+        userMemberId: currentUserDoc?.memberId,
+        members: teamMembers,
+      }),
+    [currentUserEmail, user?.uid, currentUserDoc?.memberId, teamMembers]
+  );
+
+  const hasUnsyncedSelfAdmin = Boolean(
+    !isPrimaryAdmin &&
+      !isCrmAdmin &&
+      linkedMember &&
+      linkedMember.active &&
+      linkedMember.permissions?.crm === 'admin'
+  );
+
+  useEffect(() => {
+    if (needsAuth || !user?.uid) return;
+    const uid = user.uid;
+    const onSubError = (err: Error) =>
+      showToast(`Data sync issue: ${err.message.slice(0, 120)}`, 'error');
+
+    const unsubs = isCrmAdmin
+      ? [
+          subscribeDirectory<Lead>('leads', setLeads, onSubError, 150),
+          subscribeDirectory<LeadActivityItem>('leadActivities', setLeadActivities, onSubError, 150),
+          subscribeDirectory<CrmHistoryEntry>('crmHistory', setCrmHistory, onSubError, 150),
+        ]
+      : [
+          subscribeOwnerOrShared<Lead>('leads', uid, 'assignedToUid', setLeads, onSubError, 80),
+          subscribeOwnerOrShared<LeadActivityItem>(
+            'leadActivities',
+            uid,
+            'assignedToUid',
+            setLeadActivities,
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<CrmHistoryEntry>(
+            'crmHistory',
+            uid,
+            'assignedToUid',
+            setCrmHistory,
+            onSubError,
+            100
+          ),
+        ];
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [needsAuth, user?.uid, isCrmAdmin, showToast]);
 
   const userGamification = useMemo(() => {
     if (!user?.uid) {
@@ -444,11 +526,23 @@ function CrmApp() {
     );
   }, [leadActivities, user?.uid]);
 
+  const runningTask = useMemo(() => {
+    if (!user?.uid) return null;
+    return (
+      tasks.find(
+        (t) =>
+          isTaskCheckedIn(t) &&
+          (t.checkedInByUid === user.uid ||
+            (!t.checkedInByUid && (t.assignedToUid === user.uid || t.ownerId === user.uid)))
+      ) || null
+    );
+  }, [tasks, user?.uid]);
+
   useEffect(() => {
-    if (!openShift && !runningActivity) return;
+    if (!openShift && !runningActivity && !runningTask) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [openShift, runningActivity]);
+  }, [openShift, runningActivity, runningTask]);
 
   const shiftElapsedSeconds = useMemo(() => {
     if (!openShift?.checkInIso) return 0;
@@ -462,6 +556,11 @@ function CrmApp() {
     return getActivityElapsedSeconds(runningActivity, nowMs);
   }, [runningActivity, nowMs]);
 
+  const taskElapsedSeconds = useMemo(() => {
+    if (!runningTask) return 0;
+    return getTaskElapsedSeconds(runningTask, nowMs);
+  }, [runningTask, nowMs]);
+
   const scopedLeads = useMemo(() => {
     if (selectedUnit === 'ALL') return leads;
     return leads.filter((l) => (l.businessUnit ?? 'ADCA') === selectedUnit);
@@ -471,6 +570,11 @@ function CrmApp() {
     if (selectedUnit === 'ALL') return leadActivities;
     return leadActivities.filter((a) => (a.businessUnit ?? 'ADCA') === selectedUnit);
   }, [leadActivities, selectedUnit]);
+
+  const scopedHistory = useMemo(() => {
+    if (selectedUnit === 'ALL') return crmHistory;
+    return crmHistory.filter((h) => !h.businessUnit || h.businessUnit === selectedUnit);
+  }, [crmHistory, selectedUnit]);
 
   const leadCount = useMemo(
     () => scopedLeads.filter((l) => getLeadRecordType(l) === 'lead').length,
@@ -549,6 +653,7 @@ function CrmApp() {
     await logout();
     setLeads([]);
     setLeadActivities([]);
+    setCrmHistory([]);
     setNotifications([]);
     setTimesheets([]);
     setUsers([]);
@@ -559,6 +664,7 @@ function CrmApp() {
     setHrHolidays([]);
     setHrDocuments([]);
     setClients([]);
+    setTasks([]);
     setProjects([]);
     setAgencyMessages([]);
     setInvoices([]);
@@ -617,11 +723,44 @@ function CrmApp() {
 
   // --- CRM Lead & Opportunity Handlers ---
 
+  const logCrmHistory = useCallback(
+    async (
+      entry: Omit<
+        CrmHistoryEntry,
+        'id' | 'ownerId' | 'createdAt' | 'actorUid' | 'actorName' | 'actorEmail'
+      >
+    ) => {
+      if (!user?.uid) return;
+      try {
+        await createCrmHistoryEntry(user.uid, {
+          ...entry,
+          actorUid: user.uid,
+          actorName: linkedMember?.name || currentUserName,
+          actorEmail: currentUserEmail,
+        });
+      } catch (err) {
+        console.warn('CRM history log skipped:', err);
+      }
+    },
+    [user?.uid, linkedMember?.name, currentUserName, currentUserEmail]
+  );
+
   const handleCreateLead = async (
     data: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user) return;
     const newId = await createLead(user.uid, data);
+    const entityType = data.recordType === 'opportunity' ? 'opportunity' : 'lead';
+    void logCrmHistory({
+      entityType,
+      entityId: newId,
+      leadId: newId,
+      entityLabel: data.company,
+      action: 'created',
+      summary: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage]})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
+      assignedToUid: data.assignedToUid || '',
+      businessUnit: data.businessUnit || 'ADCA',
+    });
     if (data.assignedToUid && data.assignedToUid !== user.uid) {
       await sendSystemNotification({
         recipientUid: data.assignedToUid,
@@ -642,6 +781,73 @@ function CrmApp() {
   ) => {
     const previous = leads.find((l) => l.id === id);
     await updateLead(id, data);
+
+    const nextEntityType =
+      (data.recordType ?? (previous ? getLeadRecordType(previous) : 'lead')) === 'opportunity'
+        ? 'opportunity'
+        : 'lead';
+    const label = data.company || previous?.company || 'CRM Record';
+    const assignedToUid = data.assignedToUid ?? previous?.assignedToUid ?? '';
+    const businessUnit = data.businessUnit ?? previous?.businessUnit ?? 'ADCA';
+
+    if (data.recordType === 'opportunity' && data.convertedAt) {
+      void logCrmHistory({
+        entityType: 'opportunity',
+        entityId: id,
+        leadId: id,
+        entityLabel: label,
+        action: 'converted',
+        summary: `Converted lead "${previous?.title || data.title || label}" to Opportunity (${STAGE_LABELS[data.stage || 'qualified']}).`,
+        assignedToUid,
+        businessUnit,
+      });
+    } else if (data.recordType === 'lead' && previous && getLeadRecordType(previous) === 'opportunity') {
+      void logCrmHistory({
+        entityType: 'lead',
+        entityId: id,
+        leadId: id,
+        entityLabel: label,
+        action: 'stage_changed',
+        summary: `Moved opportunity "${previous.title}" back to Leads.`,
+        assignedToUid,
+        businessUnit,
+      });
+    } else {
+      const changed: string[] = [];
+      if (data.title && previous && data.title !== previous.title) changed.push(`title`);
+      if (data.company && previous && data.company !== previous.company) changed.push(`company`);
+      if (data.stage && previous && data.stage !== previous.stage) {
+        changed.push(`stage (${STAGE_LABELS[previous.stage]} → ${STAGE_LABELS[data.stage]})`);
+      }
+      if (
+        typeof data.expectedRevenue === 'number' &&
+        previous &&
+        data.expectedRevenue !== previous.expectedRevenue
+      ) {
+        changed.push(`value (${previous.expectedRevenue} → ${data.expectedRevenue})`);
+      }
+      if (data.leadOwner && previous && data.leadOwner !== previous.leadOwner) {
+        changed.push(`owner (${previous.leadOwner || 'Unassigned'} → ${data.leadOwner})`);
+      }
+      if (data.contactName && previous && data.contactName !== previous.contactName) changed.push('contact');
+      if (data.notes !== undefined && previous && data.notes !== previous.notes) changed.push('notes');
+      void logCrmHistory({
+        entityType: nextEntityType,
+        entityId: id,
+        leadId: id,
+        entityLabel: label,
+        action:
+          data.assignedToUid && previous && data.assignedToUid !== previous.assignedToUid
+            ? 'reassigned'
+            : 'updated',
+        summary:
+          changed.length > 0
+            ? `Updated ${changed.join(', ')}.`
+            : `Updated ${nextEntityType} details.`,
+        assignedToUid,
+        businessUnit,
+      });
+    }
 
     if (
       user &&
@@ -674,12 +880,22 @@ function CrmApp() {
   const handleMoveStage = async (lead: Lead, nextStage: LeadStage) => {
     if (!user || lead.stage === nextStage) return;
     await moveLeadStage(lead.id, nextStage);
+    void logCrmHistory({
+      entityType: getLeadRecordType(lead),
+      entityId: lead.id,
+      leadId: lead.id,
+      entityLabel: lead.company,
+      action: 'stage_changed',
+      summary: `Stage changed: ${STAGE_LABELS[lead.stage]} → ${STAGE_LABELS[nextStage]} ("${lead.title}").`,
+      assignedToUid: lead.assignedToUid || '',
+      businessUnit: lead.businessUnit || 'ADCA',
+    });
     showToast(`Moved to ${STAGE_LABELS[nextStage]}.`);
   };
 
   const handleDeleteLeadRequest = (lead: Lead) => {
-    if (!user || lead.ownerId !== user.uid) {
-      showToast('Only the creator of this record can delete it.', 'error');
+    if (!user || (lead.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the creator or a CRM Admin can delete this record.', 'error');
       return;
     }
     const isLead = getLeadRecordType(lead) === 'lead';
@@ -691,6 +907,16 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteLead(lead.id);
+          void logCrmHistory({
+            entityType: isLead ? 'lead' : 'opportunity',
+            entityId: lead.id,
+            leadId: lead.id,
+            entityLabel: lead.company,
+            action: 'deleted',
+            summary: `Deleted ${isLead ? 'lead' : 'opportunity'} "${lead.title}".`,
+            assignedToUid: lead.assignedToUid || '',
+            businessUnit: lead.businessUnit || 'ADCA',
+          });
           showToast(isLead ? 'Lead deleted.' : 'Opportunity deleted.');
         }),
     });
@@ -704,6 +930,16 @@ function CrmApp() {
   ) => {
     if (!user) return;
     const activityId = await createLeadActivity(user.uid, data);
+    void logCrmHistory({
+      entityType: 'activity',
+      entityId: activityId,
+      leadId: data.leadId,
+      entityLabel: `${data.company} · ${data.title}`,
+      action: 'created',
+      summary: `Created activity "${data.title}"${data.assignedToName ? ` · Assigned to ${data.assignedToName}` : ''}${data.dueDate ? ` · Due ${data.dueDate}` : ''}.`,
+      assignedToUid: data.assignedToUid || '',
+      businessUnit: data.businessUnit || 'ADCA',
+    });
     if (notifyAssignee && data.assignedToUid && data.assignedToUid !== user.uid) {
       await sendSystemNotification({
         recipientUid: data.assignedToUid,
@@ -719,11 +955,69 @@ function CrmApp() {
     showToast('Activity created.');
   };
 
+  const handleUpdateActivity = async (
+    item: LeadActivityItem,
+    data: Partial<Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+  ) => {
+    await updateLeadActivity(item.id, data);
+    const changes: string[] = [];
+    if (data.title && data.title !== item.title) changes.push(`title ("${data.title}")`);
+    if (data.activityType && data.activityType !== item.activityType) changes.push('type');
+    if (data.status && data.status !== item.status) {
+      changes.push(`status (${item.status.replace('_', ' ')} → ${data.status.replace('_', ' ')})`);
+    }
+    if (data.dueDate !== undefined && data.dueDate !== item.dueDate) {
+      changes.push(`due date (${data.dueDate || 'none'})`);
+    }
+    if (data.assignedToUid && data.assignedToUid !== item.assignedToUid) {
+      changes.push(`assignee (${data.assignedToName || 'updated'})`);
+    }
+    if (data.notes !== undefined && data.notes !== item.notes) changes.push('notes');
+    void logCrmHistory({
+      entityType: 'activity',
+      entityId: item.id,
+      leadId: item.leadId,
+      entityLabel: `${item.company} · ${data.title || item.title}`,
+      action:
+        data.assignedToUid && data.assignedToUid !== item.assignedToUid
+          ? 'reassigned'
+          : data.status && data.status !== item.status && changes.length === 1
+            ? 'status_changed'
+            : 'updated',
+      summary: changes.length > 0 ? `Updated ${changes.join(', ')}.` : 'Updated activity details.',
+      assignedToUid: data.assignedToUid || item.assignedToUid || '',
+      businessUnit: data.businessUnit || item.businessUnit || 'ADCA',
+    });
+    if (user && data.assignedToUid && data.assignedToUid !== item.assignedToUid && data.assignedToUid !== user.uid) {
+      await sendSystemNotification({
+        recipientUid: data.assignedToUid,
+        recipientName: data.assignedToName || 'Team Member',
+        recipientEmail: data.assignedToEmail || '',
+        category: 'activity_assigned',
+        title: `Activity reassigned: ${data.title || item.title}`,
+        body: `${currentUserName} reassigned "${data.title || item.title}" (${item.company}) to you.`,
+        linkedLeadId: item.leadId,
+        linkedActivityId: item.id,
+      });
+    }
+    showToast('Activity updated.');
+  };
+
   const handleUpdateActivityStatus = async (
     item: LeadActivityItem,
     status: CustomActivityStatus
   ) => {
     await updateLeadActivity(item.id, { status });
+    void logCrmHistory({
+      entityType: 'activity',
+      entityId: item.id,
+      leadId: item.leadId,
+      entityLabel: `${item.company} · ${item.title}`,
+      action: 'status_changed',
+      summary: `Status changed: ${item.status.replace('_', ' ')} → ${status.replace('_', ' ')}.`,
+      assignedToUid: item.assignedToUid || '',
+      businessUnit: item.businessUnit || 'ADCA',
+    });
     showToast(`Activity marked ${status.replace('_', ' ')}.`);
   };
 
@@ -735,6 +1029,16 @@ function CrmApp() {
       assignedToUid: assignee.uid,
       assignedToName: assignee.name,
       assignedToEmail: assignee.email,
+    });
+    void logCrmHistory({
+      entityType: 'activity',
+      entityId: item.id,
+      leadId: item.leadId,
+      entityLabel: `${item.company} · ${item.title}`,
+      action: 'reassigned',
+      summary: `Reassigned from ${item.assignedToName || 'Unassigned'} to ${assignee.name}.`,
+      assignedToUid: assignee.uid,
+      businessUnit: item.businessUnit || 'ADCA',
     });
     if (user && assignee.uid && assignee.uid !== user.uid) {
       await sendSystemNotification({
@@ -756,6 +1060,16 @@ function CrmApp() {
       timerStartedAtMs: Date.now(),
       status: item.status === 'todo' ? 'in_progress' : item.status,
     });
+    void logCrmHistory({
+      entityType: 'activity',
+      entityId: item.id,
+      leadId: item.leadId,
+      entityLabel: `${item.company} · ${item.title}`,
+      action: 'timer_started',
+      summary: `Started timer on "${item.title}".`,
+      assignedToUid: item.assignedToUid || '',
+      businessUnit: item.businessUnit || 'ADCA',
+    });
     showToast(`Timer started for "${item.title}".`);
   };
 
@@ -769,6 +1083,20 @@ function CrmApp() {
     await updateLeadActivity(item.id, {
       timerStartedAtMs: null,
       accumulatedSeconds: nextAccumulated,
+    });
+
+    void logCrmHistory({
+      entityType: 'activity',
+      entityId: item.id,
+      leadId: item.leadId,
+      entityLabel: `${item.company} · ${item.title}`,
+      action: 'timer_stopped',
+      summary:
+        deltaSeconds >= 1
+          ? `Stopped timer (+${formatDurationSeconds(deltaSeconds)} logged to timesheets).`
+          : 'Stopped timer.',
+      assignedToUid: item.assignedToUid || '',
+      businessUnit: item.businessUnit || 'ADCA',
     });
 
     if (deltaSeconds >= 1) {
@@ -804,8 +1132,8 @@ function CrmApp() {
   };
 
   const handleDeleteActivityRequest = (item: LeadActivityItem) => {
-    if (!user || item.ownerId !== user.uid) {
-      showToast('Only the creator of this activity can delete it.', 'error');
+    if (!user || (item.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the creator or a CRM Admin can delete this activity.', 'error');
       return;
     }
     setConfirmDialog({
@@ -816,6 +1144,16 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteLeadActivity(item.id);
+          void logCrmHistory({
+            entityType: 'activity',
+            entityId: item.id,
+            leadId: item.leadId,
+            entityLabel: `${item.company} · ${item.title}`,
+            action: 'deleted',
+            summary: `Deleted activity "${item.title}" from ${item.company}.`,
+            assignedToUid: item.assignedToUid || '',
+            businessUnit: item.businessUnit || 'ADCA',
+          });
           showToast('Activity deleted.');
         }),
     });
@@ -1012,6 +1350,32 @@ function CrmApp() {
   ) => {
     await updateTeamMember(memberId, data);
     showToast(`Updated ${data.name}.`);
+  };
+
+  const handleGrantCrmAdmin = async (member: TeamMember, matchedUid?: string) => {
+    await grantMemberCrmAdmin(member, matchedUid);
+    showToast(`${member.name} synced as CRM Admin (sees all agency leads).`);
+  };
+
+  const handleSyncAllLinks = async () => {
+    const result = await syncAllDirectoryLinks(users, teamMembers);
+    if (result.linkedCount > 0) {
+      showToast(
+        `Synced ${result.linkedCount} account link${result.linkedCount === 1 ? '' : 's'}.`
+      );
+    } else if (result.adminMissingCount > 0) {
+      showToast(
+        `All account links are synced. ${result.adminMissingCount} admin/founder profile(s) still need "CRM = Admin" saved.`
+      );
+    } else {
+      showToast('All user and employee links are already synced.');
+    }
+  };
+
+  const handleSyncMyLink = async () => {
+    if (!user?.uid || !linkedMember) return;
+    await syncSelfMemberLink(user.uid, linkedMember.id);
+    showToast('Your admin profile link is now synced.');
   };
 
   const handleToggleMemberActive = async (member: TeamMember) => {
@@ -1264,6 +1628,142 @@ function CrmApp() {
     });
   };
 
+  // --- Task Management & Per-Task Check-In / Check-Out Handlers ---
+
+  const handleCreateTask = async (
+    data: Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+    notifyAssignee: boolean
+  ) => {
+    if (!user?.uid) return;
+    await createTask(user.uid, data);
+    if (notifyAssignee && data.assignedToUid && data.assignedToUid !== user.uid) {
+      await sendSystemNotification({
+        recipientUid: data.assignedToUid,
+        recipientName: data.assignedToName || 'Team Member',
+        recipientEmail: data.assignedToEmail || '',
+        category: 'task_assigned',
+        title: `Task assigned: ${data.title}`,
+        body: `${currentUserName} assigned "${data.title}" to you${data.dueDate ? ` (due ${data.dueDate})` : ''}.`,
+        linkedLeadId: data.linkedLeadId || '',
+      });
+    }
+    showToast(`Created task "${data.title}".`);
+  };
+
+  const handleUpdateTask = async (
+    taskId: string,
+    data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>,
+    notifyAssignee?: boolean
+  ) => {
+    const previous = tasks.find((t) => t.id === taskId);
+    await updateTask(taskId, data);
+    if (
+      user?.uid &&
+      notifyAssignee &&
+      data.assignedToUid &&
+      data.assignedToUid !== previous?.assignedToUid &&
+      data.assignedToUid !== user.uid
+    ) {
+      await sendSystemNotification({
+        recipientUid: data.assignedToUid,
+        recipientName: data.assignedToName || 'Team Member',
+        recipientEmail: data.assignedToEmail || '',
+        category: 'task_assigned',
+        title: `Task assigned: ${data.title || previous?.title || 'Task'}`,
+        body: `${currentUserName} reassigned "${data.title || previous?.title || 'Task'}" to you.`,
+        linkedLeadId: data.linkedLeadId || previous?.linkedLeadId || '',
+      });
+    }
+    showToast('Task updated.');
+  };
+
+  const handleUpdateTaskStatus = async (taskId: string, status: TaskStatus) => {
+    await updateTaskStatus(taskId, status);
+    showToast(`Task marked ${status.replace('_', ' ')}.`);
+  };
+
+  const handleCheckInTask = async (task: AgencyTask) => {
+    if (!user?.uid) return;
+    if (isTaskCheckedIn(task)) {
+      showToast(`"${task.title}" is already checked in.`, 'error');
+      return;
+    }
+    const now = new Date();
+    const checkInTime = formatTimeHHMM(now);
+    await updateTask(task.id, {
+      status: task.status === 'todo' ? 'in_progress' : task.status,
+      checkedInAtMs: now.getTime(),
+      checkedInByUid: user.uid,
+      checkedInByName: linkedMember?.name || currentUserName,
+      lastCheckInTime: checkInTime,
+    });
+    showToast(`Checked in on "${task.title}" at ${checkInTime}.`);
+  };
+
+  const handleCheckOutTask = async (task: AgencyTask) => {
+    if (!user?.uid) return;
+    const calc = calculateTaskCheckOutPayload(task, Date.now());
+    await updateTask(task.id, {
+      checkedInAtMs: null,
+      checkedInByUid: '',
+      checkedInByName: '',
+      accumulatedSeconds: calc.nextAccumulatedSeconds,
+      sessionCount: calc.nextSessionCount,
+      lastCheckInTime: calc.checkInTime,
+      lastCheckOutTime: calc.checkOutTime,
+    });
+
+    if (calc.deltaSeconds >= 1) {
+      const teamId = normalizeFunctionalTeam(
+        task.functionalTeam || linkedMember?.department || 'operation'
+      );
+      await createTimesheetEntry(user.uid, {
+        userId: user.uid,
+        memberId: linkedMember?.id || user.uid,
+        memberName: linkedMember?.name || currentUserName,
+        date: calc.date,
+        source: 'task_timer',
+        workMode: linkedMember?.workMode || 'office',
+        checkInIso: calc.checkInIso,
+        checkOutIso: calc.checkOutIso,
+        checkInTime: calc.checkInTime,
+        checkOutTime: calc.checkOutTime,
+        durationSeconds: calc.deltaSeconds,
+        hours: calc.hours,
+        status: 'submitted',
+        linkedLeadId: task.linkedLeadId || '',
+        linkedActivityId: task.id,
+        activityTitle: `Task: ${task.title}`.slice(0, 160),
+        businessUnit: task.businessUnit || 'ADCA',
+        functionalTeam: teamId,
+        notes: 'Logged automatically from task check-in / check-out.',
+      });
+      showToast(
+        `Checked out of "${task.title}" & logged ${formatDurationSeconds(calc.deltaSeconds)} to timesheets.`
+      );
+    } else {
+      showToast(`Checked out of "${task.title}".`);
+    }
+  };
+
+  const handleDeleteTaskRequest = (task: AgencyTask) => {
+    if (!user?.uid || task.ownerId !== user.uid) {
+      showToast('Only the creator of this task can delete it.', 'error');
+      return;
+    }
+    setConfirmDialog({
+      title: `Delete task "${task.title}"?`,
+      description: 'Permanently removes this task from your workspace.',
+      confirmLabel: 'Delete task',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteTask(task.id);
+          showToast('Task deleted.');
+        }),
+    });
+  };
+
   const handlePostMessage = async (
     data: Omit<AgencyMessage, 'id' | 'ownerId' | 'createdAt'>
   ) => {
@@ -1496,6 +1996,12 @@ function CrmApp() {
       heading: 'Agency Delivery',
       items: [
         {
+          id: 'tasks',
+          label: 'Tasks',
+          icon: ListTodo,
+          count: tasks.filter((t) => t.status !== 'done').length,
+        },
+        {
           id: 'projects',
           label: 'Projects',
           icon: Briefcase,
@@ -1690,6 +2196,19 @@ function CrmApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {runningTask && (
+              <button
+                type="button"
+                onClick={() => void handleCheckOutTask(runningTask)}
+                title={`Check out of task: ${runningTask.title}`}
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono font-semibold text-[#0A0A0A] bg-[#DCFCE7] border border-[#86EFAC] rounded-md hover:bg-[#BBF7D0] transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0 text-[#15803D]" />
+                <span className="max-w-[110px] truncate font-sans">{runningTask.title}</span>
+                <span>{formatDurationSeconds(taskElapsedSeconds)}</span>
+              </button>
+            )}
+
             {runningActivity && (
               <button
                 type="button"
@@ -1824,9 +2343,11 @@ function CrmApp() {
               leads={scopedLeads}
               allLeads={leads}
               leadActivities={leadActivities}
+              crmHistory={scopedHistory}
               assignableUsers={assignableUsers}
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
+              isCrmAdmin={isCrmAdmin}
               activeView={resolvedActiveSection}
               onChangeView={(view) => setActiveSection(view)}
               defaultUnit={selectedUnit === 'ALL' ? 'ADCA' : selectedUnit}
@@ -1842,6 +2363,7 @@ function CrmApp() {
               onMoveStage={handleMoveStage}
               onDeleteLead={handleDeleteLeadRequest}
               onCreateActivity={handleCreateActivity}
+              onUpdateActivity={handleUpdateActivity}
               onUpdateActivityStatus={handleUpdateActivityStatus}
               onStartTimer={handleStartTimer}
               onStopTimer={handleStopTimer}
@@ -1854,10 +2376,13 @@ function CrmApp() {
             <CrmActivitiesView
               leads={scopedLeads}
               activities={scopedActivities}
+              crmHistory={scopedHistory}
               assignableUsers={assignableUsers}
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
+              isCrmAdmin={isCrmAdmin}
               onCreateActivity={handleCreateActivity}
+              onUpdateActivity={handleUpdateActivity}
               onUpdateActivityStatus={handleUpdateActivityStatus}
               onStartTimer={handleStartTimer}
               onStopTimer={handleStopTimer}
@@ -1873,6 +2398,27 @@ function CrmApp() {
               onCreateClient={handleCreateClient}
               onUpdateClient={handleUpdateClient}
               onDeleteClient={handleDeleteClientRequest}
+            />
+          )}
+
+          {resolvedActiveSection === 'tasks' && (
+            <TasksModule
+              tasks={tasks}
+              projects={projects}
+              leads={leads}
+              timesheets={timesheets}
+              assignableUsers={assignableUsers}
+              currentUserUid={user.uid}
+              currentUserName={linkedMember?.name || currentUserName}
+              selectedUnit={selectedUnit}
+              accessLevel={userPermissions.tasks}
+              onCreateTask={handleCreateTask}
+              onUpdateTask={handleUpdateTask}
+              onUpdateStatus={handleUpdateTaskStatus}
+              onCheckInTask={handleCheckInTask}
+              onCheckOutTask={handleCheckOutTask}
+              onDeleteTask={handleDeleteTaskRequest}
+              onOpenLead={handleOpenLeadFromNotification}
             />
           )}
 
@@ -1956,6 +2502,9 @@ function CrmApp() {
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
               currentUserEmail={currentUserEmail}
+              isPrimaryAdmin={isPrimaryAdmin}
+              isCrmAdmin={isCrmAdmin}
+              hasUnsyncedSelfAdmin={hasUnsyncedSelfAdmin}
               linkedMember={linkedMember}
               users={users}
               members={teamMembers}
@@ -1973,6 +2522,9 @@ function CrmApp() {
               onCheckOut={handleCheckOut}
               onCreateMember={handleCreateMember}
               onUpdateMember={handleUpdateMember}
+              onGrantCrmAdmin={handleGrantCrmAdmin}
+              onSyncAllLinks={handleSyncAllLinks}
+              onSyncMyLink={handleSyncMyLink}
               onToggleMemberActive={handleToggleMemberActive}
               onDeleteMember={handleDeleteMemberRequest}
               onCreateAttendance={handleCreateAttendance}

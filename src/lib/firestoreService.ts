@@ -16,14 +16,21 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { getDefaultProbabilityForStage } from './domain';
+import {
+  getDefaultProbabilityForStage,
+  getPermissionPreset,
+  PRIMARY_ADMIN_EMAIL,
+  selectBestTeamMemberForUser,
+} from './domain';
 import type {
   AgencyMessage,
+  AgencyTask,
   AppNotification,
   ApprovalItem,
   ApprovalStatus,
   AttendanceRecord,
   Client,
+  CrmHistoryEntry,
   Expense,
   ExpenseStatus,
   HrDocument,
@@ -39,6 +46,7 @@ import type {
   PayrollStatus,
   Project,
   ProjectStatus,
+  TaskStatus,
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
@@ -165,45 +173,39 @@ export async function syncUserToWorkforce(user: User): Promise<string> {
   let memberId = '';
 
   try {
-    // 1. Check if already linked by linkedUserId
-    const byUidSnap = await getDocs(
-      query(collection(db, 'teamMembers'), where('linkedUserId', '==', user.uid), limit(1))
-    );
-    if (!byUidSnap.empty) {
-      memberId = byUidSnap.docs[0].id;
-    } else if (email) {
-      // 2. Check existing member by email (exact or case-insensitive fallback)
-      const byEmailSnap = await getDocs(
-        query(collection(db, 'teamMembers'), where('email', '==', email), limit(1))
-      );
-      let matchedDoc = byEmailSnap.empty ? null : byEmailSnap.docs[0];
-      if (!matchedDoc) {
-        const dirSnap = await getDocs(query(collection(db, 'teamMembers'), limit(80)));
-        matchedDoc =
-          dirSnap.docs.find((docSnap) => {
-            const rawEmail = docSnap.data()?.email;
-            return typeof rawEmail === 'string' && rawEmail.trim().toLowerCase() === email;
-          }) ?? null;
-      }
-      if (matchedDoc) {
-        memberId = matchedDoc.id;
-        const d = matchedDoc.data();
-        if (d.ownerId === user.uid || !d.linkedUserId) {
-          await updateDoc(doc(db, 'teamMembers', memberId), {
-            linkedUserId: user.uid,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-        }
+    // 1. Scan teamMembers for linkedUserId or case-insensitive email matches.
+    // Prefer an active CRM Admin record if duplicate profiles exist for the same person.
+    const dirSnap = await getDocs(query(collection(db, 'teamMembers'), limit(80)));
+    const candidateMembers = dirSnap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: docSnap.id,
+        email: typeof d?.email === 'string' ? d.email : '',
+        active: Boolean(d?.active),
+        linkedUserId: typeof d?.linkedUserId === 'string' ? d.linkedUserId : '',
+        permissions: d?.permissions,
+        ownerId: typeof d?.ownerId === 'string' ? d.ownerId : '',
+      };
+    });
+    const matchedDoc = selectBestTeamMemberForUser(candidateMembers, user.uid, email);
+    if (matchedDoc) {
+      memberId = matchedDoc.id;
+      if ((matchedDoc.ownerId === user.uid || !matchedDoc.linkedUserId) && matchedDoc.linkedUserId !== user.uid) {
+        await updateDoc(doc(db, 'teamMembers', memberId), {
+          linkedUserId: user.uid,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
       }
     }
 
-    // 3. Auto-create a connected Workforce profile if none exists yet
+    // 2. Auto-create a connected Workforce profile if none exists yet
+    const isPrimary = email === PRIMARY_ADMIN_EMAIL;
     if (!memberId) {
       const created = await addDoc(collection(db, 'teamMembers'), {
         name: displayName,
         email,
-        role: 'Agency Member',
-        department: 'operation',
+        role: isPrimary ? 'Admin' : 'Agency Member',
+        department: isPrimary ? 'founding' : 'operation',
         employmentType: 'full_time',
         hourlyRate: 0,
         weeklyCapacityHours: 40,
@@ -216,11 +218,21 @@ export async function syncUserToWorkforce(user: User): Promise<string> {
         phone: '',
         monthlySalary: 0,
         notes: 'Connected automatically from Firebase account.',
+        permissions: getPermissionPreset(isPrimary ? 'admin' : 'standard'),
         ownerId: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       memberId = created.id;
+    } else if (isPrimary) {
+      const existingMemberSnap = await getDoc(doc(db, 'teamMembers', memberId));
+      const existingMemberData = existingMemberSnap.data();
+      if (existingMemberSnap.exists() && existingMemberData?.permissions?.crm !== 'admin') {
+        await updateDoc(doc(db, 'teamMembers', memberId), {
+          permissions: getPermissionPreset('admin'),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
     }
 
     // 4. Upsert /users/{uid} directory doc
@@ -253,6 +265,110 @@ export async function syncUserToWorkforce(user: User): Promise<string> {
   }
 
   return memberId;
+}
+
+export async function linkUserAndMember(uid: string, memberId: string): Promise<void> {
+  if (!uid || !memberId) return;
+  await updateDoc(doc(db, 'teamMembers', memberId), {
+    linkedUserId: uid,
+    updatedAt: serverTimestamp(),
+  });
+  await updateDoc(doc(db, 'users', uid), {
+    memberId,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function grantMemberCrmAdmin(
+  member: TeamMember,
+  matchedUid?: string
+): Promise<void> {
+  const nextPermissions = {
+    ...getPermissionPreset('standard'),
+    ...(member.permissions ?? {}),
+    crm: 'admin' as const,
+  };
+  const nextLinkedUid = matchedUid || member.linkedUserId || '';
+  await updateDoc(doc(db, 'teamMembers', member.id), {
+    permissions: nextPermissions,
+    linkedUserId: nextLinkedUid,
+    active: true,
+    updatedAt: serverTimestamp(),
+  });
+  if (nextLinkedUid) {
+    await updateDoc(doc(db, 'users', nextLinkedUid), {
+      memberId: member.id,
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+export async function syncSelfMemberLink(uid: string, memberId: string): Promise<void> {
+  if (!uid || !memberId) return;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      memberId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function syncAllDirectoryLinks(
+  usersList: { uid: string; email: string; memberId?: string }[],
+  membersList: TeamMember[]
+): Promise<{ linkedCount: number; adminMissingCount: number }> {
+  let linkedCount = 0;
+  let adminMissingCount = 0;
+
+  // Choose one canonical member per user (preferring active CRM Admin) so duplicates never overwrite users/{uid}.memberId.
+  for (const u of usersList) {
+    const bestMember = selectBestTeamMemberForUser(membersList, u.uid, u.email, u.memberId);
+    if (!bestMember) continue;
+
+    const needsMemberLink = bestMember.linkedUserId !== u.uid;
+    const needsUserLink = u.memberId !== bestMember.id;
+    if (needsMemberLink || needsUserLink) {
+      if (needsMemberLink) {
+        await updateDoc(doc(db, 'teamMembers', bestMember.id), {
+          linkedUserId: u.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (needsUserLink) {
+        await updateDoc(doc(db, 'users', u.uid), {
+          memberId: bestMember.id,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      linkedCount += 1;
+    }
+  }
+
+  // Still attach linkedUserId on any extra unlinked duplicate matching a user's email
+  for (const m of membersList) {
+    const mEmail = (m.email || '').trim().toLowerCase();
+    if (!m.linkedUserId && mEmail) {
+      const matchedUser = usersList.find((u) => (u.email || '').trim().toLowerCase() === mEmail);
+      if (matchedUser) {
+        await updateDoc(doc(db, 'teamMembers', m.id), {
+          linkedUserId: matchedUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+        linkedCount += 1;
+      }
+    }
+
+    if (m.active && m.permissions?.crm !== 'admin') {
+      const roleLower = (m.role || '').toLowerCase();
+      if (roleLower.includes('admin') || roleLower.includes('founder') || roleLower.includes('owner')) {
+        adminMissingCount += 1;
+      }
+    }
+  }
+
+  return { linkedCount, adminMissingCount };
 }
 
 // --- CRM Leads & Opportunities ---
@@ -343,6 +459,30 @@ export async function deleteLeadActivity(activityId: string): Promise<void> {
     await deleteDoc(doc(db, 'leadActivities', activityId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `leadActivities/${activityId}`);
+  }
+}
+
+// --- CRM Audit History ---
+
+export async function createCrmHistoryEntry(
+  ownerId: string,
+  data: Omit<CrmHistoryEntry, 'id' | 'ownerId' | 'createdAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'crmHistory'), {
+      ...data,
+      entityLabel: data.entityLabel.trim().slice(0, 160) || 'CRM Record',
+      summary: data.summary.trim().slice(0, 500) || 'Updated record.',
+      actorName: data.actorName.trim().slice(0, 120) || 'Agency Member',
+      actorEmail: (data.actorEmail || '').trim().toLowerCase(),
+      assignedToUid: data.assignedToUid || '',
+      leadId: data.leadId || '',
+      ownerId,
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'crmHistory');
   }
 }
 
@@ -459,6 +599,12 @@ export async function updateTeamMember(
       linkedUserId: data.linkedUserId ?? '',
       updatedAt: serverTimestamp(),
     });
+    if (data.linkedUserId) {
+      await updateDoc(doc(db, 'users', data.linkedUserId), {
+        memberId,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `teamMembers/${memberId}`);
   }
@@ -897,6 +1043,65 @@ export async function deleteApproval(approvalId: string): Promise<void> {
     await deleteDoc(doc(db, 'approvals', approvalId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `approvals/${approvalId}`);
+  }
+}
+
+// --- Creative Agency ERP: Task Management (with Check-In / Check-Out) ---
+
+export async function createTask(
+  ownerId: string,
+  data: Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'tasks'), {
+      ...data,
+      linkedLeadId: data.linkedLeadId ?? '',
+      linkedOrderId: data.linkedOrderId ?? '',
+      linkedProjectId: data.linkedProjectId ?? '',
+      assignedToUid: data.assignedToUid ?? '',
+      assignedToName: data.assignedToName ?? '',
+      assignedToEmail: data.assignedToEmail ?? '',
+      estimatedHours: data.estimatedHours ?? 0,
+      checkedInAtMs: data.checkedInAtMs ?? null,
+      checkedInByUid: data.checkedInByUid ?? '',
+      checkedInByName: data.checkedInByName ?? '',
+      accumulatedSeconds: data.accumulatedSeconds ?? 0,
+      sessionCount: data.sessionCount ?? 0,
+      lastCheckInTime: data.lastCheckInTime ?? '',
+      lastCheckOutTime: data.lastCheckOutTime ?? '',
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'tasks');
+  }
+}
+
+export async function updateTask(
+  taskId: string,
+  data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'tasks', taskId), {
+      ...data,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `tasks/${taskId}`);
+  }
+}
+
+export async function updateTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
+  await updateTask(taskId, { status });
+}
+
+export async function deleteTask(taskId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'tasks', taskId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `tasks/${taskId}`);
   }
 }
 

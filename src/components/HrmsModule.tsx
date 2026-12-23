@@ -18,7 +18,9 @@ import {
   Mail,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   UserCheck,
   Wallet,
@@ -102,6 +104,9 @@ interface HrmsModuleProps {
   currentUserUid: string;
   currentUserName: string;
   currentUserEmail: string;
+  isPrimaryAdmin?: boolean;
+  isCrmAdmin?: boolean;
+  hasUnsyncedSelfAdmin?: boolean;
   linkedMember: TeamMember | null;
   users: WorkspaceUser[];
   members: TeamMember[];
@@ -124,6 +129,9 @@ interface HrmsModuleProps {
     memberId: string,
     data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
+  onGrantCrmAdmin?: (member: TeamMember, matchedUid?: string) => Promise<void>;
+  onSyncAllLinks?: () => Promise<void>;
+  onSyncMyLink?: () => Promise<void>;
   onToggleMemberActive: (member: TeamMember) => Promise<void>;
   onDeleteMember: (member: TeamMember) => void;
   onCreateAttendance: (
@@ -177,6 +185,9 @@ export function HrmsModule(props: HrmsModuleProps) {
   const {
     currentUserUid,
     currentUserEmail,
+    isPrimaryAdmin = false,
+    isCrmAdmin = false,
+    hasUnsyncedSelfAdmin = false,
     linkedMember,
     users,
     members,
@@ -207,6 +218,7 @@ export function HrmsModule(props: HrmsModuleProps) {
   const [balanceMemberId, setBalanceMemberId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [syncingLinks, setSyncingLinks] = useState(false);
 
   // Modals
   const [memberModal, setMemberModal] = useState<{ open: boolean; editing: TeamMember | null }>({
@@ -1004,7 +1016,10 @@ export function HrmsModule(props: HrmsModuleProps) {
                     <li key={t.id} className="py-2 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="font-medium text-[#0A0A0A] truncate">
-                          {t.memberName} · {t.source === 'activity_timer' ? t.activityTitle : 'Shift'}
+                          {t.memberName} ·{' '}
+                          {t.source === 'activity_timer' || t.source === 'task_timer'
+                            ? t.activityTitle
+                            : 'Shift'}
                         </p>
                         <p className="text-[11px] text-[#687080] font-mono tabular-nums">{t.date}</p>
                       </div>
@@ -1046,7 +1061,59 @@ export function HrmsModule(props: HrmsModuleProps) {
                 </option>
               ))}
             </select>
+            {isPrimaryAdmin && props.onSyncAllLinks && (
+              <button
+                type="button"
+                disabled={syncingLinks}
+                onClick={async () => {
+                  setSyncingLinks(true);
+                  try {
+                    await props.onSyncAllLinks?.();
+                  } finally {
+                    setSyncingLinks(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md hover:bg-[#222222] disabled:opacity-60 ml-auto"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingLinks ? 'animate-spin' : ''}`} />
+                {syncingLinks ? 'Syncing links...' : 'Sync user links'}
+              </button>
+            )}
           </div>
+
+          {hasUnsyncedSelfAdmin && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#FFF8D6] border border-[#FECD04] rounded-lg text-xs text-[#0A0A0A]">
+              <p>
+                Your <strong>CRM Admin</strong> employee profile isn&apos;t synced to your user
+                account link yet (often caused by duplicate profiles). Until synced, editing other
+                employees is locked to prevent permission errors.
+              </p>
+              {props.linkedMember?.linkedUserId === currentUserUid &&
+              props.linkedMember?.active &&
+              props.onSyncMyLink ? (
+                <button
+                  type="button"
+                  disabled={syncingLinks}
+                  onClick={async () => {
+                    setSyncingLinks(true);
+                    try {
+                      await props.onSyncMyLink?.();
+                    } finally {
+                      setSyncingLinks(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md hover:bg-[#222222] disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingLinks ? 'animate-spin' : ''}`} />
+                  {syncingLinks ? 'Syncing...' : 'Sync my admin link'}
+                </button>
+              ) : (
+                <span className="font-medium text-[#8A6D00]">
+                  Ask the primary admin to click Sync user links.
+                </span>
+              )}
+            </div>
+          )}
 
           <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[1000px]">
@@ -1078,15 +1145,29 @@ export function HrmsModule(props: HrmsModuleProps) {
                       pendingActivities: 0,
                     };
                     const actSec = m.linkedUserId ? activityHoursByUid.get(m.linkedUserId) ?? 0 : 0;
+                    const mEmailLower = m.email.trim().toLowerCase();
+                    const matchedUser =
+                      (m.linkedUserId ? users.find((u) => u.uid === m.linkedUserId) : undefined) ||
+                      (mEmailLower
+                        ? users.find((u) => (u.email || '').trim().toLowerCase() === mEmailLower)
+                        : undefined);
                     const isLinked = Boolean(m.linkedUserId);
+                    const userDocSynced = Boolean(
+                      matchedUser && m.linkedUserId === matchedUser.uid && matchedUser.memberId === m.id
+                    );
+                    const hasPersistedCrmAdmin = Boolean(m.active && m.permissions?.crm === 'admin');
+                    const isCrmAdminSynced = hasPersistedCrmAdmin && userDocSynced;
                     const isOwner = m.ownerId === currentUserUid;
                     const emailMatch =
                       Boolean(currentUserEmail) &&
-                      m.email.trim().toLowerCase() === currentUserEmail.trim().toLowerCase();
+                      mEmailLower === currentUserEmail.trim().toLowerCase();
                     const canEdit =
+                      isPrimaryAdmin ||
+                      isCrmAdmin ||
                       isOwner ||
                       m.linkedUserId === currentUserUid ||
                       (!m.linkedUserId && emailMatch);
+                    const canDelete = isOwner || isPrimaryAdmin;
                     const mailto = m.email
                       ? buildSafeMailtoUrl({
                           to: m.email,
@@ -1110,17 +1191,36 @@ export function HrmsModule(props: HrmsModuleProps) {
                             {m.employeeCode || '—'} {m.email ? `· ${m.email}` : ''}
                           </p>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 space-y-1">
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded ${
-                              isLinked
+                              userDocSynced
                                 ? 'bg-[#DCFCE7] text-[#15803D]'
-                                : 'bg-[#F2F2EE] text-[#525866]'
+                                : isLinked || matchedUser
+                                  ? 'bg-[#FFF8D6] text-[#8A6D00]'
+                                  : 'bg-[#F2F2EE] text-[#525866]'
                             }`}
                           >
                             <UserCheck className="w-3 h-3" />
-                            {isLinked ? 'Connected User' : 'Profile Only'}
+                            {userDocSynced
+                              ? 'Connected & Synced'
+                              : isLinked
+                                ? 'Linked · Needs Sync'
+                                : matchedUser
+                                  ? 'Email Match · Unlinked'
+                                  : 'Profile Only'}
                           </span>
+                          {hasPersistedCrmAdmin && (
+                            <span
+                              className={`block w-fit text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                isCrmAdminSynced
+                                  ? 'bg-[#0A0A0A] text-[#FECD04]'
+                                  : 'bg-[#FEE2E2] text-[#B91C1C]'
+                              }`}
+                            >
+                              {isCrmAdminSynced ? 'CRM Admin · Synced' : 'CRM Admin · Needs Link'}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <p className="text-[#0A0A0A] font-medium">{meta.label}</p>
@@ -1133,6 +1233,14 @@ export function HrmsModule(props: HrmsModuleProps) {
                             {m.workMode || 'office'} · {m.weeklyCapacityHours}h/wk
                           </p>
                           {(() => {
+                            const hasSavedPerms = Boolean(m.permissions?.crm);
+                            if (!hasSavedPerms) {
+                              return (
+                                <span className="inline-block mt-1 font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded normal-case bg-[#FFF8D6] text-[#8A6D00]">
+                                  CRM access not saved yet
+                                </span>
+                              );
+                            }
                             const resolved = resolveUserPermissions(m);
                             const count = countAccessibleModules(resolved);
                             const total = ERP_PERMISSION_MODULES.length;
@@ -1144,7 +1252,7 @@ export function HrmsModule(props: HrmsModuleProps) {
                                     : 'bg-[#F2F2EE] text-[#525866]'
                                 }`}
                               >
-                                Access: {count}/{total} modules
+                                CRM: {resolved.crm} · {count}/{total} modules
                               </span>
                             );
                           })()}
@@ -1162,6 +1270,17 @@ export function HrmsModule(props: HrmsModuleProps) {
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            {isPrimaryAdmin && props.onGrantCrmAdmin && !isCrmAdminSynced && (
+                              <button
+                                type="button"
+                                onClick={() => void props.onGrantCrmAdmin?.(m, matchedUser?.uid)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800] rounded"
+                                title="Sync account link and save CRM = Admin in Firestore"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                {hasPersistedCrmAdmin ? 'Sync Admin' : 'Make CRM Admin'}
+                              </button>
+                            )}
                             {mailto && (
                               <a
                                 href={mailto}
@@ -1200,12 +1319,12 @@ export function HrmsModule(props: HrmsModuleProps) {
                                     ? 'bg-[#F2F2EE] text-[#525866]'
                                     : 'bg-[#FEE2E2] text-[#DC2626]'
                                 }`}
-                                title="Managed by profile owner"
+                                title="Managed by profile owner or primary admin"
                               >
                                 {m.active ? 'View only' : 'Inactive'}
                               </span>
                             )}
-                            {isOwner && (
+                            {canDelete && (
                               <button
                                 type="button"
                                 onClick={() => props.onDeleteMember(m)}
@@ -1355,6 +1474,7 @@ export function HrmsModule(props: HrmsModuleProps) {
                 [
                   ['all', 'All'],
                   ['shift', 'Check-In Shifts'],
+                  ['task_timer', 'Task Check-Ins'],
                   ['activity_timer', 'Activity Timers'],
                   ['manual', 'Manual'],
                 ] as const
@@ -2010,7 +2130,7 @@ export function HrmsModule(props: HrmsModuleProps) {
                 <label className="block text-xs font-medium text-[#525866] mb-1">Link to User Account</label>
                 <select value={memberForm.linkedUserId} onChange={(e) => setMemberForm({ ...memberForm, linkedUserId: e.target.value })} className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md">
                   <option value="">Not linked yet</option>
-                  {users.map((u) => <option key={u.uid} value={u.uid}>{u.displayName} ({u.email})</option>)}
+                  {users.map((u) => <option key={u.id || u.uid} value={u.uid}>{u.displayName} ({u.email})</option>)}
                 </select>
               </div>
               <div>
@@ -2060,8 +2180,13 @@ export function HrmsModule(props: HrmsModuleProps) {
                       Module Access &amp; Permission Levels
                     </p>
                     <p className="text-[11px] text-[#687080]">
-                      Controls which ERP modules appear and whether this employee can View, Edit, or Administer them.
+                      Controls which ERP modules appear and whether this employee can View, Edit, or Administer them. CRM = Admin sees all employee-created leads &amp; activities; Edit / View only sees leads they created or were assigned.
                     </p>
+                    {memberModal.editing && !memberModal.editing.permissions?.crm && (
+                      <p className="mt-1 text-[11px] font-medium text-[#8A6D00]">
+                        Not saved in Firestore yet — click &ldquo;Save employee&rdquo; to apply these permissions.
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button

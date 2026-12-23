@@ -1773,7 +1773,7 @@ export function getMyDaySnapshot(params: {
     userId: string;
     memberId: string;
     date: string;
-    source: 'shift' | 'activity_timer' | 'manual';
+    source: 'shift' | 'activity_timer' | 'task_timer' | 'manual';
     workMode: 'office' | 'remote' | 'hybrid';
     checkInTime: string;
     checkOutTime: string;
@@ -1818,7 +1818,7 @@ export function getMyDaySnapshot(params: {
   const timerHoursToday =
     Math.round(
       myTodayTimesheets
-        .filter((t) => t.source === 'activity_timer')
+        .filter((t) => t.source === 'activity_timer' || t.source === 'task_timer')
         .reduce((sum, s) => sum + (Number.isFinite(s.hours) ? s.hours : 0), 0) * 100
     ) / 100;
 
@@ -2059,7 +2059,7 @@ export function calculateBiDashboardStats(params: {
     timerStartedAtMs: number | null;
   }[];
   timesheets: {
-    source: 'shift' | 'activity_timer' | 'manual';
+    source: 'shift' | 'activity_timer' | 'task_timer' | 'manual';
     hours: number;
     functionalTeam: FunctionalTeam;
   }[];
@@ -2210,7 +2210,7 @@ export function calculateBiDashboardStats(params: {
 
   for (const ts of timesheets) {
     const h = Number.isFinite(ts.hours) ? Math.max(0, ts.hours) : 0;
-    if (ts.source === 'activity_timer') timerHours += h;
+    if (ts.source === 'activity_timer' || ts.source === 'task_timer') timerHours += h;
     else if (ts.source === 'shift') shiftHours += h;
     else manualHours += h;
     const team = normalizeFunctionalTeam(ts.functionalTeam);
@@ -2399,6 +2399,7 @@ export const ERP_PERMISSION_MODULES: {
   { id: 'rewards', label: 'Rewards & XP', group: 'Workspace' },
   { id: 'crm', label: 'CRM (Leads, Deals & Activities)', group: 'Sales & Clients' },
   { id: 'clients', label: 'Clients & Retainers', group: 'Sales & Clients' },
+  { id: 'tasks', label: 'Task Management', group: 'Agency Delivery' },
   { id: 'projects', label: 'Project Management', group: 'Agency Delivery' },
   { id: 'approvals', label: 'Creative Approvals', group: 'Agency Delivery' },
   { id: 'discussions', label: 'Team Discussions', group: 'Collaboration' },
@@ -2442,6 +2443,67 @@ export function hasModuleAccess(
   return (PERMISSION_RANK[permissions[moduleId]] ?? 0) >= (PERMISSION_RANK[minLevel] ?? 1);
 }
 
+export const PRIMARY_ADMIN_EMAIL = 'aksharumdigital@gmail.com';
+
+export function isCrmAdminMember(
+  userEmail: string | null | undefined,
+  member?: Pick<TeamMember, 'active' | 'permissions'> | null
+): boolean {
+  const email = (userEmail || '').trim().toLowerCase();
+  if (email === PRIMARY_ADMIN_EMAIL) return true;
+  if (!member || !member.active) return false;
+  return member.permissions?.crm === 'admin';
+}
+
+export function selectBestTeamMemberForUser<
+  T extends Pick<TeamMember, 'id' | 'email' | 'active' | 'linkedUserId' | 'permissions'>,
+>(members: T[], uid: string, email: string | null | undefined, preferredMemberId?: string): T | null {
+  const emailLower = (email || '').trim().toLowerCase();
+  const candidates = members.filter((m) => {
+    const mEmail = (m.email || '').trim().toLowerCase();
+    return (Boolean(uid) && m.linkedUserId === uid) || (Boolean(emailLower) && mEmail === emailLower);
+  });
+  if (candidates.length === 0) return null;
+
+  const score = (m: T): number => {
+    let s = 0;
+    if (m.active) s += 100;
+    if (m.permissions?.crm === 'admin') s += 50;
+    if (uid && m.linkedUserId === uid) s += 20;
+    if (preferredMemberId && m.id === preferredMemberId) s += 10;
+    return s;
+  };
+
+  let best = candidates[0];
+  let bestScore = score(best);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const currentScore = score(candidates[i]);
+    if (currentScore > bestScore) {
+      best = candidates[i];
+      bestScore = currentScore;
+    }
+  }
+  return best;
+}
+
+export function isCrmAdminSyncedForCaller(params: {
+  userEmail: string | null | undefined;
+  userUid: string;
+  userMemberId?: string;
+  members: Pick<TeamMember, 'id' | 'active' | 'linkedUserId' | 'permissions'>[];
+}): boolean {
+  const email = (params.userEmail || '').trim().toLowerCase();
+  if (email === PRIMARY_ADMIN_EMAIL) return true;
+  if (!params.userUid || !params.userMemberId) return false;
+  const linked = params.members.find((m) => m.id === params.userMemberId);
+  return Boolean(
+    linked &&
+      linked.active &&
+      linked.linkedUserId === params.userUid &&
+      linked.permissions?.crm === 'admin'
+  );
+}
+
 export function countAccessibleModules(permissions: ResolvedPermissions): number {
   return ERP_PERMISSION_MODULES.filter((m) => permissions[m.id] !== 'none').length;
 }
@@ -2465,6 +2527,7 @@ export function getPermissionPreset(
     rewards: 'view',
     crm: 'edit',
     clients: 'view',
+    tasks: 'edit',
     projects: 'edit',
     approvals: 'edit',
     discussions: 'edit',
@@ -2530,6 +2593,7 @@ export interface UserGamificationStats {
 
 export interface LeaderboardRow {
   uid: string;
+  memberId?: string;
   name: string;
   role: string;
   teamLabel: string;
@@ -2784,9 +2848,17 @@ export function calculateAgencyLeaderboard(params: {
   todayIso?: string;
   nowMs?: number;
 }): LeaderboardRow[] {
-  const rows: LeaderboardRow[] = params.members
-    .filter((m) => m.active)
-    .map((m) => {
+  const uniqueByUid = new Map<string, TeamMember>();
+  for (const m of params.members) {
+    if (!m.active) continue;
+    const key = m.linkedUserId || m.id;
+    const prev = uniqueByUid.get(key);
+    if (!prev || (m.permissions?.crm === 'admin' && prev.permissions?.crm !== 'admin')) {
+      uniqueByUid.set(key, m);
+    }
+  }
+
+  const rows: LeaderboardRow[] = Array.from(uniqueByUid.values()).map((m) => {
       const uid = m.linkedUserId || m.id;
       const stats = calculateUserGamificationStats({
         userUid: uid,
@@ -2803,6 +2875,7 @@ export function calculateAgencyLeaderboard(params: {
       });
       return {
         uid,
+        memberId: m.id,
         name: m.name,
         role: m.role,
         teamLabel: getFunctionalTeamMeta(m.department).shortLabel,
@@ -2819,5 +2892,169 @@ export function calculateAgencyLeaderboard(params: {
 
   return rows.sort((a, b) => b.totalXp - a.totalXp || a.name.localeCompare(b.name));
 }
+
+// --- Task Management & Check-In / Check-Out Helpers ---
+
+export const TASK_CATEGORIES: string[] = [
+  'Campaign',
+  'Design',
+  'Video & Photo',
+  'Content & Copy',
+  'Ads & Performance',
+  'Client Delivery',
+  'Follow-up',
+  'Proposal',
+  'Review',
+  'Operations',
+];
+
+export const TASK_STATUS_META: {
+  id: AgencyTask['status'];
+  label: string;
+  description: string;
+}[] = [
+  { id: 'todo', label: 'To Do', description: 'Queued and ready to check in' },
+  { id: 'in_progress', label: 'In Progress', description: 'Actively being worked on' },
+  { id: 'done', label: 'Done', description: 'Completed and signed off' },
+];
+
+export const TASK_PRIORITY_META: {
+  id: AgencyTask['priority'];
+  label: string;
+}[] = [
+  { id: 'high', label: 'High' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'low', label: 'Low' },
+];
+
+export function isTaskCheckedIn(task: Pick<AgencyTask, 'checkedInAtMs'>): boolean {
+  return typeof task.checkedInAtMs === 'number' && task.checkedInAtMs > 0;
+}
+
+export function getTaskElapsedSeconds(
+  task: Pick<AgencyTask, 'accumulatedSeconds' | 'checkedInAtMs'>,
+  nowMs: number = Date.now()
+): number {
+  const base =
+    typeof task.accumulatedSeconds === 'number' && Number.isFinite(task.accumulatedSeconds)
+      ? Math.max(0, task.accumulatedSeconds)
+      : 0;
+  if (typeof task.checkedInAtMs === 'number' && task.checkedInAtMs > 0) {
+    const running = Math.max(0, Math.floor((nowMs - task.checkedInAtMs) / 1000));
+    return base + running;
+  }
+  return base;
+}
+
+function formatClockHHMM(date: Date): string {
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+export interface TaskCheckOutComputation {
+  deltaSeconds: number;
+  nextAccumulatedSeconds: number;
+  nextSessionCount: number;
+  checkInIso: string;
+  checkOutIso: string;
+  checkInTime: string;
+  checkOutTime: string;
+  date: string;
+  hours: number;
+}
+
+export function calculateTaskCheckOutPayload(
+  task: Pick<AgencyTask, 'checkedInAtMs' | 'accumulatedSeconds' | 'sessionCount'>,
+  nowMs: number = Date.now()
+): TaskCheckOutComputation {
+  const startedMs =
+    typeof task.checkedInAtMs === 'number' && task.checkedInAtMs > 0
+      ? task.checkedInAtMs
+      : nowMs;
+  const deltaSeconds = Math.max(0, Math.min(86400, Math.floor((nowMs - startedMs) / 1000)));
+  const prevAcc =
+    typeof task.accumulatedSeconds === 'number' && Number.isFinite(task.accumulatedSeconds)
+      ? Math.max(0, task.accumulatedSeconds)
+      : 0;
+  const prevSessions =
+    typeof task.sessionCount === 'number' && Number.isFinite(task.sessionCount)
+      ? Math.max(0, task.sessionCount)
+      : 0;
+
+  const startDate = new Date(startedMs);
+  const endDate = new Date(nowMs);
+  const hours = Math.min(24, Math.round((deltaSeconds / 3600) * 100) / 100);
+
+  return {
+    deltaSeconds,
+    nextAccumulatedSeconds: prevAcc + deltaSeconds,
+    nextSessionCount: prevSessions + 1,
+    checkInIso: startDate.toISOString(),
+    checkOutIso: endDate.toISOString(),
+    checkInTime: formatClockHHMM(startDate),
+    checkOutTime: formatClockHHMM(endDate),
+    date: endDate.toISOString().slice(0, 10),
+    hours,
+  };
+}
+
+export interface TaskSummaryStats {
+  total: number;
+  todo: number;
+  inProgress: number;
+  done: number;
+  overdue: number;
+  checkedInCount: number;
+  totalLoggedHours: number;
+  totalEstimatedHours: number;
+  totalSessions: number;
+}
+
+export function calculateTaskSummary(
+  tasks: AgencyTask[],
+  todayIso: string,
+  nowMs: number = Date.now()
+): TaskSummaryStats {
+  let todo = 0;
+  let inProgress = 0;
+  let done = 0;
+  let overdue = 0;
+  let checkedInCount = 0;
+  let totalSeconds = 0;
+  let totalEstimatedHours = 0;
+  let totalSessions = 0;
+
+  for (const t of tasks) {
+    if (t.status === 'todo') todo += 1;
+    else if (t.status === 'in_progress') inProgress += 1;
+    else if (t.status === 'done') done += 1;
+
+    if (t.status !== 'done' && t.dueDate && t.dueDate < todayIso) {
+      overdue += 1;
+    }
+    if (isTaskCheckedIn(t)) checkedInCount += 1;
+    totalSeconds += getTaskElapsedSeconds(t, nowMs);
+    totalEstimatedHours +=
+      typeof t.estimatedHours === 'number' && Number.isFinite(t.estimatedHours)
+        ? Math.max(0, t.estimatedHours)
+        : 0;
+    totalSessions +=
+      typeof t.sessionCount === 'number' && Number.isFinite(t.sessionCount)
+        ? Math.max(0, t.sessionCount)
+        : 0;
+  }
+
+  return {
+    total: tasks.length,
+    todo,
+    inProgress,
+    done,
+    overdue,
+    checkedInCount,
+    totalLoggedHours: Math.round((totalSeconds / 3600) * 100) / 100,
+    totalEstimatedHours: Math.round(totalEstimatedHours * 100) / 100,
+    totalSessions,
+  };
+}
+
 
 

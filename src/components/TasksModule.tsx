@@ -1,0 +1,1406 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Briefcase,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  History,
+  Kanban,
+  List,
+  LogIn,
+  LogOut,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  BUSINESS_UNITS,
+  calculateTaskSummary,
+  formatDurationSeconds,
+  formatHoursCompact,
+  FUNCTIONAL_TEAMS,
+  getFunctionalTeamMeta,
+  getTaskElapsedSeconds,
+  isTaskCheckedIn,
+  TASK_CATEGORIES,
+  TASK_PRIORITY_META,
+  TASK_STATUS_META,
+} from '../lib/domain';
+import { taskInputSchema } from '../lib/validation';
+import type {
+  AgencyTask,
+  BusinessUnit,
+  FunctionalTeam,
+  Lead,
+  PermissionLevel,
+  Project,
+  TaskPriority,
+  TaskStatus,
+  TimesheetEntry,
+} from '../types/crm';
+import type { AssignableUserOption } from './CrmModule';
+
+interface TasksModuleProps {
+  tasks: AgencyTask[];
+  projects: Project[];
+  leads: Lead[];
+  timesheets: TimesheetEntry[];
+  assignableUsers: AssignableUserOption[];
+  currentUserUid: string;
+  currentUserName: string;
+  selectedUnit: 'ALL' | BusinessUnit;
+  accessLevel: PermissionLevel;
+  onCreateTask: (
+    data: Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+    notifyAssignee: boolean
+  ) => Promise<void>;
+  onUpdateTask: (
+    taskId: string,
+    data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>,
+    notifyAssignee?: boolean
+  ) => Promise<void>;
+  onUpdateStatus: (taskId: string, status: TaskStatus) => Promise<void>;
+  onCheckInTask: (task: AgencyTask) => Promise<void>;
+  onCheckOutTask: (task: AgencyTask) => Promise<void>;
+  onDeleteTask: (task: AgencyTask) => void;
+  onOpenLead?: (leadId: string) => void;
+}
+
+const PRIORITY_BADGE: Record<TaskPriority, string> = {
+  high: 'bg-[#FEE2E2] text-[#B91C1C]',
+  medium: 'bg-[#FFF8D6] text-[#8A6D00]',
+  low: 'bg-[#F2F2EE] text-[#525866]',
+};
+
+const STATUS_BADGE: Record<TaskStatus, string> = {
+  todo: 'bg-[#F2F2EE] text-[#525866]',
+  in_progress: 'bg-[#E0F2FE] text-[#0369A1]',
+  done: 'bg-[#DCFCE7] text-[#15803D]',
+};
+
+const TIMESHEET_STATUS_BADGE: Record<TimesheetEntry['status'], string> = {
+  open: 'bg-[#FFF8D6] text-[#8A6D00]',
+  submitted: 'bg-[#E0F2FE] text-[#0369A1]',
+  approved: 'bg-[#DCFCE7] text-[#15803D]',
+  rejected: 'bg-[#FEE2E2] text-[#B91C1C]',
+};
+
+export function TasksModule({
+  tasks,
+  projects,
+  leads,
+  timesheets,
+  assignableUsers,
+  currentUserUid,
+  currentUserName,
+  selectedUnit,
+  accessLevel,
+  onCreateTask,
+  onUpdateTask,
+  onUpdateStatus,
+  onCheckInTask,
+  onCheckOutTask,
+  onDeleteTask,
+  onOpenLead,
+}: TasksModuleProps) {
+  const canEdit = accessLevel === 'edit' || accessLevel === 'admin';
+  const canAdmin = accessLevel === 'admin';
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const [viewMode, setViewMode] = useState<'board' | 'list'>('board');
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'checked_in'>('all');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
+  const [teamFilter, setTeamFilter] = useState<'all' | FunctionalTeam>('all');
+  const [search, setSearch] = useState('');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<AgencyTask | null>(null);
+  const [historyTask, setHistoryTask] = useState<AgencyTask | null>(null);
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notifyAssignee, setNotifyAssignee] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const [form, setForm] = useState({
+    title: '',
+    description: '',
+    status: 'todo' as TaskStatus,
+    priority: 'medium' as TaskPriority,
+    category: TASK_CATEGORIES[0],
+    dueDate: todayIso,
+    estimatedHours: '2',
+    assignedToUid: currentUserUid,
+    assignedToName: currentUserName,
+    assignedToEmail: '',
+    linkedProjectId: '',
+    linkedLeadId: '',
+    businessUnit: (selectedUnit === 'ALL' ? 'ADCA' : selectedUnit) as BusinessUnit,
+    functionalTeam: 'operation' as FunctionalTeam,
+  });
+
+  const hasAnyActiveCheckIn = useMemo(() => tasks.some((t) => isTaskCheckedIn(t)), [tasks]);
+
+  useEffect(() => {
+    if (!hasAnyActiveCheckIn) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasAnyActiveCheckIn]);
+
+  const projectMap = useMemo(() => {
+    const map = new Map<string, Project>();
+    for (const p of projects) map.set(p.id, p);
+    return map;
+  }, [projects]);
+
+  const leadMap = useMemo(() => {
+    const map = new Map<string, Lead>();
+    for (const l of leads) map.set(l.id, l);
+    return map;
+  }, [leads]);
+
+  const myCheckedInTasks = useMemo(
+    () =>
+      tasks.filter(
+        (t) =>
+          isTaskCheckedIn(t) &&
+          (t.checkedInByUid === currentUserUid ||
+            (!t.checkedInByUid &&
+              (t.assignedToUid === currentUserUid || t.ownerId === currentUserUid)))
+      ),
+    [tasks, currentUserUid]
+  );
+
+  const filteredTasks = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const priorityRank: Record<TaskPriority, number> = { high: 0, medium: 1, low: 2 };
+
+    return tasks
+      .filter((t) => {
+        if (selectedUnit !== 'ALL' && (t.businessUnit ?? 'ADCA') !== selectedUnit) return false;
+        if (scopeFilter === 'mine') {
+          const isMine =
+            t.assignedToUid === currentUserUid ||
+            (!t.assignedToUid && t.ownerId === currentUserUid) ||
+            t.checkedInByUid === currentUserUid;
+          if (!isMine) return false;
+        }
+        if (scopeFilter === 'checked_in' && !isTaskCheckedIn(t)) return false;
+        if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
+        if (teamFilter !== 'all' && t.functionalTeam !== teamFilter) return false;
+        if (!q) return true;
+        const projName = t.linkedProjectId ? projectMap.get(t.linkedProjectId)?.name || '' : '';
+        const leadName = t.linkedLeadId ? leadMap.get(t.linkedLeadId)?.company || '' : '';
+        return (
+          t.title.toLowerCase().includes(q) ||
+          t.description.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q) ||
+          (t.assignedToName || '').toLowerCase().includes(q) ||
+          projName.toLowerCase().includes(q) ||
+          leadName.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aLive = isTaskCheckedIn(a) ? 0 : 1;
+        const bLive = isTaskCheckedIn(b) ? 0 : 1;
+        if (aLive !== bLive) return aLive - bLive;
+        const pDiff = priorityRank[a.priority] - priorityRank[b.priority];
+        if (pDiff !== 0) return pDiff;
+        return (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31');
+      });
+  }, [
+    tasks,
+    selectedUnit,
+    scopeFilter,
+    priorityFilter,
+    teamFilter,
+    search,
+    currentUserUid,
+    projectMap,
+    leadMap,
+  ]);
+
+  const stats = useMemo(
+    () => calculateTaskSummary(filteredTasks, todayIso, nowMs),
+    [filteredTasks, todayIso, nowMs]
+  );
+
+  const historySessions = useMemo(() => {
+    if (!historyTask) return [];
+    return timesheets
+      .filter((ts) => ts.source === 'task_timer' && ts.linkedActivityId === historyTask.id)
+      .sort((a, b) => (b.checkInIso || b.date).localeCompare(a.checkInIso || a.date));
+  }, [historyTask, timesheets]);
+
+  const openCreate = (defaultStatus: TaskStatus = 'todo') => {
+    const me = assignableUsers.find((u) => u.uid === currentUserUid);
+    setEditing(null);
+    setFormError(null);
+    setNotifyAssignee(true);
+    setForm({
+      title: '',
+      description: '',
+      status: defaultStatus,
+      priority: 'medium',
+      category: TASK_CATEGORIES[0],
+      dueDate: todayIso,
+      estimatedHours: '2',
+      assignedToUid: me?.uid || currentUserUid,
+      assignedToName: me?.name || currentUserName,
+      assignedToEmail: me?.email || '',
+      linkedProjectId: '',
+      linkedLeadId: '',
+      businessUnit: selectedUnit === 'ALL' ? 'ADCA' : selectedUnit,
+      functionalTeam: 'operation',
+    });
+    setModalOpen(true);
+  };
+
+  const openEdit = (task: AgencyTask) => {
+    setEditing(task);
+    setFormError(null);
+    setNotifyAssignee(false);
+    setForm({
+      title: task.title,
+      description: task.description,
+      status: task.status,
+      priority: task.priority,
+      category: task.category || TASK_CATEGORIES[0],
+      dueDate: task.dueDate || todayIso,
+      estimatedHours: String(task.estimatedHours ?? 0),
+      assignedToUid: task.assignedToUid || '',
+      assignedToName: task.assignedToName || '',
+      assignedToEmail: task.assignedToEmail || '',
+      linkedProjectId: task.linkedProjectId || '',
+      linkedLeadId: task.linkedLeadId || '',
+      businessUnit: task.businessUnit ?? 'ADCA',
+      functionalTeam: task.functionalTeam ?? 'operation',
+    });
+    setModalOpen(true);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    const parsed = taskInputSchema.safeParse({
+      title: form.title,
+      description: form.description,
+      dueDate: form.dueDate,
+      priority: form.priority,
+      status: form.status,
+      linkedLeadId: form.linkedLeadId,
+      linkedOrderId: editing?.linkedOrderId || '',
+      linkedProjectId: form.linkedProjectId,
+      assignedToUid: form.assignedToUid,
+      assignedToName: form.assignedToName,
+      assignedToEmail: form.assignedToEmail,
+      estimatedHours: Number(form.estimatedHours || 0),
+      category: form.category,
+      businessUnit: form.businessUnit,
+      functionalTeam: form.functionalTeam,
+    });
+
+    if (!parsed.success) {
+      setFormError(parsed.error.issues[0]?.message || 'Please check the task details.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      if (editing) {
+        await onUpdateTask(editing.id, parsed.data, notifyAssignee);
+      } else {
+        await onCreateTask(
+          {
+            ...parsed.data,
+            checkedInAtMs: null,
+            checkedInByUid: '',
+            checkedInByName: '',
+            accumulatedSeconds: 0,
+            sessionCount: 0,
+            lastCheckInTime: '',
+            lastCheckOutTime: '',
+          },
+          notifyAssignee
+        );
+      }
+      setModalOpen(false);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save task.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleCheck = async (task: AgencyTask) => {
+    if (!canEdit || busyTaskId) return;
+    setBusyTaskId(task.id);
+    try {
+      if (isTaskCheckedIn(task)) {
+        await onCheckOutTask(task);
+      } else {
+        await onCheckInTask(task);
+      }
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const renderCheckInButton = (task: AgencyTask, compact = false) => {
+    const live = isTaskCheckedIn(task);
+    const elapsed = getTaskElapsedSeconds(task, nowMs);
+    const isBusy = busyTaskId === task.id;
+    const lockedByOther =
+      live && Boolean(task.checkedInByUid) && task.checkedInByUid !== currentUserUid;
+
+    if (!canEdit) {
+      return (
+        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#525866] tabular-nums">
+          <Clock className="w-3 h-3" />
+          {formatDurationSeconds(elapsed)}
+        </span>
+      );
+    }
+
+    if (live) {
+      return (
+        <button
+          type="button"
+          onClick={() => void handleToggleCheck(task)}
+          disabled={isBusy}
+          title={
+            lockedByOther
+              ? `Checked in by ${task.checkedInByName || 'teammate'} — click to check out`
+              : 'Check out and log session to timesheets'
+          }
+          className={`inline-flex items-center gap-1.5 rounded-md font-semibold bg-[#DCFCE7] text-[#0A0A0A] border border-[#86EFAC] hover:bg-[#BBF7D0] transition-colors disabled:opacity-60 whitespace-nowrap ${
+            compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+          }`}
+        >
+          <LogOut className="w-3.5 h-3.5 shrink-0 text-[#15803D]" />
+          <span className="font-mono tabular-nums">{formatDurationSeconds(elapsed)}</span>
+          <span>Check Out</span>
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={() => void handleToggleCheck(task)}
+        disabled={isBusy}
+        className={`inline-flex items-center gap-1.5 rounded-md font-semibold bg-[#0A0A0A] text-white hover:bg-[#262626] transition-colors disabled:opacity-60 whitespace-nowrap ${
+          compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+        }`}
+      >
+        <LogIn className="w-3.5 h-3.5 shrink-0 text-[#FECD04]" />
+        <span>Check In</span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-[#0A0A0A]">Task Management</h1>
+          <p className="text-sm text-[#666666] mt-1">
+            Assign creative agency tasks, track deadlines, and check in / check out directly on each task to auto-log timesheets.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="inline-flex items-center p-1 bg-[#EFEFEB] rounded-md">
+            <button
+              type="button"
+              onClick={() => setViewMode('board')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded transition-colors ${
+                viewMode === 'board' ? 'bg-white text-[#0A0A0A] shadow-xs' : 'text-[#666666]'
+              }`}
+            >
+              <Kanban className="w-3.5 h-3.5" />
+              Board
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded transition-colors ${
+                viewMode === 'list' ? 'bg-white text-[#0A0A0A] shadow-xs' : 'text-[#666666]'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              List
+            </button>
+          </div>
+
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => openCreate('todo')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              New Task
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* View-Only Banner */}
+      {!canEdit && (
+        <div className="bg-[#FFF8D6] border border-[#FECD04] text-[#0A0A0A] rounded-md px-4 py-2.5 text-xs font-medium">
+          Read-only access enabled for Task Management. Ask an admin to grant Edit or Admin permission to create tasks or check in/out.
+        </div>
+      )}
+
+      {/* Active Task Check-In Live Banner */}
+      {myCheckedInTasks.length > 0 && (
+        <div className="bg-[#0A0A0A] text-white border border-[#262626] rounded-lg p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#FECD04]">
+              <Clock className="w-4 h-4" />
+              Active Task Check-In ({myCheckedInTasks.length})
+            </span>
+            <span className="text-[11px] text-[#A3A3A3]">
+              Check out logs directly to HRMS Timesheets
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {myCheckedInTasks.map((t) => {
+              const elapsed = getTaskElapsedSeconds(t, nowMs);
+              const project = t.linkedProjectId ? projectMap.get(t.linkedProjectId) : undefined;
+              return (
+                <div
+                  key={t.id}
+                  className="flex items-center justify-between gap-3 bg-[#161616] border border-[#2A2A2A] rounded-md px-3.5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white truncate">{t.title}</p>
+                    <p className="text-[11px] text-[#A3A3A3] truncate mt-0.5">
+                      {project ? `${project.name} · ` : ''}
+                      Checked in {t.lastCheckInTime || 'now'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleCheck(t)}
+                    disabled={!canEdit || busyTaskId === t.id}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#FECD04] hover:bg-[#E5B800] text-[#0A0A0A] text-xs font-semibold shrink-0 transition-colors disabled:opacity-50"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="font-mono tabular-nums">{formatDurationSeconds(elapsed)}</span>
+                    <span>Check Out</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#666666]">
+            Total Tasks
+          </p>
+          <p className="mt-1 text-2xl font-bold font-mono text-[#0A0A0A] tabular-nums">
+            {stats.total}
+          </p>
+          <p className="text-xs text-[#666666] mt-0.5">
+            {stats.todo} to do · {stats.inProgress} active
+          </p>
+        </div>
+
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#666666]">
+            Checked In Now
+          </p>
+          <p className="mt-1 text-2xl font-bold font-mono text-[#15803D] tabular-nums">
+            {stats.checkedInCount}
+          </p>
+          <p className="text-xs text-[#666666] mt-0.5">
+            {stats.totalSessions} session{stats.totalSessions === 1 ? '' : 's'} logged
+          </p>
+        </div>
+
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#666666]">
+            Overdue
+          </p>
+          <p
+            className={`mt-1 text-2xl font-bold font-mono tabular-nums ${
+              stats.overdue > 0 ? 'text-[#B91C1C]' : 'text-[#0A0A0A]'
+            }`}
+          >
+            {stats.overdue}
+          </p>
+          <p className="text-xs text-[#666666] mt-0.5">Past due date</p>
+        </div>
+
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#666666]">
+            Completed
+          </p>
+          <p className="mt-1 text-2xl font-bold font-mono text-[#0A0A0A] tabular-nums">
+            {stats.done}
+          </p>
+          <p className="text-xs text-[#666666] mt-0.5">
+            {stats.total > 0 ? Math.round((stats.done / stats.total) * 100) : 0}% completion
+          </p>
+        </div>
+
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 col-span-2 lg:col-span-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#666666]">
+            Hours Logged
+          </p>
+          <p className="mt-1 text-2xl font-bold font-mono text-[#0A0A0A] tabular-nums">
+            {formatHoursCompact(stats.totalLoggedHours)}
+          </p>
+          <p className="text-xs text-[#666666] mt-0.5">
+            of {formatHoursCompact(stats.totalEstimatedHours)} est.
+          </p>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[200px] max-w-xs">
+          <Search className="w-4 h-4 text-[#666666] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search tasks, assignees, projects..."
+            className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50"
+          />
+        </div>
+
+        <div className="inline-flex items-center p-0.5 bg-[#F2F2EE] rounded-md">
+          {(
+            [
+              ['all', 'All'],
+              ['mine', 'My Tasks'],
+              ['checked_in', 'Checked In'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setScopeFilter(id)}
+              className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
+                scopeFilter === id ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <select
+          aria-label="Filter by priority"
+          value={priorityFilter}
+          onChange={(e) => setPriorityFilter(e.target.value as 'all' | TaskPriority)}
+          className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+        >
+          <option value="all">All Priorities</option>
+          {TASK_PRIORITY_META.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label} Priority
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter by team"
+          value={teamFilter}
+          onChange={(e) => setTeamFilter(e.target.value as 'all' | FunctionalTeam)}
+          className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+        >
+          <option value="all">All Teams</option>
+          {FUNCTIONAL_TEAMS.map((team) => (
+            <option key={team.id} value={team.id}>
+              {team.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Empty State */}
+      {filteredTasks.length === 0 ? (
+        <div className="bg-white border border-dashed border-[#D0D5DD] rounded-lg py-16 px-6 text-center">
+          <CheckCircle2 className="w-8 h-8 text-[#9CA3AF] mx-auto mb-3" />
+          <p className="text-sm font-semibold text-[#0A0A0A]">No tasks match your view</p>
+          <p className="text-xs text-[#666666] mt-1 max-w-md mx-auto">
+            Create a task, assign it to a teammate, and use Check In / Check Out to track real working sessions directly into timesheets.
+          </p>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => openCreate('todo')}
+              className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md"
+            >
+              <Plus className="w-4 h-4" />
+              Create first task
+            </button>
+          )}
+        </div>
+      ) : viewMode === 'board' ? (
+        /* KANBAN BOARD VIEW */
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+          {TASK_STATUS_META.map((column) => {
+            const colTasks = filteredTasks.filter((t) => t.status === column.id);
+            return (
+              <div
+                key={column.id}
+                className="bg-[#EFEFEB] border border-[#E5E5E2] rounded-lg p-3 space-y-3 min-h-[260px]"
+              >
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div>
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-[#0A0A0A]">
+                      {column.label}
+                    </h2>
+                    <p className="text-[11px] text-[#666666]">{column.description}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-xs font-bold text-[#0A0A0A] bg-white border border-[#E5E5E2] rounded px-2 py-0.5 tabular-nums">
+                      {colTasks.length}
+                    </span>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => openCreate(column.id)}
+                        aria-label={`Add task to ${column.label}`}
+                        className="p-1 text-[#525866] hover:text-[#0A0A0A] hover:bg-white rounded transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {colTasks.length === 0 ? (
+                  <p className="text-xs text-[#666666] text-center py-8 border border-dashed border-[#D0D5DD] rounded-md bg-white/50">
+                    No tasks here
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {colTasks.map((task) => {
+                      const live = isTaskCheckedIn(task);
+                      const elapsed = getTaskElapsedSeconds(task, nowMs);
+                      const elapsedHours = Math.round((elapsed / 3600) * 100) / 100;
+                      const estHours = task.estimatedHours ?? 0;
+                      const progressPct =
+                        estHours > 0 ? Math.min(100, Math.round((elapsedHours / estHours) * 100)) : 0;
+                      const overdue =
+                        task.status !== 'done' && Boolean(task.dueDate && task.dueDate < todayIso);
+                      const project = task.linkedProjectId
+                        ? projectMap.get(task.linkedProjectId)
+                        : undefined;
+                      const lead = task.linkedLeadId ? leadMap.get(task.linkedLeadId) : undefined;
+                      const isCreator = task.ownerId === currentUserUid;
+
+                      return (
+                        <article
+                          key={task.id}
+                          className={`bg-white rounded-md p-3.5 border transition-colors space-y-3 ${
+                            live ? 'border-[#16A34A] ring-1 ring-[#16A34A]/30' : 'border-[#E5E5E2]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide rounded ${
+                                    PRIORITY_BADGE[task.priority]
+                                  }`}
+                                >
+                                  {task.priority}
+                                </span>
+                                <span className="text-[10px] font-medium text-[#525866] bg-[#F2F2EE] px-1.5 py-0.5 rounded">
+                                  {task.category}
+                                </span>
+                                {task.businessUnit && (
+                                  <span className="text-[10px] font-mono font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] px-1.5 py-0.5 rounded">
+                                    {task.businessUnit}
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="text-sm font-semibold text-[#0A0A0A] leading-snug">
+                                {task.title}
+                              </h3>
+                            </div>
+
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setHistoryTask(task)}
+                                title="View check-in / check-out history"
+                                className="p-1 text-[#666666] hover:text-[#0A0A0A] rounded hover:bg-[#F7F7F5]"
+                              >
+                                <History className="w-3.5 h-3.5" />
+                              </button>
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(task)}
+                                  title="Edit task"
+                                  className="p-1 text-[#666666] hover:text-[#0A0A0A] rounded hover:bg-[#F7F7F5]"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {canAdmin && isCreator && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteTask(task)}
+                                  title="Delete task"
+                                  className="p-1 text-[#666666] hover:text-[#B91C1C] rounded hover:bg-[#FEF2F2]"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {task.description && (
+                            <p className="text-xs text-[#525866] line-clamp-2">{task.description}</p>
+                          )}
+
+                          {(project || lead) && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              {project && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F7F7F5] border border-[#E5E5E2] text-[#0A0A0A]">
+                                  <Briefcase className="w-3 h-3 text-[#666666]" />
+                                  <span className="truncate max-w-[140px]">{project.name}</span>
+                                </span>
+                              )}
+                              {lead && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenLead?.(lead.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFF8D6] text-[#0A0A0A] hover:bg-[#FECD04]/50 transition-colors"
+                                >
+                                  <span className="truncate max-w-[140px]">{lead.company}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Time Tracking Bar */}
+                          <div className="space-y-1.5 pt-1 border-t border-[#F0F1F4]">
+                            <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                              <span className="text-[#0A0A0A] font-semibold">
+                                {formatDurationSeconds(elapsed)} logged
+                              </span>
+                              <span className="text-[#666666]">
+                                {estHours > 0 ? `Est. ${formatHoursCompact(estHours)}` : `${task.sessionCount ?? 0} sessions`}
+                              </span>
+                            </div>
+                            {estHours > 0 && (
+                              <div className="h-1.5 bg-[#EFEFEB] rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${
+                                    elapsedHours > estHours ? 'bg-[#B91C1C]' : 'bg-[#FECD04]'
+                                  }`}
+                                  style={{ width: `${progressPct}%` }}
+                                />
+                              </div>
+                            )}
+                            {(task.lastCheckInTime || task.lastCheckOutTime) && (
+                              <p className="text-[10px] text-[#666666] font-mono tabular-nums">
+                                Last: {task.lastCheckInTime || '--:--'} →{' '}
+                                {live ? 'Active' : task.lastCheckOutTime || '--:--'}
+                                {live && task.checkedInByName ? ` (${task.checkedInByName})` : ''}
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Meta Footer */}
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#525866]">
+                            <span className="inline-flex items-center gap-1 truncate min-w-0">
+                              <UserCheck className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {task.assignedToName || 'Unassigned'}
+                              </span>
+                            </span>
+                            {task.dueDate && (
+                              <span
+                                className={`inline-flex items-center gap-1 font-mono shrink-0 tabular-nums ${
+                                  overdue ? 'text-[#B91C1C] font-semibold' : 'text-[#525866]'
+                                }`}
+                              >
+                                <Calendar className="w-3 h-3" />
+                                {task.dueDate}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Actions: Check In / Out + Status switcher */}
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F0F1F4]">
+                            {renderCheckInButton(task, true)}
+
+                            {canEdit ? (
+                              <select
+                                aria-label={`Change status for ${task.title}`}
+                                value={task.status}
+                                onChange={(e) =>
+                                  void onUpdateStatus(task.id, e.target.value as TaskStatus)
+                                }
+                                className="px-2 py-1 text-[11px] font-semibold bg-[#F7F7F5] border border-[#E5E5E2] rounded text-[#0A0A0A]"
+                              >
+                                {TASK_STATUS_META.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span
+                                className={`px-2 py-0.5 text-[10px] font-semibold rounded ${
+                                  STATUS_BADGE[task.status]
+                                }`}
+                              >
+                                {TASK_STATUS_META.find((s) => s.id === task.status)?.label}
+                              </span>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* LIST VIEW */
+        <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[11px] uppercase tracking-wider text-[#525866]">
+                  <th className="py-3 px-4 font-semibold">Task</th>
+                  <th className="py-3 px-3 font-semibold">Assignee / Team</th>
+                  <th className="py-3 px-3 font-semibold">Status</th>
+                  <th className="py-3 px-3 font-semibold">Due Date</th>
+                  <th className="py-3 px-3 font-semibold">Logged Time</th>
+                  <th className="py-3 px-3 font-semibold">Check In / Out</th>
+                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F0F1F4]">
+                {filteredTasks.map((task) => {
+                  const live = isTaskCheckedIn(task);
+                  const elapsed = getTaskElapsedSeconds(task, nowMs);
+                  const overdue =
+                    task.status !== 'done' && Boolean(task.dueDate && task.dueDate < todayIso);
+                  const project = task.linkedProjectId
+                    ? projectMap.get(task.linkedProjectId)
+                    : undefined;
+                  const isCreator = task.ownerId === currentUserUid;
+
+                  return (
+                    <tr
+                      key={task.id}
+                      className={live ? 'bg-[#F0FDF4]' : 'hover:bg-[#FAFAFA]'}
+                    >
+                      <td className="py-3 px-4 min-w-[240px]">
+                        <div className="flex items-center gap-1.5 mb-0.5">
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded ${
+                              PRIORITY_BADGE[task.priority]
+                            }`}
+                          >
+                            {task.priority}
+                          </span>
+                          <span className="text-[10px] text-[#525866]">{task.category}</span>
+                        </div>
+                        <p className="font-semibold text-[#0A0A0A]">{task.title}</p>
+                        {project && (
+                          <p className="text-[11px] text-[#666666] mt-0.5">{project.name}</p>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <p className="font-medium text-[#0A0A0A]">
+                          {task.assignedToName || 'Unassigned'}
+                        </p>
+                        <p className="text-[11px] text-[#666666]">
+                          {task.functionalTeam
+                            ? getFunctionalTeamMeta(task.functionalTeam).shortLabel
+                            : 'General'}{' '}
+                          · {task.businessUnit ?? 'ADCA'}
+                        </p>
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {canEdit ? (
+                          <select
+                            aria-label={`Status for ${task.title}`}
+                            value={task.status}
+                            onChange={(e) =>
+                              void onUpdateStatus(task.id, e.target.value as TaskStatus)
+                            }
+                            className="px-2 py-1 text-[11px] font-semibold bg-[#F7F7F5] border border-[#E5E5E2] rounded text-[#0A0A0A]"
+                          >
+                            {TASK_STATUS_META.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span
+                            className={`px-2 py-0.5 text-[10px] font-semibold rounded ${
+                              STATUS_BADGE[task.status]
+                            }`}
+                          >
+                            {TASK_STATUS_META.find((s) => s.id === task.status)?.label}
+                          </span>
+                        )}
+                      </td>
+
+                      <td
+                        className={`py-3 px-3 whitespace-nowrap font-mono tabular-nums ${
+                          overdue ? 'text-[#B91C1C] font-semibold' : 'text-[#525866]'
+                        }`}
+                      >
+                        {task.dueDate || '—'}
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap font-mono tabular-nums">
+                        <p className="font-semibold text-[#0A0A0A]">
+                          {formatDurationSeconds(elapsed)}
+                        </p>
+                        <p className="text-[10px] text-[#666666]">
+                          {task.sessionCount ?? 0} session{(task.sessionCount ?? 0) === 1 ? '' : 's'}
+                          {task.estimatedHours ? ` / ${formatHoursCompact(task.estimatedHours)}` : ''}
+                        </p>
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {renderCheckInButton(task, true)}
+                      </td>
+
+                      <td className="py-3 px-4 whitespace-nowrap text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setHistoryTask(task)}
+                            title="Session history"
+                            className="p-1.5 text-[#525866] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE]"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(task)}
+                              title="Edit task"
+                              className="p-1.5 text-[#525866] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canAdmin && isCreator && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteTask(task)}
+                              title="Delete task"
+                              className="p-1.5 text-[#525866] hover:text-[#B91C1C] rounded hover:bg-[#FEF2F2]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE / EDIT MODAL */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0A]/55 p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg shadow-xl w-full max-w-xl max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between">
+              <h2 className="text-base font-bold text-[#0A0A0A]">
+                {editing ? 'Edit Task' : 'New Task'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="Close modal"
+                className="p-1 text-[#666666] hover:text-[#0A0A0A]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSubmit(e)} className="p-5 overflow-y-auto space-y-4">
+              {formError && (
+                <p className="text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded px-3 py-2">
+                  {formError}
+                </p>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                  Task title *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={form.title}
+                  onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+                  placeholder="e.g. Deliver Q1 Instagram campaign reels"
+                  className="w-full px-3 py-2 text-sm bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                  Description / deliverables
+                </label>
+                <textarea
+                  rows={3}
+                  value={form.description}
+                  onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+                  placeholder="Brief, checklist, or client requirements..."
+                  className="w-full px-3 py-2 text-sm bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Status</label>
+                  <select
+                    value={form.status}
+                    onChange={(e) => setForm((f) => ({ ...f, status: e.target.value as TaskStatus }))}
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    {TASK_STATUS_META.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Priority</label>
+                  <select
+                    value={form.priority}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, priority: e.target.value as TaskPriority }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    {TASK_PRIORITY_META.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Category</label>
+                  <select
+                    value={form.category}
+                    onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    {TASK_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                    Assign to
+                  </label>
+                  <select
+                    value={form.assignedToUid}
+                    onChange={(e) => {
+                      const picked = assignableUsers.find((u) => u.uid === e.target.value);
+                      setForm((f) => ({
+                        ...f,
+                        assignedToUid: picked?.uid || '',
+                        assignedToName: picked?.name || '',
+                        assignedToEmail: picked?.email || '',
+                      }));
+                    }}
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    <option value="">Unassigned (anyone can pick up)</option>
+                    {assignableUsers.map((u) => (
+                      <option key={u.uid} value={u.uid}>
+                        {u.name} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                    Functional team
+                  </label>
+                  <select
+                    value={form.functionalTeam}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, functionalTeam: e.target.value as FunctionalTeam }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    {FUNCTIONAL_TEAMS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                    Business unit
+                  </label>
+                  <select
+                    value={form.businessUnit}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, businessUnit: e.target.value as BusinessUnit }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    {BUSINESS_UNITS.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.id} — {u.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">Due date</label>
+                  <input
+                    type="date"
+                    value={form.dueDate}
+                    onChange={(e) => setForm((f) => ({ ...f, dueDate: e.target.value }))}
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                    Est. hours
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="1000"
+                    step="0.5"
+                    value={form.estimatedHours}
+                    onChange={(e) => setForm((f) => ({ ...f, estimatedHours: e.target.value }))}
+                    className="w-full px-2.5 py-2 text-xs font-mono bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                    Link to project (optional)
+                  </label>
+                  <select
+                    value={form.linkedProjectId}
+                    onChange={(e) => setForm((f) => ({ ...f, linkedProjectId: e.target.value }))}
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    <option value="">No linked project</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.clientName})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
+                    Link to CRM lead (optional)
+                  </label>
+                  <select
+                    value={form.linkedLeadId}
+                    onChange={(e) => setForm((f) => ({ ...f, linkedLeadId: e.target.value }))}
+                    className="w-full px-2.5 py-2 text-xs bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+                  >
+                    <option value="">No linked lead</option>
+                    {leads.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.company} — {l.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {form.assignedToUid && form.assignedToUid !== currentUserUid && (
+                <label className="flex items-center gap-2 text-xs text-[#0A0A0A] pt-1">
+                  <input
+                    type="checkbox"
+                    checked={notifyAssignee}
+                    onChange={(e) => setNotifyAssignee(e.target.checked)}
+                    className="rounded border-[#D0D5DD]"
+                  />
+                  Send in-app notification to {form.assignedToName || 'assignee'}
+                </label>
+              )}
+
+              <div className="pt-3 border-t border-[#E5E5E2] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : editing ? 'Save changes' : 'Create task'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* CHECK-IN / CHECK-OUT SESSION HISTORY MODAL */}
+      {historyTask && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0A]/55 p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-[#0A0A0A] truncate">
+                  Check-In / Check-Out Log
+                </h2>
+                <p className="text-xs text-[#666666] truncate mt-0.5">{historyTask.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryTask(null)}
+                aria-label="Close session history"
+                className="p-1 text-[#666666] hover:text-[#0A0A0A]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="bg-[#F7F7F5] rounded-md p-3">
+                  <p className="text-[10px] font-semibold uppercase text-[#666666]">Total Time</p>
+                  <p className="font-mono text-sm font-bold text-[#0A0A0A] tabular-nums mt-0.5">
+                    {formatDurationSeconds(getTaskElapsedSeconds(historyTask, nowMs))}
+                  </p>
+                </div>
+                <div className="bg-[#F7F7F5] rounded-md p-3">
+                  <p className="text-[10px] font-semibold uppercase text-[#666666]">Sessions</p>
+                  <p className="font-mono text-sm font-bold text-[#0A0A0A] tabular-nums mt-0.5">
+                    {historyTask.sessionCount ?? historySessions.length}
+                  </p>
+                </div>
+                <div className="bg-[#F7F7F5] rounded-md p-3">
+                  <p className="text-[10px] font-semibold uppercase text-[#666666]">Status</p>
+                  <p className="text-xs font-semibold text-[#0A0A0A] mt-1">
+                    {isTaskCheckedIn(historyTask) ? 'Checked In' : 'Idle'}
+                  </p>
+                </div>
+              </div>
+
+              {isTaskCheckedIn(historyTask) && (
+                <div className="bg-[#DCFCE7] border border-[#86EFAC] rounded-md px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-[#0A0A0A]">
+                  <div>
+                    <p className="font-semibold">
+                      Currently checked in ({historyTask.checkedInByName || 'Active'})
+                    </p>
+                    <p className="font-mono text-[11px] tabular-nums">
+                      Started at {historyTask.lastCheckInTime || '--:--'}
+                    </p>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleCheck(historyTask)}
+                      className="px-2.5 py-1 bg-[#0A0A0A] text-white rounded text-[11px] font-semibold"
+                    >
+                      Check Out
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {historySessions.length === 0 ? (
+                <p className="text-xs text-[#666666] text-center py-6 border border-dashed border-[#D0D5DD] rounded-md">
+                  No completed check-in/check-out sessions logged yet. When someone checks out of this task, the session appears here and in HRMS Timesheets.
+                </p>
+              ) : (
+                <ul className="divide-y divide-[#F0F1F4] border border-[#E5E5E2] rounded-md overflow-hidden">
+                  {historySessions.map((session) => (
+                    <li
+                      key={session.id}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#0A0A0A] truncate">
+                          {session.memberName}
+                        </p>
+                        <p className="font-mono text-[11px] text-[#666666] tabular-nums">
+                          {session.date} · {session.checkInTime || '--:--'} →{' '}
+                          {session.checkOutTime || '--:--'} · {session.workMode}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 space-y-0.5">
+                        <p className="font-mono font-bold text-[#0A0A0A] tabular-nums">
+                          {formatDurationSeconds(session.durationSeconds)}
+                        </p>
+                        <span
+                          className={`inline-block px-1.5 py-0.5 text-[10px] font-semibold rounded capitalize ${
+                            TIMESHEET_STATUS_BADGE[session.status]
+                          }`}
+                        >
+                          {session.status}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
