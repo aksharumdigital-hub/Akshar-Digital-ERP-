@@ -34,6 +34,7 @@ import {
   calculateTeamWorkload,
   calculateUserGamificationStats,
   calculateWorkforceSummary,
+  computeScreenFrameChange,
   countAccessibleModules,
   countUnreadDirectMessages,
   countUnreadGroupMessages,
@@ -2488,6 +2489,49 @@ test('isEntireScreenDisplaySurface accepts only full monitor captures or unspeci
   assert.equal(isEntireScreenDisplaySurface('window'), false);
   assert.equal(isEntireScreenDisplaySurface('browser'), false);
   assert.equal(isEntireScreenDisplaySurface('application'), false);
+});
+
+test('computeScreenFrameChange detects entire-system activity while ignoring Windows and macOS clock areas', () => {
+  const w = 64;
+  const h = 36;
+  const base = new Uint8Array(w * h).fill(120);
+
+  // Identical frame -> idle
+  const same = computeScreenFrameChange(base, new Uint8Array(base));
+  assert.equal(same.isActive, false);
+  assert.equal(same.changedRatio, 0);
+
+  // Windows bottom-right taskbar clock tick only -> ignored
+  const winClock = new Uint8Array(base);
+  for (let y = Math.floor(h * 0.9); y < h; y++) {
+    for (let x = Math.floor(w * 0.84); x < w; x++) {
+      winClock[y * w + x] = 240;
+    }
+  }
+  assert.equal(computeScreenFrameChange(base, winClock).isActive, false);
+
+  // macOS top-right menu-bar clock tick only -> ignored
+  const macClock = new Uint8Array(base);
+  for (let y = 0; y < Math.ceil(h * 0.08); y++) {
+    for (let x = Math.floor(w * 0.78); x < w; x++) {
+      macClock[y * w + x] = 240;
+    }
+  }
+  assert.equal(computeScreenFrameChange(base, macClock).isActive, false);
+
+  // Real work in Figma / VS Code / Excel (small 8x8 region changes) -> active!
+  const appWork = new Uint8Array(base);
+  for (let y = 10; y < 18; y++) {
+    for (let x = 15; x < 23; x++) {
+      appWork[y * w + x] = 190;
+    }
+  }
+  const activeResult = computeScreenFrameChange(base, appWork);
+  assert.equal(activeResult.isActive, true);
+  assert.ok(activeResult.changedRatio > 0.02);
+
+  // Mismatched / short buffer -> safely inactive
+  assert.equal(computeScreenFrameChange(base, new Uint8Array(10)).isActive, false);
 });
 
 

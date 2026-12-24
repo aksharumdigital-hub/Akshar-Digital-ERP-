@@ -196,11 +196,11 @@ export function EmployeeScreenshotsPanel({
               {isCheckedIn ? (
                 isSharing ? (
                   <>
-                    Screen sharing active · Next capture in{' '}
+                    Entire-system tracking &amp; screen capture active · Next snapshot in{' '}
                     <span className="font-mono font-medium text-[#0A0A0A] tabular-nums">
                       {formatDurationSeconds(nextCaptureInSec)}
                     </span>{' '}
-                    · Activity score{' '}
+                    · System activity{' '}
                     <span className="font-mono font-medium text-[#15803D] tabular-nums">
                       {activePercent}%
                     </span>{' '}

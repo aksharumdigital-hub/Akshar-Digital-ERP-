@@ -5116,6 +5116,77 @@ export function isEntireScreenDisplaySurface(displaySurface: string | undefined)
   return displaySurface.trim().toLowerCase() === 'monitor';
 }
 
+export const SCREEN_ACTIVITY_SAMPLE_WIDTH = 64;
+export const SCREEN_ACTIVITY_SAMPLE_HEIGHT = 36;
+export const SCREEN_ACTIVITY_PIXEL_DELTA_THRESHOLD = 14;
+export const SCREEN_ACTIVITY_CHANGED_RATIO_THRESHOLD = 0.008;
+
+export interface ScreenFrameComparison {
+  changedRatio: number;
+  isActive: boolean;
+}
+
+/**
+ * Compares two downscaled grayscale luma frames from an entire-screen video stream
+ * to detect work activity across ANY desktop app (Figma, VS Code, Excel, browsers, etc.)
+ * while ignoring the Windows bottom-right taskbar clock and macOS top-right menu clock.
+ */
+export function computeScreenFrameChange(
+  previousLuma: Uint8Array | Uint8ClampedArray | number[],
+  currentLuma: Uint8Array | Uint8ClampedArray | number[],
+  options?: {
+    width?: number;
+    height?: number;
+    pixelDeltaThreshold?: number;
+    changedRatioThreshold?: number;
+  }
+): ScreenFrameComparison {
+  const width = Math.max(1, Math.floor(options?.width ?? SCREEN_ACTIVITY_SAMPLE_WIDTH));
+  const height = Math.max(1, Math.floor(options?.height ?? SCREEN_ACTIVITY_SAMPLE_HEIGHT));
+  const deltaThreshold = Math.max(
+    1,
+    options?.pixelDeltaThreshold ?? SCREEN_ACTIVITY_PIXEL_DELTA_THRESHOLD
+  );
+  const ratioThreshold = Math.max(
+    0,
+    options?.changedRatioThreshold ?? SCREEN_ACTIVITY_CHANGED_RATIO_THRESHOLD
+  );
+
+  const expected = width * height;
+  if (previousLuma.length < expected || currentLuma.length < expected) {
+    return { changedRatio: 0, isActive: false };
+  }
+
+  const winClockMinX = Math.floor(width * 0.84);
+  const winClockMinY = Math.floor(height * 0.9);
+  const macClockMinX = Math.floor(width * 0.78);
+  const macClockMaxY = Math.ceil(height * 0.08);
+
+  let compared = 0;
+  let changed = 0;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      // Ignore OS taskbar / menu-bar clocks so a ticking clock never fakes activity.
+      if ((x >= winClockMinX && y >= winClockMinY) || (x >= macClockMinX && y < macClockMaxY)) {
+        continue;
+      }
+      const idx = y * width + x;
+      compared += 1;
+      if (Math.abs(currentLuma[idx] - previousLuma[idx]) >= deltaThreshold) {
+        changed += 1;
+      }
+    }
+  }
+
+  if (compared === 0) return { changedRatio: 0, isActive: false };
+  const changedRatio = changed / compared;
+  return {
+    changedRatio,
+    isActive: changedRatio >= ratioThreshold,
+  };
+}
+
 
 
 

@@ -483,9 +483,11 @@ export function MyDayView({
             </div>
             <p className="text-xs text-[#A3A3A3] leading-relaxed tabular-nums">
               {openShift
-                ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · Activity ${activityPercent}% · ${
+                ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · ${
+                    isCapturingScreen ? 'System activity' : 'Activity'
+                  } ${activityPercent}% · ${
                     isCapturingScreen
-                      ? `Screen capture on (next in ${formatDurationSeconds(nextCaptureInSec)})`
+                      ? `Entire-system tracking on (next in ${formatDurationSeconds(nextCaptureInSec)})`
                       : isMobileDevice || !supportsDisplayMedia
                         ? `Mobile capture mode (reminder in ${formatDurationSeconds(nextCaptureInSec)})`
                         : 'Screen capture paused'

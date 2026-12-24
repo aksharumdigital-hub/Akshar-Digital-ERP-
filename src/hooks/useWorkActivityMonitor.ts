@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   calculateActivityPercent,
+  computeScreenFrameChange,
   detectCaptureCapability,
   evaluateIdleState,
   IDLE_AUTO_CHECKOUT_SECONDS,
   IDLE_WARNING_SECONDS,
   isEntireScreenDisplaySurface,
+  SCREEN_ACTIVITY_SAMPLE_HEIGHT,
+  SCREEN_ACTIVITY_SAMPLE_WIDTH,
   SCREENSHOT_INTERVAL_MS,
   SCREENSHOT_MAX_DATA_URL_LENGTH,
   shouldCaptureScreenshot,
@@ -81,6 +84,34 @@ function captureVideoFrameAsJpeg(video: HTMLVideoElement): string | null {
   return drawSourceToCompressedJpeg(video, video.videoWidth, video.videoHeight);
 }
 
+function sampleVideoFrameLuma(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement
+): Uint8Array | null {
+  if (!video.videoWidth || !video.videoHeight) return null;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(video, 0, 0, SCREEN_ACTIVITY_SAMPLE_WIDTH, SCREEN_ACTIVITY_SAMPLE_HEIGHT);
+    const { data } = ctx.getImageData(
+      0,
+      0,
+      SCREEN_ACTIVITY_SAMPLE_WIDTH,
+      SCREEN_ACTIVITY_SAMPLE_HEIGHT
+    );
+    const total = SCREEN_ACTIVITY_SAMPLE_WIDTH * SCREEN_ACTIVITY_SAMPLE_HEIGHT;
+    const luma = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      const p = i * 4;
+      // Fast perceptual luminance (BT.601 approximation)
+      luma[i] = Math.round(data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114);
+    }
+    return luma;
+  } catch {
+    return null;
+  }
+}
+
 async function compressImageFileToJpeg(file: File): Promise<string | null> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose an image file (screenshot or photo).');
@@ -130,9 +161,15 @@ export function useWorkActivityMonitor({
   const [tabSwitchCount, setTabSwitchCount] = useState(0);
   const [tabAwaySeconds, setTabAwaySeconds] = useState(0);
   const [mobileReminderDue, setMobileReminderDue] = useState(false);
+  const [lastActivitySource, setLastActivitySource] = useState<'erp_input' | 'system_screen'>(
+    'erp_input'
+  );
 
   const streamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevFrameLumaRef = useRef<Uint8Array | null>(null);
+  const lastMotionSampleMsRef = useRef<number>(0);
   const lastActivityAtMsRef = useRef<number>(Date.now());
   const lastEventRecordMsRef = useRef<number>(0);
   const lastCaptureAtMsRef = useRef<number | null>(null);
@@ -173,6 +210,8 @@ export function useWorkActivityMonitor({
         }
         videoRef.current = null;
       }
+      prevFrameLumaRef.current = null;
+      lastMotionSampleMsRef.current = 0;
       const fallbackStatus: ScreenCaptureStatus = captureCapability.supportsDisplayMedia
         ? 'stopped'
         : 'mobile_ready';
@@ -551,6 +590,35 @@ export function useWorkActivityMonitor({
         setTabAwaySeconds(liveAway);
       }
 
+      // Whole-system activity detection via shared entire-screen pixel changes (every 5s)
+      if (
+        streamRef.current &&
+        streamRef.current.active &&
+        videoRef.current &&
+        now - lastMotionSampleMsRef.current >= 5000
+      ) {
+        lastMotionSampleMsRef.current = now;
+        if (!motionCanvasRef.current) {
+          const c = document.createElement('canvas');
+          c.width = SCREEN_ACTIVITY_SAMPLE_WIDTH;
+          c.height = SCREEN_ACTIVITY_SAMPLE_HEIGHT;
+          motionCanvasRef.current = c;
+        }
+        const currLuma = sampleVideoFrameLuma(videoRef.current, motionCanvasRef.current);
+        if (currLuma) {
+          if (prevFrameLumaRef.current) {
+            const diff = computeScreenFrameChange(prevFrameLumaRef.current, currLuma);
+            if (diff.isActive) {
+              lastActivityAtMsRef.current = now;
+              hadActivityInCurrentMinuteRef.current = true;
+              setIdleSeconds((prev) => (prev > 0 ? 0 : prev));
+              setLastActivitySource('system_screen');
+            }
+          }
+          prevFrameLumaRef.current = currLuma;
+        }
+      }
+
       // Roll 60-second activity buckets
       if (now - minuteWindowStartMsRef.current >= 60_000) {
         totalBucketsRef.current += 1;
@@ -664,6 +732,8 @@ export function useWorkActivityMonitor({
     screenStatus,
     screenError,
     isCapturingScreen: screenStatus === 'active',
+    systemScreenTracking: screenStatus === 'active',
+    lastActivitySource,
     captureCapability,
     isMobileOrFallback,
     isTabVisible,
