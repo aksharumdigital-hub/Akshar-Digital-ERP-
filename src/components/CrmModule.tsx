@@ -8,8 +8,10 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   CheckSquare,
   Columns3,
   Download,
@@ -18,6 +20,7 @@ import {
   List,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -26,6 +29,8 @@ import {
   AGENCY_SERVICES,
   BUSINESS_UNITS,
   calculatePipelineSummary,
+  collectUniqueSortedOptions,
+  DUE_DATE_BUCKET_OPTIONS,
   formatCurrency,
   formatDurationSeconds,
   generateNextLeadCode,
@@ -33,9 +38,15 @@ import {
   getDefaultProbabilityForStage,
   getLeadRecordType,
   getSafeHttpUrl,
+  LEAD_SORT_OPTIONS,
   LEAD_SOURCES,
+  matchesDueDateBucket,
   PIPELINE_STAGES,
+  sortLeads,
   STAGE_LABELS,
+  type DueDateBucketFilter,
+  type LeadSortField,
+  type SortDirection,
 } from '../lib/domain';
 import { leadInputSchema } from '../lib/validation';
 import { LeadActivitiesPanel } from './LeadActivitiesPanel';
@@ -166,6 +177,11 @@ export function CrmModule({
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'created'>('all');
   const [stageFilter, setStageFilter] = useState<'all' | LeadStage>('all');
   const [ownerFilter, setOwnerFilter] = useState<string>('all');
+  const [sourceFilter, setSourceFilter] = useState<string>('all');
+  const [serviceFilter, setServiceFilter] = useState<string>('all');
+  const [dueFilter, setDueFilter] = useState<DueDateBucketFilter>('all');
+  const [sortBy, setSortBy] = useState<LeadSortField>('dateCreated');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [modalTab, setModalTab] = useState<'details' | 'online'>('details');
   const [drawerTab, setDrawerTab] = useState<'overview' | 'activities' | 'history'>('overview');
@@ -200,6 +216,16 @@ export function CrmModule({
 
   const activeCollection = section === 'leads' ? rawLeads : opportunities;
 
+  const sourceOptions = useMemo(
+    () => collectUniqueSortedOptions(activeCollection.map((l) => l.source)),
+    [activeCollection]
+  );
+
+  const serviceOptions = useMemo(
+    () => collectUniqueSortedOptions(activeCollection.map((l) => l.serviceType)),
+    [activeCollection]
+  );
+
   const activityStatsByLead = useMemo(() => {
     const map = new Map<string, { total: number; done: number; running: boolean; seconds: number }>();
     for (const act of leadActivities) {
@@ -213,25 +239,86 @@ export function CrmModule({
     return map;
   }, [leadActivities]);
 
+  const activitySecondsByLeadId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [id, st] of activityStatsByLead.entries()) {
+      map.set(id, st.seconds);
+    }
+    return map;
+  }, [activityStatsByLead]);
+
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return activeCollection.filter((lead) => {
+    const matched = activeCollection.filter((lead) => {
       if (scopeFilter === 'mine' && lead.assignedToUid !== currentUserUid) return false;
       if (scopeFilter === 'created' && lead.ownerId !== currentUserUid) return false;
       if (stageFilter !== 'all' && lead.stage !== stageFilter) return false;
       if (ownerFilter !== 'all' && (lead.leadOwner || '').trim() !== ownerFilter) return false;
+      if (
+        sourceFilter !== 'all' &&
+        (lead.source || '').trim().toLowerCase() !== sourceFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        serviceFilter !== 'all' &&
+        (lead.serviceType || '').trim().toLowerCase() !== serviceFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      const isClosed = lead.stage === 'won' || lead.stage === 'lost';
+      if (!matchesDueDateBucket(lead.expectedCloseDate, dueFilter, todayIso, isClosed)) return false;
       if (!q) return true;
       return (
         lead.title.toLowerCase().includes(q) ||
         lead.company.toLowerCase().includes(q) ||
         lead.contactName.toLowerCase().includes(q) ||
         lead.serviceType.toLowerCase().includes(q) ||
+        (lead.source || '').toLowerCase().includes(q) ||
         (lead.leadCode || '').toLowerCase().includes(q) ||
         (lead.leadOwner || '').toLowerCase().includes(q) ||
         lead.contactPhone.toLowerCase().includes(q)
       );
     });
-  }, [activeCollection, scopeFilter, currentUserUid, search, stageFilter, ownerFilter]);
+    return sortLeads(matched, sortBy, sortDir, activitySecondsByLeadId);
+  }, [
+    activeCollection,
+    scopeFilter,
+    currentUserUid,
+    search,
+    stageFilter,
+    ownerFilter,
+    sourceFilter,
+    serviceFilter,
+    dueFilter,
+    todayIso,
+    sortBy,
+    sortDir,
+    activitySecondsByLeadId,
+  ]);
+
+  const hasActiveFilterOrSort =
+    search.trim() !== '' ||
+    scopeFilter !== 'all' ||
+    stageFilter !== 'all' ||
+    ownerFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    serviceFilter !== 'all' ||
+    dueFilter !== 'all' ||
+    sortBy !== 'dateCreated' ||
+    sortDir !== 'desc';
+
+  const resetFilters = () => {
+    setSearch('');
+    setScopeFilter('all');
+    setStageFilter('all');
+    setOwnerFilter('all');
+    setSourceFilter('all');
+    setServiceFilter('all');
+    setDueFilter('all');
+    setSortBy('dateCreated');
+    setSortDir('desc');
+  };
 
   const summary = useMemo(() => calculatePipelineSummary(opportunities), [opportunities]);
 
@@ -539,6 +626,76 @@ export function CrmModule({
             <option value="created">Created by me</option>
           </select>
 
+          <select
+            aria-label="Filter by source"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          >
+            <option value="all">All sources</option>
+            {sourceOptions.map((src) => (
+              <option key={src} value={src}>
+                {src}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by service"
+            value={serviceFilter}
+            onChange={(e) => setServiceFilter(e.target.value)}
+            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          >
+            <option value="all">All services</option>
+            {serviceOptions.map((svc) => (
+              <option key={svc} value={svc}>
+                {svc}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by close date"
+            value={dueFilter}
+            onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
+            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          >
+            {DUE_DATE_BUCKET_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.id === 'all' ? 'All close dates' : opt.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="inline-flex items-center rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
+            <select
+              aria-label="Sort leads and opportunities"
+              value={sortBy}
+              onChange={(e) => {
+                const next = e.target.value as LeadSortField;
+                setSortBy(next);
+                const meta = LEAD_SORT_OPTIONS.find((o) => o.id === next);
+                if (meta) setSortDir(meta.defaultDir);
+              }}
+              className="px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
+            >
+              {LEAD_SORT_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  Sort: {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
+              title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
+              className="px-2 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors"
+            >
+              {sortDir === 'asc' ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setShowHistoryView((v) => !v)}
@@ -551,6 +708,21 @@ export function CrmModule({
             <History className="w-3.5 h-3.5" />
             History ({crmHistory.length})
           </button>
+
+          {hasActiveFilterOrSort && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-[#F7F7F5] hover:bg-[#EFEFEB] border border-[#E5E5E2] rounded-md transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset
+            </button>
+          )}
+
+          <span className="text-xs font-medium text-[#687080] tabular-nums whitespace-nowrap">
+            Showing {filteredRecords.length} of {activeCollection.length}
+          </span>
 
           {isCrmAdmin && (
             <span className="inline-flex items-center px-2.5 py-1 text-[11px] font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md whitespace-nowrap">

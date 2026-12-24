@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Briefcase,
   Calendar,
   CheckCircle2,
@@ -12,6 +14,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   UserCheck,
@@ -20,15 +23,23 @@ import {
 import {
   BUSINESS_UNITS,
   calculateTaskSummary,
+  collectUniqueSortedOptions,
+  DUE_DATE_BUCKET_OPTIONS,
   formatDurationSeconds,
   formatHoursCompact,
   FUNCTIONAL_TEAMS,
   getFunctionalTeamMeta,
   getTaskElapsedSeconds,
   isTaskCheckedIn,
+  matchesDueDateBucket,
+  sortTasks,
   TASK_CATEGORIES,
   TASK_PRIORITY_META,
+  TASK_SORT_OPTIONS,
   TASK_STATUS_META,
+  type DueDateBucketFilter,
+  type SortDirection,
+  type TaskSortField,
 } from '../lib/domain';
 import { useLanguage } from '../lib/i18n';
 import { taskInputSchema } from '../lib/validation';
@@ -121,8 +132,15 @@ export function TasksModule({
 
   const [viewMode, setViewMode] = useState<'board' | 'list'>('board');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'checked_in'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | TaskStatus>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
   const [teamFilter, setTeamFilter] = useState<'all' | FunctionalTeam>('all');
+  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [dueFilter, setDueFilter] = useState<DueDateBucketFilter>('all');
+  const [sortBy, setSortBy] = useState<TaskSortField>('priority');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const [search, setSearch] = useState('');
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -183,54 +201,134 @@ export function TasksModule({
     [tasks, currentUserUid]
   );
 
+  const unitTasks = useMemo(
+    () => tasks.filter((t) => selectedUnit === 'ALL' || (t.businessUnit ?? 'ADCA') === selectedUnit),
+    [tasks, selectedUnit]
+  );
+
+  const assigneeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of assignableUsers) {
+      if (u.uid) map.set(u.uid, u.name || u.email || u.uid);
+    }
+    for (const t of unitTasks) {
+      if (t.assignedToUid && !map.has(t.assignedToUid)) {
+        map.set(t.assignedToUid, t.assignedToName || t.assignedToEmail || t.assignedToUid);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([uid, name]) => ({ uid, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }, [assignableUsers, unitTasks]);
+
+  const categoryOptions = useMemo(
+    () => collectUniqueSortedOptions(unitTasks.map((t) => t.category)),
+    [unitTasks]
+  );
+
+  const projectOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const t of unitTasks) {
+      if (!t.linkedProjectId) continue;
+      if (!seen.has(t.linkedProjectId)) {
+        seen.set(t.linkedProjectId, projectMap.get(t.linkedProjectId)?.name || 'Linked project');
+      }
+    }
+    return Array.from(seen.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }, [unitTasks, projectMap]);
+
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const priorityRank: Record<TaskPriority, number> = { high: 0, medium: 1, low: 2 };
-
-    return tasks
-      .filter((t) => {
-        if (selectedUnit !== 'ALL' && (t.businessUnit ?? 'ADCA') !== selectedUnit) return false;
-        if (scopeFilter === 'mine') {
-          const isMine =
-            t.assignedToUid === currentUserUid ||
-            (!t.assignedToUid && t.ownerId === currentUserUid) ||
-            t.checkedInByUid === currentUserUid;
-          if (!isMine) return false;
-        }
-        if (scopeFilter === 'checked_in' && !isTaskCheckedIn(t)) return false;
-        if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
-        if (teamFilter !== 'all' && t.functionalTeam !== teamFilter) return false;
-        if (!q) return true;
-        const projName = t.linkedProjectId ? projectMap.get(t.linkedProjectId)?.name || '' : '';
-        const leadName = t.linkedLeadId ? leadMap.get(t.linkedLeadId)?.company || '' : '';
-        return (
-          t.title.toLowerCase().includes(q) ||
-          t.description.toLowerCase().includes(q) ||
-          t.category.toLowerCase().includes(q) ||
-          (t.assignedToName || '').toLowerCase().includes(q) ||
-          projName.toLowerCase().includes(q) ||
-          leadName.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const aLive = isTaskCheckedIn(a) ? 0 : 1;
-        const bLive = isTaskCheckedIn(b) ? 0 : 1;
-        if (aLive !== bLive) return aLive - bLive;
-        const pDiff = priorityRank[a.priority] - priorityRank[b.priority];
-        if (pDiff !== 0) return pDiff;
-        return (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31');
-      });
+    const matched = unitTasks.filter((t) => {
+      if (scopeFilter === 'mine') {
+        const isMine =
+          t.assignedToUid === currentUserUid ||
+          (!t.assignedToUid && t.ownerId === currentUserUid) ||
+          t.checkedInByUid === currentUserUid;
+        if (!isMine) return false;
+      }
+      if (scopeFilter === 'checked_in' && !isTaskCheckedIn(t)) return false;
+      if (statusFilter !== 'all' && t.status !== statusFilter) return false;
+      if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
+      if (teamFilter !== 'all' && t.functionalTeam !== teamFilter) return false;
+      if (assigneeFilter !== 'all' && t.assignedToUid !== assigneeFilter) return false;
+      if (
+        categoryFilter !== 'all' &&
+        (t.category || '').trim().toLowerCase() !== categoryFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (projectFilter !== 'all' && t.linkedProjectId !== projectFilter) return false;
+      if (!matchesDueDateBucket(t.dueDate, dueFilter, todayIso, t.status === 'done')) return false;
+      if (!q) return true;
+      const projName = t.linkedProjectId ? projectMap.get(t.linkedProjectId)?.name || '' : '';
+      const leadName = t.linkedLeadId ? leadMap.get(t.linkedLeadId)?.company || '' : '';
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q) ||
+        (t.assignedToName || '').toLowerCase().includes(q) ||
+        projName.toLowerCase().includes(q) ||
+        leadName.toLowerCase().includes(q)
+      );
+    });
+    return sortTasks(matched, sortBy, sortDir, nowMs, true);
   }, [
-    tasks,
-    selectedUnit,
+    unitTasks,
     scopeFilter,
+    statusFilter,
     priorityFilter,
     teamFilter,
+    assigneeFilter,
+    categoryFilter,
+    projectFilter,
+    dueFilter,
+    todayIso,
     search,
     currentUserUid,
     projectMap,
     leadMap,
+    sortBy,
+    sortDir,
+    nowMs,
   ]);
+
+  const hasActiveFilterOrSort =
+    search.trim() !== '' ||
+    scopeFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    priorityFilter !== 'all' ||
+    teamFilter !== 'all' ||
+    assigneeFilter !== 'all' ||
+    categoryFilter !== 'all' ||
+    projectFilter !== 'all' ||
+    dueFilter !== 'all' ||
+    sortBy !== 'priority' ||
+    sortDir !== 'asc';
+
+  const resetFilters = () => {
+    setSearch('');
+    setScopeFilter('all');
+    setStatusFilter('all');
+    setPriorityFilter('all');
+    setTeamFilter('all');
+    setAssigneeFilter('all');
+    setCategoryFilter('all');
+    setProjectFilter('all');
+    setDueFilter('all');
+    setSortBy('priority');
+    setSortDir('asc');
+  };
+
+  const visibleBoardColumns = useMemo(
+    () =>
+      statusFilter === 'all'
+        ? TASK_STATUS_META
+        : TASK_STATUS_META.filter((c) => c.id === statusFilter),
+    [statusFilter]
+  );
 
   const stats = useMemo(
     () => calculateTaskSummary(filteredTasks, todayIso, nowMs),
@@ -630,6 +728,20 @@ export function TasksModule({
         </div>
 
         <select
+          aria-label="Filter by status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | TaskStatus)}
+          className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+        >
+          <option value="all">All Statuses</option>
+          {TASK_STATUS_META.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+
+        <select
           aria-label="Filter by priority"
           value={priorityFilter}
           onChange={(e) => setPriorityFilter(e.target.value as 'all' | TaskPriority)}
@@ -656,6 +768,107 @@ export function TasksModule({
             </option>
           ))}
         </select>
+
+        <select
+          aria-label="Filter by assignee"
+          value={assigneeFilter}
+          onChange={(e) => setAssigneeFilter(e.target.value)}
+          className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+        >
+          <option value="all">All Assignees</option>
+          {assigneeOptions.map((u) => (
+            <option key={u.uid} value={u.uid}>
+              {u.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter by category"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+        >
+          <option value="all">All Categories</option>
+          {categoryOptions.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat}
+            </option>
+          ))}
+        </select>
+
+        {projectOptions.length > 0 && (
+          <select
+            aria-label="Filter by project"
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A] max-w-[190px]"
+          >
+            <option value="all">All Projects</option>
+            {projectOptions.map((proj) => (
+              <option key={proj.id} value={proj.id}>
+                {proj.name}
+              </option>
+            ))}
+          </select>
+        )}
+
+        <select
+          aria-label="Filter by due date"
+          value={dueFilter}
+          onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
+          className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+        >
+          {DUE_DATE_BUCKET_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <div className="inline-flex items-center rounded-md border border-[#E5E5E2] bg-[#F7F7F5] overflow-hidden">
+          <select
+            aria-label="Sort tasks"
+            value={sortBy}
+            onChange={(e) => {
+              const next = e.target.value as TaskSortField;
+              setSortBy(next);
+              const meta = TASK_SORT_OPTIONS.find((o) => o.id === next);
+              if (meta) setSortDir(meta.defaultDir);
+            }}
+            className="px-2 py-1.5 text-xs font-medium bg-[#F7F7F5] text-[#0A0A0A] focus:outline-none"
+          >
+            {TASK_SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                Sort: {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+            aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
+            title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
+            className="px-2 py-1.5 border-l border-[#E5E5E2] text-[#0A0A0A] hover:bg-[#EFEFEB] transition-colors"
+          >
+            {sortDir === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+
+        {hasActiveFilterOrSort && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-[#F7F7F5] hover:bg-[#EFEFEB] border border-[#E5E5E2] rounded-md transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+        )}
+
+        <span className="text-xs font-medium text-[#687080] tabular-nums whitespace-nowrap ml-auto">
+          Showing {filteredTasks.length} of {unitTasks.length}
+        </span>
       </div>
 
       {/* Empty State */}
@@ -679,8 +892,12 @@ export function TasksModule({
         </div>
       ) : viewMode === 'board' ? (
         /* KANBAN BOARD VIEW */
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-          {TASK_STATUS_META.map((column) => {
+        <div
+          className={`grid grid-cols-1 gap-4 items-start ${
+            visibleBoardColumns.length === 1 ? 'max-w-xl' : 'lg:grid-cols-3'
+          }`}
+        >
+          {visibleBoardColumns.map((column) => {
             const colTasks = filteredTasks.filter((t) => t.status === column.id);
             return (
               <div

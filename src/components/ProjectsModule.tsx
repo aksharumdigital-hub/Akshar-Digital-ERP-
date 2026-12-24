@@ -1,11 +1,14 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Calendar,
   Clock,
   Kanban,
   List,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -14,11 +17,19 @@ import {
   AGENCY_SERVICES,
   BUSINESS_UNITS,
   calculateProjectStats,
+  collectUniqueSortedOptions,
+  DUE_DATE_BUCKET_OPTIONS,
   formatCurrency,
   formatHoursCompact,
   FUNCTIONAL_TEAMS,
   getFunctionalTeamMeta,
+  matchesDueDateBucket,
+  PROJECT_SORT_OPTIONS,
   PROJECT_STATUSES,
+  sortProjects,
+  type DueDateBucketFilter,
+  type ProjectSortField,
+  type SortDirection,
 } from '../lib/domain';
 import { projectInputSchema } from '../lib/validation';
 import type {
@@ -74,9 +85,17 @@ export function ProjectsModule({
   const canEdit = accessLevel === 'edit' || accessLevel === 'admin';
   const canAdmin = accessLevel === 'admin';
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const [viewMode, setViewMode] = useState<'board' | 'list'>('board');
   const [search, setSearch] = useState('');
   const [teamFilter, setTeamFilter] = useState<'all' | FunctionalTeam>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
+  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
+  const [clientFilter, setClientFilter] = useState<string>('all');
+  const [serviceFilter, setServiceFilter] = useState<string>('all');
+  const [dueFilter, setDueFilter] = useState<DueDateBucketFilter>('all');
+  const [sortBy, setSortBy] = useState<ProjectSortField>('dueDate');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -90,7 +109,7 @@ export function ProjectsModule({
     status: 'planning' as ProjectStatus,
     assignedToUid: currentUserUid,
     assigneeName: currentUserName,
-    dueDate: new Date().toISOString().slice(0, 10),
+    dueDate: todayIso,
     budget: '0',
     hoursBudgeted: '20',
     hoursLogged: '0',
@@ -100,11 +119,52 @@ export function ProjectsModule({
     notes: '',
   });
 
+  const unitProjects = useMemo(
+    () => projects.filter((p) => selectedUnit === 'ALL' || (p.businessUnit ?? 'ADCA') === selectedUnit),
+    [projects, selectedUnit]
+  );
+
+  const assigneeOptions = useMemo(
+    () => collectUniqueSortedOptions(unitProjects.map((p) => p.assigneeName)),
+    [unitProjects]
+  );
+
+  const clientOptions = useMemo(
+    () => collectUniqueSortedOptions(unitProjects.map((p) => p.clientName)),
+    [unitProjects]
+  );
+
+  const serviceOptions = useMemo(
+    () => collectUniqueSortedOptions(unitProjects.map((p) => p.serviceType)),
+    [unitProjects]
+  );
+
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return projects.filter((p) => {
-      if (selectedUnit !== 'ALL' && (p.businessUnit ?? 'ADCA') !== selectedUnit) return false;
+    const matched = unitProjects.filter((p) => {
       if (teamFilter !== 'all' && p.functionalTeam !== teamFilter) return false;
+      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (
+        assigneeFilter !== 'all' &&
+        (p.assigneeName || '').trim().toLowerCase() !== assigneeFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        clientFilter !== 'all' &&
+        (p.clientName || '').trim().toLowerCase() !== clientFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        serviceFilter !== 'all' &&
+        (p.serviceType || '').trim().toLowerCase() !== serviceFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (!matchesDueDateBucket(p.dueDate, dueFilter, todayIso, p.status === 'completed')) {
+        return false;
+      }
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -113,7 +173,51 @@ export function ProjectsModule({
         p.serviceType.toLowerCase().includes(q)
       );
     });
-  }, [projects, selectedUnit, teamFilter, search]);
+    return sortProjects(matched, sortBy, sortDir);
+  }, [
+    unitProjects,
+    teamFilter,
+    statusFilter,
+    assigneeFilter,
+    clientFilter,
+    serviceFilter,
+    dueFilter,
+    todayIso,
+    search,
+    sortBy,
+    sortDir,
+  ]);
+
+  const hasActiveFilterOrSort =
+    search.trim() !== '' ||
+    teamFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    assigneeFilter !== 'all' ||
+    clientFilter !== 'all' ||
+    serviceFilter !== 'all' ||
+    dueFilter !== 'all' ||
+    sortBy !== 'dueDate' ||
+    sortDir !== 'asc';
+
+  const resetFilters = () => {
+    setSearch('');
+    setTeamFilter('all');
+    setStatusFilter('all');
+    setAssigneeFilter('all');
+    setClientFilter('all');
+    setServiceFilter('all');
+    setDueFilter('all');
+    setSortBy('dueDate');
+    setSortDir('asc');
+  };
+
+  const visibleBoardColumns = useMemo(
+    () =>
+      statusFilter === 'all'
+        ? PROJECT_STATUSES
+        : PROJECT_STATUSES.filter((col) => col.id === statusFilter),
+    [statusFilter]
+  );
 
   const stats = useMemo(() => calculateProjectStats(filteredProjects), [filteredProjects]);
 
@@ -304,22 +408,35 @@ export function ProjectsModule({
       </div>
 
       {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
+      <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[200px] max-w-xs">
           <Search className="w-4 h-4 text-[#8C8C8C] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
-            type="text"
+            type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search projects, clients, assignees, or services..."
-            className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
+            placeholder="Search projects, clients, assignees..."
+            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
           />
         </div>
+        <select
+          aria-label="Filter by status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | ProjectStatus)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+        >
+          <option value="all">All statuses</option>
+          {PROJECT_STATUSES.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.label}
+            </option>
+          ))}
+        </select>
         <select
           aria-label="Filter by functional team"
           value={teamFilter}
           onChange={(e) => setTeamFilter(e.target.value as 'all' | FunctionalTeam)}
-          className="px-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-md"
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
           <option value="all">All 12 Teams</option>
           {FUNCTIONAL_TEAMS.map((t) => (
@@ -328,12 +445,110 @@ export function ProjectsModule({
             </option>
           ))}
         </select>
+        <select
+          aria-label="Filter by assignee"
+          value={assigneeFilter}
+          onChange={(e) => setAssigneeFilter(e.target.value)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+        >
+          <option value="all">All assignees</option>
+          {assigneeOptions.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by client"
+          value={clientFilter}
+          onChange={(e) => setClientFilter(e.target.value)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md max-w-[190px]"
+        >
+          <option value="all">All clients</option>
+          {clientOptions.map((client) => (
+            <option key={client} value={client}>
+              {client}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by service"
+          value={serviceFilter}
+          onChange={(e) => setServiceFilter(e.target.value)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md max-w-[190px]"
+        >
+          <option value="all">All services</option>
+          {serviceOptions.map((svc) => (
+            <option key={svc} value={svc}>
+              {svc}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by due date"
+          value={dueFilter}
+          onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+        >
+          {DUE_DATE_BUCKET_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        <div className="inline-flex items-center rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
+          <select
+            aria-label="Sort projects"
+            value={sortBy}
+            onChange={(e) => {
+              const next = e.target.value as ProjectSortField;
+              setSortBy(next);
+              const meta = PROJECT_SORT_OPTIONS.find((o) => o.id === next);
+              if (meta) setSortDir(meta.defaultDir);
+            }}
+            className="px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
+          >
+            {PROJECT_SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                Sort: {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+            aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
+            title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
+            className="px-2 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors"
+          >
+            {sortDir === 'asc' ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
+          </button>
+        </div>
+        {hasActiveFilterOrSort && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-[#F7F7F5] hover:bg-[#EFEFEB] border border-[#E5E5E2] rounded-md transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+        )}
+        <span className="text-xs font-medium text-[#687080] tabular-nums whitespace-nowrap ml-auto">
+          Showing {filteredProjects.length} of {unitProjects.length}
+        </span>
       </div>
 
       {/* Board View */}
       {viewMode === 'board' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
-          {PROJECT_STATUSES.map((col) => {
+        <div
+          className={`grid grid-cols-1 gap-4 ${
+            visibleBoardColumns.length === 1
+              ? 'max-w-xl'
+              : 'md:grid-cols-2 xl:grid-cols-5'
+          }`}
+        >
+          {visibleBoardColumns.map((col) => {
             const colItems = filteredProjects.filter((p) => p.status === col.id);
             return (
               <div

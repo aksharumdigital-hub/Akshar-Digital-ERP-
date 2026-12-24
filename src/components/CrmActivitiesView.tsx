@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   Clock,
   History,
@@ -8,17 +10,26 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  ACTIVITY_SORT_OPTIONS,
   buildSafeMailtoUrl,
+  collectUniqueSortedOptions,
   CUSTOM_ACTIVITY_STATUSES,
   CUSTOM_ACTIVITY_TYPES,
+  DUE_DATE_BUCKET_OPTIONS,
   formatDurationSeconds,
   getActivityElapsedSeconds,
   LEAD_ACTIVITIES,
+  matchesDueDateBucket,
+  sortActivities,
+  type ActivitySortField,
+  type DueDateBucketFilter,
+  type SortDirection,
 } from '../lib/domain';
 import { leadActivityItemInputSchema } from '../lib/validation';
 import { CrmHistoryTimeline } from './CrmHistoryTimeline';
@@ -78,7 +89,12 @@ export function CrmActivitiesView({
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'running'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | CustomActivityStatus>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | CustomActivityType>('all');
   const [assigneeFilter, setAssigneeFilter] = useState('all');
+  const [leadFilter, setLeadFilter] = useState('all');
+  const [dueFilter, setDueFilter] = useState<DueDateBucketFilter>('all');
+  const [sortBy, setSortBy] = useState<ActivitySortField>('dueDate');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const [showModal, setShowModal] = useState(false);
   const [editingActivity, setEditingActivity] = useState<LeadActivityItem | null>(null);
   const [leadId, setLeadId] = useState('');
@@ -104,29 +120,90 @@ export function CrmActivitiesView({
     return () => window.clearInterval(id);
   }, [hasRunning]);
 
+  const leadCompanyOptions = useMemo(
+    () => collectUniqueSortedOptions(activities.map((a) => a.company)),
+    [activities]
+  );
+
+  const assigneeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of assignableUsers) {
+      if (u.uid) map.set(u.uid, u.name || u.email || u.uid);
+    }
+    for (const a of activities) {
+      if (a.assignedToUid && !map.has(a.assignedToUid)) {
+        map.set(a.assignedToUid, a.assignedToName || a.assignedToEmail || a.assignedToUid);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([uid, name]) => ({ uid, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }, [assignableUsers, activities]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return [...activities]
-      .filter((a) => {
-        if (scopeFilter === 'mine' && a.assignedToUid !== currentUserUid) return false;
-        if (scopeFilter === 'running' && !a.timerStartedAtMs) return false;
-        if (statusFilter !== 'all' && a.status !== statusFilter) return false;
-        if (assigneeFilter !== 'all' && a.assignedToUid !== assigneeFilter) return false;
-        if (!q) return true;
-        return (
-          a.title.toLowerCase().includes(q) ||
-          a.company.toLowerCase().includes(q) ||
-          a.assignedToName.toLowerCase().includes(q) ||
-          a.leadCode.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const aRun = a.timerStartedAtMs ? 1 : 0;
-        const bRun = b.timerStartedAtMs ? 1 : 0;
-        if (aRun !== bRun) return bRun - aRun;
-        return (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
-      });
-  }, [activities, scopeFilter, statusFilter, assigneeFilter, search, currentUserUid]);
+    const matched = activities.filter((a) => {
+      if (scopeFilter === 'mine' && a.assignedToUid !== currentUserUid) return false;
+      if (scopeFilter === 'running' && !a.timerStartedAtMs) return false;
+      if (statusFilter !== 'all' && a.status !== statusFilter) return false;
+      if (typeFilter !== 'all' && a.activityType !== typeFilter) return false;
+      if (assigneeFilter !== 'all' && a.assignedToUid !== assigneeFilter) return false;
+      if (
+        leadFilter !== 'all' &&
+        (a.company || '').trim().toLowerCase() !== leadFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      const isClosed = a.status === 'done' || a.status === 'cancelled';
+      if (!matchesDueDateBucket(a.dueDate, dueFilter, todayIso, isClosed)) return false;
+      if (!q) return true;
+      return (
+        a.title.toLowerCase().includes(q) ||
+        a.company.toLowerCase().includes(q) ||
+        a.assignedToName.toLowerCase().includes(q) ||
+        a.leadCode.toLowerCase().includes(q) ||
+        (a.activityType || '').toLowerCase().includes(q)
+      );
+    });
+    return sortActivities(matched, sortBy, sortDir, nowMs, true);
+  }, [
+    activities,
+    scopeFilter,
+    statusFilter,
+    typeFilter,
+    assigneeFilter,
+    leadFilter,
+    dueFilter,
+    todayIso,
+    search,
+    currentUserUid,
+    sortBy,
+    sortDir,
+    nowMs,
+  ]);
+
+  const hasActiveFilterOrSort =
+    search.trim() !== '' ||
+    scopeFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    typeFilter !== 'all' ||
+    assigneeFilter !== 'all' ||
+    leadFilter !== 'all' ||
+    dueFilter !== 'all' ||
+    sortBy !== 'dueDate' ||
+    sortDir !== 'asc';
+
+  const resetFilters = () => {
+    setSearch('');
+    setScopeFilter('all');
+    setStatusFilter('all');
+    setTypeFilter('all');
+    setAssigneeFilter('all');
+    setLeadFilter('all');
+    setDueFilter('all');
+    setSortBy('dueDate');
+    setSortDir('asc');
+  };
 
   const totals = useMemo(() => {
     const runningCount = activities.filter((a) => Boolean(a.timerStartedAtMs)).length;
@@ -361,18 +438,103 @@ export function CrmActivitiesView({
         </select>
 
         <select
+          aria-label="Filter by activity type"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value as 'all' | CustomActivityType)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+        >
+          <option value="all">All types</option>
+          {CUSTOM_ACTIVITY_TYPES.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+
+        <select
           aria-label="Filter by assignee"
           value={assigneeFilter}
           onChange={(e) => setAssigneeFilter(e.target.value)}
           className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
           <option value="all">All assignees</option>
-          {assignableUsers.map((u) => (
+          {assigneeOptions.map((u) => (
             <option key={u.uid} value={u.uid}>
               {u.name}
             </option>
           ))}
         </select>
+
+        <select
+          aria-label="Filter by lead or company"
+          value={leadFilter}
+          onChange={(e) => setLeadFilter(e.target.value)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md max-w-[200px]"
+        >
+          <option value="all">All leads</option>
+          {leadCompanyOptions.map((company) => (
+            <option key={company} value={company}>
+              {company}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter by due date"
+          value={dueFilter}
+          onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
+          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+        >
+          {DUE_DATE_BUCKET_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <div className="inline-flex items-center rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
+          <select
+            aria-label="Sort activities"
+            value={sortBy}
+            onChange={(e) => {
+              const next = e.target.value as ActivitySortField;
+              setSortBy(next);
+              const meta = ACTIVITY_SORT_OPTIONS.find((o) => o.id === next);
+              if (meta) setSortDir(meta.defaultDir);
+            }}
+            className="px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
+          >
+            {ACTIVITY_SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                Sort: {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+            aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
+            title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
+            className="px-2 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors"
+          >
+            {sortDir === 'asc' ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {hasActiveFilterOrSort && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-[#F7F7F5] hover:bg-[#EFEFEB] border border-[#E5E5E2] rounded-md transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+        )}
+
+        <span className="text-xs font-medium text-[#687080] tabular-nums whitespace-nowrap ml-auto">
+          Showing {filtered.length} of {activities.length}
+        </span>
       </div>
 
       {/* Table */}

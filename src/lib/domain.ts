@@ -14,6 +14,7 @@ import type {
   FunctionalTeam,
   Invoice,
   Lead,
+  LeadActivityItem,
   LeadActivityKey,
   LeadActivityStatus,
   LeadRecordType,
@@ -24,6 +25,8 @@ import type {
   OrderLineItem,
   Project,
   ProjectStatus,
+  TaskPriority,
+  TaskStatus,
   TimesheetEntry,
   RetainerTier,
   SalesOrder,
@@ -5187,6 +5190,388 @@ export function computeScreenFrameChange(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Dynamic Sorting & Filtering Helpers (Leads, Activities, Projects, Tasks)
+// ---------------------------------------------------------------------------
 
+export type SortDirection = 'asc' | 'desc';
 
+export type DueDateBucketFilter = 'all' | 'overdue' | 'today' | 'upcoming' | 'no_date';
 
+export const DUE_DATE_BUCKET_OPTIONS: { id: DueDateBucketFilter; label: string }[] = [
+  { id: 'all', label: 'All due dates' },
+  { id: 'overdue', label: 'Overdue' },
+  { id: 'today', label: 'Due today' },
+  { id: 'upcoming', label: 'Upcoming' },
+  { id: 'no_date', label: 'No due date' },
+];
+
+export function matchesDueDateBucket(
+  dueDate: string | undefined | null,
+  bucket: DueDateBucketFilter,
+  todayIso: string,
+  isDone = false
+): boolean {
+  if (bucket === 'all') return true;
+  const clean = (dueDate || '').trim().slice(0, 10);
+  if (bucket === 'no_date') return clean === '';
+  if (!clean) return false;
+  if (bucket === 'overdue') return !isDone && clean < todayIso;
+  if (bucket === 'today') return clean === todayIso;
+  if (bucket === 'upcoming') return clean > todayIso;
+  return true;
+}
+
+export function collectUniqueSortedOptions(values: (string | undefined | null)[]): string[] {
+  const seen = new Map<string, string>();
+  for (const raw of values) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) seen.set(key, trimmed);
+  }
+  return Array.from(seen.values()).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: 'base' })
+  );
+}
+
+export function compareStrings(a: string, b: string, dir: SortDirection): number {
+  const cmp = (a || '').localeCompare(b || '', undefined, { sensitivity: 'base' });
+  return dir === 'asc' ? cmp : -cmp;
+}
+
+export function compareNumbers(a: number, b: number, dir: SortDirection): number {
+  const safeA = Number.isFinite(a) ? a : 0;
+  const safeB = Number.isFinite(b) ? b : 0;
+  return dir === 'asc' ? safeA - safeB : safeB - safeA;
+}
+
+export function compareDateStrings(
+  a: string | undefined | null,
+  b: string | undefined | null,
+  dir: SortDirection
+): number {
+  const cleanA = (a || '').trim().slice(0, 10);
+  const cleanB = (b || '').trim().slice(0, 10);
+  if (!cleanA && !cleanB) return 0;
+  // Empty dates always sort last regardless of direction
+  if (!cleanA) return 1;
+  if (!cleanB) return -1;
+  const cmp = cleanA.localeCompare(cleanB);
+  return dir === 'asc' ? cmp : -cmp;
+}
+
+const LEAD_STAGE_ORDER: Record<LeadStage, number> = {
+  new: 0,
+  qualified: 1,
+  discovery: 2,
+  proposal: 3,
+  negotiation: 4,
+  won: 5,
+  lost: 6,
+};
+
+export type LeadSortField =
+  | 'dateCreated'
+  | 'expectedRevenue'
+  | 'probability'
+  | 'expectedCloseDate'
+  | 'company'
+  | 'stage'
+  | 'leadOwner'
+  | 'activityTime';
+
+export const LEAD_SORT_OPTIONS: { id: LeadSortField; label: string; defaultDir: SortDirection }[] = [
+  { id: 'dateCreated', label: 'Created Date', defaultDir: 'desc' },
+  { id: 'expectedRevenue', label: 'Est. Value', defaultDir: 'desc' },
+  { id: 'probability', label: 'Probability', defaultDir: 'desc' },
+  { id: 'expectedCloseDate', label: 'Close Date', defaultDir: 'asc' },
+  { id: 'company', label: 'Company', defaultDir: 'asc' },
+  { id: 'stage', label: 'Stage', defaultDir: 'asc' },
+  { id: 'leadOwner', label: 'Owner', defaultDir: 'asc' },
+  { id: 'activityTime', label: 'Activity Time', defaultDir: 'desc' },
+];
+
+export function sortLeads<T extends Lead>(
+  leads: T[],
+  sortBy: LeadSortField,
+  dir: SortDirection,
+  activitySecondsByLeadId?: Map<string, number>
+): T[] {
+  return [...leads].sort((a, b) => {
+    let diff = 0;
+    switch (sortBy) {
+      case 'dateCreated':
+        diff = compareDateStrings(
+          a.dateCreated || toDateIso(a.createdAt),
+          b.dateCreated || toDateIso(b.createdAt),
+          dir
+        );
+        break;
+      case 'expectedRevenue':
+        diff = compareNumbers(a.expectedRevenue, b.expectedRevenue, dir);
+        break;
+      case 'probability':
+        diff = compareNumbers(a.probability, b.probability, dir);
+        break;
+      case 'expectedCloseDate':
+        diff = compareDateStrings(a.expectedCloseDate, b.expectedCloseDate, dir);
+        break;
+      case 'company':
+        diff = compareStrings(a.company, b.company, dir);
+        break;
+      case 'stage':
+        diff = compareNumbers(LEAD_STAGE_ORDER[a.stage] ?? 99, LEAD_STAGE_ORDER[b.stage] ?? 99, dir);
+        break;
+      case 'leadOwner':
+        diff = compareStrings(a.leadOwner || '', b.leadOwner || '', dir);
+        break;
+      case 'activityTime':
+        diff = compareNumbers(
+          activitySecondsByLeadId?.get(a.id) ?? 0,
+          activitySecondsByLeadId?.get(b.id) ?? 0,
+          dir
+        );
+        break;
+    }
+    if (diff !== 0) return diff;
+    return compareStrings(a.company, b.company, 'asc');
+  });
+}
+
+const ACTIVITY_STATUS_ORDER: Record<LeadActivityItem['status'], number> = {
+  in_progress: 0,
+  todo: 1,
+  done: 2,
+  cancelled: 3,
+};
+
+export type ActivitySortField =
+  | 'dueDate'
+  | 'status'
+  | 'elapsed'
+  | 'title'
+  | 'company'
+  | 'assignee'
+  | 'type';
+
+export const ACTIVITY_SORT_OPTIONS: {
+  id: ActivitySortField;
+  label: string;
+  defaultDir: SortDirection;
+}[] = [
+  { id: 'dueDate', label: 'Due Date', defaultDir: 'asc' },
+  { id: 'status', label: 'Status', defaultDir: 'asc' },
+  { id: 'elapsed', label: 'Time Logged', defaultDir: 'desc' },
+  { id: 'title', label: 'Activity', defaultDir: 'asc' },
+  { id: 'company', label: 'Lead / Company', defaultDir: 'asc' },
+  { id: 'assignee', label: 'Assignee', defaultDir: 'asc' },
+  { id: 'type', label: 'Type', defaultDir: 'asc' },
+];
+
+export function sortActivities<T extends LeadActivityItem>(
+  activities: T[],
+  sortBy: ActivitySortField,
+  dir: SortDirection,
+  nowMs = Date.now(),
+  pinRunningFirst = true
+): T[] {
+  return [...activities].sort((a, b) => {
+    if (pinRunningFirst) {
+      const aRun = a.timerStartedAtMs ? 1 : 0;
+      const bRun = b.timerStartedAtMs ? 1 : 0;
+      if (aRun !== bRun) return bRun - aRun;
+    }
+    let diff = 0;
+    switch (sortBy) {
+      case 'dueDate':
+        diff = compareDateStrings(a.dueDate, b.dueDate, dir);
+        break;
+      case 'status':
+        diff = compareNumbers(
+          ACTIVITY_STATUS_ORDER[a.status] ?? 99,
+          ACTIVITY_STATUS_ORDER[b.status] ?? 99,
+          dir
+        );
+        break;
+      case 'elapsed':
+        diff = compareNumbers(
+          getActivityElapsedSeconds(a, nowMs),
+          getActivityElapsedSeconds(b, nowMs),
+          dir
+        );
+        break;
+      case 'title':
+        diff = compareStrings(a.title, b.title, dir);
+        break;
+      case 'company':
+        diff = compareStrings(a.company, b.company, dir);
+        break;
+      case 'assignee':
+        diff = compareStrings(a.assignedToName || '', b.assignedToName || '', dir);
+        break;
+      case 'type':
+        diff = compareStrings(a.activityType, b.activityType, dir);
+        break;
+    }
+    if (diff !== 0) return diff;
+    return compareStrings(a.title, b.title, 'asc');
+  });
+}
+
+const PROJECT_STATUS_ORDER: Record<ProjectStatus, number> = {
+  in_progress: 0,
+  review: 1,
+  planning: 2,
+  on_hold: 3,
+  completed: 4,
+};
+
+export type ProjectSortField =
+  | 'dueDate'
+  | 'progress'
+  | 'budget'
+  | 'hoursLogged'
+  | 'name'
+  | 'client'
+  | 'status';
+
+export const PROJECT_SORT_OPTIONS: {
+  id: ProjectSortField;
+  label: string;
+  defaultDir: SortDirection;
+}[] = [
+  { id: 'dueDate', label: 'Due Date', defaultDir: 'asc' },
+  { id: 'progress', label: 'Progress', defaultDir: 'desc' },
+  { id: 'budget', label: 'Budget', defaultDir: 'desc' },
+  { id: 'hoursLogged', label: 'Hours Logged', defaultDir: 'desc' },
+  { id: 'name', label: 'Project Name', defaultDir: 'asc' },
+  { id: 'client', label: 'Client', defaultDir: 'asc' },
+  { id: 'status', label: 'Status', defaultDir: 'asc' },
+];
+
+export function sortProjects<T extends Project>(
+  projects: T[],
+  sortBy: ProjectSortField,
+  dir: SortDirection
+): T[] {
+  return [...projects].sort((a, b) => {
+    let diff = 0;
+    switch (sortBy) {
+      case 'dueDate':
+        diff = compareDateStrings(a.dueDate, b.dueDate, dir);
+        break;
+      case 'progress':
+        diff = compareNumbers(a.progress, b.progress, dir);
+        break;
+      case 'budget':
+        diff = compareNumbers(a.budget, b.budget, dir);
+        break;
+      case 'hoursLogged':
+        diff = compareNumbers(a.hoursLogged, b.hoursLogged, dir);
+        break;
+      case 'name':
+        diff = compareStrings(a.name, b.name, dir);
+        break;
+      case 'client':
+        diff = compareStrings(a.clientName, b.clientName, dir);
+        break;
+      case 'status':
+        diff = compareNumbers(
+          PROJECT_STATUS_ORDER[a.status] ?? 99,
+          PROJECT_STATUS_ORDER[b.status] ?? 99,
+          dir
+        );
+        break;
+    }
+    if (diff !== 0) return diff;
+    return compareStrings(a.name, b.name, 'asc');
+  });
+}
+
+const TASK_PRIORITY_ORDER: Record<TaskPriority, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
+const TASK_STATUS_ORDER: Record<TaskStatus, number> = {
+  in_progress: 0,
+  todo: 1,
+  done: 2,
+};
+
+export type TaskSortField =
+  | 'priority'
+  | 'dueDate'
+  | 'status'
+  | 'loggedTime'
+  | 'estimatedHours'
+  | 'title'
+  | 'assignee';
+
+export const TASK_SORT_OPTIONS: {
+  id: TaskSortField;
+  label: string;
+  defaultDir: SortDirection;
+}[] = [
+  { id: 'priority', label: 'Priority', defaultDir: 'asc' },
+  { id: 'dueDate', label: 'Due Date', defaultDir: 'asc' },
+  { id: 'status', label: 'Status', defaultDir: 'asc' },
+  { id: 'loggedTime', label: 'Time Logged', defaultDir: 'desc' },
+  { id: 'estimatedHours', label: 'Est. Hours', defaultDir: 'desc' },
+  { id: 'title', label: 'Task Title', defaultDir: 'asc' },
+  { id: 'assignee', label: 'Assignee', defaultDir: 'asc' },
+];
+
+export function sortTasks<T extends AgencyTask>(
+  tasks: T[],
+  sortBy: TaskSortField,
+  dir: SortDirection,
+  nowMs = Date.now(),
+  pinCheckedInFirst = true
+): T[] {
+  return [...tasks].sort((a, b) => {
+    if (pinCheckedInFirst) {
+      const aLive = isTaskCheckedIn(a) ? 0 : 1;
+      const bLive = isTaskCheckedIn(b) ? 0 : 1;
+      if (aLive !== bLive) return aLive - bLive;
+    }
+    let diff = 0;
+    switch (sortBy) {
+      case 'priority':
+        diff = compareNumbers(
+          TASK_PRIORITY_ORDER[a.priority] ?? 99,
+          TASK_PRIORITY_ORDER[b.priority] ?? 99,
+          dir
+        );
+        break;
+      case 'dueDate':
+        diff = compareDateStrings(a.dueDate, b.dueDate, dir);
+        break;
+      case 'status':
+        diff = compareNumbers(
+          TASK_STATUS_ORDER[a.status] ?? 99,
+          TASK_STATUS_ORDER[b.status] ?? 99,
+          dir
+        );
+        break;
+      case 'loggedTime':
+        diff = compareNumbers(getTaskElapsedSeconds(a, nowMs), getTaskElapsedSeconds(b, nowMs), dir);
+        break;
+      case 'estimatedHours':
+        diff = compareNumbers(a.estimatedHours ?? 0, b.estimatedHours ?? 0, dir);
+        break;
+      case 'title':
+        diff = compareStrings(a.title, b.title, dir);
+        break;
+      case 'assignee':
+        diff = compareStrings(a.assignedToName || '', b.assignedToName || '', dir);
+        break;
+    }
+    if (diff !== 0) return diff;
+    const secondaryDate = compareDateStrings(a.dueDate, b.dueDate, 'asc');
+    if (secondaryDate !== 0) return secondaryDate;
+    return compareStrings(a.title, b.title, 'asc');
+  });
+}

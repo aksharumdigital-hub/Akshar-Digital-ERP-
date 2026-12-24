@@ -100,6 +100,13 @@ import {
   shouldCaptureScreenshot,
   shouldShowMobileCaptureReminder,
   summarizeEmployeeScreenshots,
+  collectUniqueSortedOptions,
+  compareDateStrings,
+  matchesDueDateBucket,
+  sortActivities,
+  sortLeads,
+  sortProjects,
+  sortTasks,
   TIMESHEET_CSV_HEADERS,
   toDateIso,
   toTimestampMs,
@@ -112,6 +119,7 @@ import type {
   Expense,
   Invoice,
   Lead,
+  LeadActivityItem,
   LeaveRequest,
   Project,
   TeamMember,
@@ -2534,13 +2542,217 @@ test('computeScreenFrameChange detects entire-system activity while ignoring Win
   assert.equal(computeScreenFrameChange(base, new Uint8Array(10)).isActive, false);
 });
 
+test('matchesDueDateBucket and collectUniqueSortedOptions handle buckets, done state, and deduping', () => {
+  const today = '2026-12-24';
+  assert.equal(matchesDueDateBucket('2026-12-20', 'overdue', today, false), true);
+  assert.equal(matchesDueDateBucket('2026-12-20', 'overdue', today, true), false);
+  assert.equal(matchesDueDateBucket('2026-12-24', 'today', today), true);
+  assert.equal(matchesDueDateBucket('2026-12-24T10:30:00Z', 'today', today), true);
+  assert.equal(matchesDueDateBucket('2026-12-28', 'upcoming', today), true);
+  assert.equal(matchesDueDateBucket('', 'no_date', today), true);
+  assert.equal(matchesDueDateBucket('   ', 'no_date', today), true);
+  assert.equal(matchesDueDateBucket('2026-12-20', 'no_date', today), false);
+  assert.equal(matchesDueDateBucket('', 'all', today), true);
 
+  assert.deepEqual(
+    collectUniqueSortedOptions(['  Meta Ads ', 'referral', 'META ADS', '', null, undefined, 'Direct']),
+    ['Direct', 'Meta Ads', 'referral']
+  );
 
+  // Empty dates always sort last regardless of direction
+  assert.equal(compareDateStrings('', '2026-12-20', 'asc'), 1);
+  assert.equal(compareDateStrings('', '2026-12-20', 'desc'), 1);
+  assert.equal(compareDateStrings('2026-12-20', '', 'desc'), -1);
+  assert.equal(compareDateStrings('2026-12-10', '2026-12-20', 'asc') < 0, true);
+  assert.equal(compareDateStrings('2026-12-10', '2026-12-20', 'desc') > 0, true);
+});
 
+test('sortLeads, sortActivities, sortProjects, and sortTasks sort dynamically in both directions', () => {
+  const leads: Lead[] = [
+    makeLead({ id: 'l1', company: 'Zebra Co', expectedRevenue: 10000, probability: 20, stage: 'new', dateCreated: '2026-12-01', expectedCloseDate: '' }),
+    makeLead({ id: 'l2', company: 'Alpha Co', expectedRevenue: 50000, probability: 80, stage: 'negotiation', dateCreated: '2026-12-20', expectedCloseDate: '2026-12-30' }),
+    makeLead({ id: 'l3', company: 'Middle Co', expectedRevenue: 25000, probability: 50, stage: 'proposal', dateCreated: '2026-12-10', expectedCloseDate: '2026-12-25' }),
+  ];
 
+  assert.deepEqual(sortLeads(leads, 'expectedRevenue', 'desc').map((l) => l.id), ['l2', 'l3', 'l1']);
+  assert.deepEqual(sortLeads(leads, 'expectedRevenue', 'asc').map((l) => l.id), ['l1', 'l3', 'l2']);
+  assert.deepEqual(sortLeads(leads, 'company', 'asc').map((l) => l.id), ['l2', 'l3', 'l1']);
+  assert.deepEqual(sortLeads(leads, 'expectedCloseDate', 'asc').map((l) => l.id), ['l3', 'l2', 'l1']);
+  assert.deepEqual(sortLeads(leads, 'expectedCloseDate', 'desc').map((l) => l.id), ['l2', 'l3', 'l1']);
+  assert.deepEqual(
+    sortLeads(leads, 'activityTime', 'desc', new Map([['l1', 900], ['l3', 300]])).map((l) => l.id),
+    ['l1', 'l3', 'l2']
+  );
 
+  const activities: LeadActivityItem[] = [
+    {
+      id: 'a1',
+      leadId: 'l1',
+      leadCode: 'LD-1',
+      company: 'Zebra Co',
+      leadTitle: 'T1',
+      title: 'Send Deck',
+      activityType: 'email',
+      status: 'todo',
+      assignedToUid: 'u1',
+      assignedToName: 'Riddhi',
+      assignedToEmail: '',
+      dueDate: '2026-12-28',
+      timerStartedAtMs: null,
+      accumulatedSeconds: 120,
+      notes: '',
+      businessUnit: 'ADCA',
+      ownerId: 'u1',
+    },
+    {
+      id: 'a2',
+      leadId: 'l2',
+      leadCode: 'LD-2',
+      company: 'Alpha Co',
+      leadTitle: 'T2',
+      title: 'Discovery Call',
+      activityType: 'call',
+      status: 'in_progress',
+      assignedToUid: 'u2',
+      assignedToName: 'Akshar',
+      assignedToEmail: '',
+      dueDate: '2026-12-22',
+      timerStartedAtMs: 1000,
+      accumulatedSeconds: 60,
+      notes: '',
+      businessUnit: 'ADCA',
+      ownerId: 'u2',
+    },
+    {
+      id: 'a3',
+      leadId: 'l3',
+      leadCode: 'LD-3',
+      company: 'Middle Co',
+      leadTitle: 'T3',
+      title: 'Proposal Review',
+      activityType: 'meeting',
+      status: 'done',
+      assignedToUid: 'u1',
+      assignedToName: 'Riddhi',
+      assignedToEmail: '',
+      dueDate: '',
+      timerStartedAtMs: null,
+      accumulatedSeconds: 600,
+      notes: '',
+      businessUnit: 'ADCA',
+      ownerId: 'u1',
+    },
+  ];
+  // Running timer pinned first by default
+  assert.equal(sortActivities(activities, 'elapsed', 'desc', 1000 + 30_000)[0].id, 'a2');
+  // Without pinning, pure elapsed sort puts a3 (600s) first
+  assert.deepEqual(
+    sortActivities(activities, 'elapsed', 'desc', 1000 + 30_000, false).map((a) => a.id),
+    ['a3', 'a1', 'a2']
+  );
+  assert.deepEqual(
+    sortActivities(activities, 'dueDate', 'asc', 1000, false).map((a) => a.id),
+    ['a2', 'a1', 'a3']
+  );
 
+  const projects: Project[] = [
+    {
+      id: 'p1',
+      name: 'Brand Refresh',
+      clientName: 'Zebra',
+      clientId: '',
+      orderId: '',
+      serviceType: 'Design',
+      status: 'planning',
+      assigneeName: 'Riddhi',
+      dueDate: '2026-12-30',
+      budget: 80000,
+      hoursBudgeted: 40,
+      hoursLogged: 10,
+      progress: 25,
+      notes: '',
+      ownerId: 'u1',
+    },
+    {
+      id: 'p2',
+      name: 'Ad Launch',
+      clientName: 'Alpha',
+      clientId: '',
+      orderId: '',
+      serviceType: 'Ads',
+      status: 'in_progress',
+      assigneeName: 'Akshar',
+      dueDate: '2026-12-20',
+      budget: 150000,
+      hoursBudgeted: 60,
+      hoursLogged: 45,
+      progress: 75,
+      notes: '',
+      ownerId: 'u1',
+    },
+  ];
+  assert.deepEqual(sortProjects(projects, 'progress', 'desc').map((p) => p.id), ['p2', 'p1']);
+  assert.deepEqual(sortProjects(projects, 'budget', 'asc').map((p) => p.id), ['p1', 'p2']);
+  assert.deepEqual(sortProjects(projects, 'client', 'asc').map((p) => p.id), ['p2', 'p1']);
+  assert.deepEqual(sortProjects(projects, 'dueDate', 'asc').map((p) => p.id), ['p2', 'p1']);
 
-
-
+  const tasks: AgencyTask[] = [
+    {
+      id: 't1',
+      title: 'Zeta task',
+      description: '',
+      dueDate: '2026-12-29',
+      priority: 'low',
+      status: 'todo',
+      linkedLeadId: '',
+      linkedOrderId: '',
+      linkedProjectId: '',
+      assignedToUid: 'u1',
+      assignedToName: 'Riddhi',
+      assignedToEmail: '',
+      estimatedHours: 5,
+      checkedInAtMs: null,
+      checkedInByUid: '',
+      checkedInByName: '',
+      accumulatedSeconds: 1800,
+      sessionCount: 1,
+      lastCheckInTime: '',
+      lastCheckOutTime: '',
+      category: 'General',
+      businessUnit: 'ADCA',
+      functionalTeam: 'operation',
+      ownerId: 'u1',
+    },
+    {
+      id: 't2',
+      title: 'Alpha task',
+      description: '',
+      dueDate: '2026-12-21',
+      priority: 'high',
+      status: 'in_progress',
+      linkedLeadId: '',
+      linkedOrderId: '',
+      linkedProjectId: '',
+      assignedToUid: 'u2',
+      assignedToName: 'Akshar',
+      assignedToEmail: '',
+      estimatedHours: 2,
+      checkedInAtMs: 1000,
+      checkedInByUid: 'u2',
+      checkedInByName: 'Akshar',
+      accumulatedSeconds: 100,
+      sessionCount: 1,
+      lastCheckInTime: '10:00',
+      lastCheckOutTime: '',
+      category: 'Design',
+      businessUnit: 'ADCA',
+      functionalTeam: 'design',
+      ownerId: 'u2',
+    },
+  ];
+  assert.deepEqual(sortTasks(tasks, 'priority', 'asc', 5000).map((t) => t.id), ['t2', 't1']);
+  assert.deepEqual(sortTasks(tasks, 'estimatedHours', 'desc', 5000, false).map((t) => t.id), ['t1', 't2']);
+  assert.deepEqual(sortTasks(tasks, 'title', 'asc', 5000, false).map((t) => t.id), ['t2', 't1']);
+  assert.deepEqual(sortTasks(tasks, 'loggedTime', 'desc', 5000, false).map((t) => t.id), ['t1', 't2']);
+});
 
