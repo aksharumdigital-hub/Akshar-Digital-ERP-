@@ -704,7 +704,7 @@ export function WorkforceModule({
                             {member.weeklyCapacityHours}h/wk
                             {member.hourlyRate > 0 && (
                               <span className="block text-[10px] text-[#687080]">
-                                {formatCurrency(member.hourlyRate, 'USD')}/h
+                                {formatCurrency(member.hourlyRate, 'INR')}/h
                               </span>
                             )}
                           </td>
@@ -1135,7 +1135,7 @@ export function WorkforceModule({
                             {load?.opportunitiesCount ?? 0}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums">
-                            {formatCurrency(load?.openPipelineValue ?? 0, 'USD')}
+                            {formatCurrency(load?.openPipelineValue ?? 0, 'INR')}
                           </td>
                           <td className="py-3 px-6 text-right font-mono tabular-nums text-[#8A6D00]">
                             {load?.pendingActivities ?? 0}
@@ -1273,7 +1273,7 @@ export function WorkforceModule({
                 </div>
                 <div>
                   <label htmlFor="wf-m-rate" className="block text-xs font-medium text-[#525866] mb-1">
-                    Hourly Rate (USD)
+                    Hourly Rate (₹ INR)
                   </label>
                   <input
                     id="wf-m-rate"

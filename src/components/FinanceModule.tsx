@@ -566,8 +566,7 @@ export function FinanceModule({
                     }
                     className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
                   >
-                    <option value="INR">INR</option>
-                    <option value="USD">USD</option>
+                    <option value="INR">INR (₹)</option>
                     <option value="EUR">EUR</option>
                     <option value="GBP">GBP</option>
                   </select>

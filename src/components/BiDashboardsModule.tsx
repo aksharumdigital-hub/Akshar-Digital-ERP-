@@ -130,13 +130,13 @@ export function BiDashboardsModule({
         <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
           <p className="text-[11px] font-medium text-[#687080]">Open Pipeline</p>
           <p className="mt-1 font-mono text-lg font-semibold text-[#0A0A0A] tabular-nums">
-            {formatCurrency(stats.sales.pipeline.totalPipelineValue, 'USD')}
+            {formatCurrency(stats.sales.pipeline.totalPipelineValue, 'INR')}
           </p>
         </div>
         <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
           <p className="text-[11px] font-medium text-[#687080]">Won Revenue</p>
           <p className="mt-1 font-mono text-lg font-semibold text-[#15803D] tabular-nums">
-            {formatCurrency(stats.sales.pipeline.wonValue, 'USD')}
+            {formatCurrency(stats.sales.pipeline.wonValue, 'INR')}
           </p>
         </div>
         <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
@@ -197,7 +197,7 @@ export function BiDashboardsModule({
                     Pipeline vs Weighted Forecast by Stage
                   </h2>
                   <p className="text-xs text-[#687080] mt-0.5">
-                    Avg open deal size: {formatCurrency(stats.sales.avgDealSize, 'USD')}
+                    Avg open deal size: {formatCurrency(stats.sales.avgDealSize, 'INR')}
                   </p>
                 </div>
               </div>
@@ -226,7 +226,7 @@ export function BiDashboardsModule({
                         width={60}
                       />
                       <Tooltip
-                        formatter={(val) => formatCurrency(Number(val), 'USD')}
+                        formatter={(val) => formatCurrency(Number(val), 'INR')}
                         contentStyle={{ borderColor: '#E5E5E2', borderRadius: 6, fontSize: 12 }}
                       />
                       <Legend wrapperStyle={{ fontSize: 12 }} />
@@ -273,7 +273,7 @@ export function BiDashboardsModule({
                         width={60}
                       />
                       <Tooltip
-                        formatter={(val) => formatCurrency(Number(val), 'USD')}
+                        formatter={(val) => formatCurrency(Number(val), 'INR')}
                         contentStyle={{ borderColor: '#E5E5E2', borderRadius: 6, fontSize: 12 }}
                       />
                       <Legend wrapperStyle={{ fontSize: 12 }} />
@@ -329,7 +329,7 @@ export function BiDashboardsModule({
                             {s.conversionRatePercent}%
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#15803D]">
-                            {formatCurrency(s.wonValue, 'USD')}
+                            {formatCurrency(s.wonValue, 'INR')}
                           </td>
                         </tr>
                       ))
@@ -370,7 +370,7 @@ export function BiDashboardsModule({
                             {svc.count}
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
-                            {formatCurrency(svc.value, 'USD')}
+                            {formatCurrency(svc.value, 'INR')}
                           </td>
                         </tr>
                       ))

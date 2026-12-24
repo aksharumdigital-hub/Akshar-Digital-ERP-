@@ -22,6 +22,8 @@ export interface AssistantMessage {
 interface ErpAssistantBotProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  launcherHidden?: boolean;
+  onHideLauncher?: () => void;
   currentUserUid: string;
   userName: string;
   activeModule: string;
@@ -30,12 +32,12 @@ interface ErpAssistantBotProps {
 }
 
 const SUGGESTED_PROMPTS = [
-  'Give me a full ERP executive summary',
-  'Which deals or activities need urgent follow-up?',
-  'Summarize team attendance and worked hours today',
-  'Show overdue invoices and finance health',
-  'How do I check in multiple times a day?',
-  'How do I customize my My Day shortcuts?',
+  'Give me a full ERP & organization summary',
+  'Aaj kitne log present hain? Pending kaam batao (Hinglish)',
+  'Aaje ketla leads aavya ane maru XP ketlu che? (Gujlish)',
+  'Show overdue invoices and finance health in ₹',
+  'Who is leading the agency leaderboard right now?',
+  'How do 5-min screenshots & idle auto check-out work?',
 ];
 
 function renderInlineFormatted(text: string, keyPrefix: string): ReactNode[] {
@@ -125,6 +127,8 @@ function SafeMessageBody({ text, isUser }: { text: string; isUser: boolean }) {
 export function ErpAssistantBot({
   open,
   onOpenChange,
+  launcherHidden = false,
+  onHideLauncher,
   currentUserUid,
   userName,
   activeModule,
@@ -148,6 +152,35 @@ export function ErpAssistantBot({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [launcherOffset, setLauncherOffset] = useState<{ bottom: number; right: number }>(() => {
+    try {
+      const raw = window.localStorage.getItem('akshar_ai_pos');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { bottom?: number; right?: number };
+        if (
+          typeof parsed.bottom === 'number' &&
+          typeof parsed.right === 'number' &&
+          Number.isFinite(parsed.bottom) &&
+          Number.isFinite(parsed.right)
+        ) {
+          return {
+            bottom: Math.max(12, Math.min(window.innerHeight - 64, parsed.bottom)),
+            right: Math.max(12, Math.min(window.innerWidth - 64, parsed.right)),
+          };
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return { bottom: 20, right: 20 };
+  });
+  const dragStateRef = useRef<{
+    startX: number;
+    startY: number;
+    startBottom: number;
+    startRight: number;
+    moved: boolean;
+  } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -272,19 +305,76 @@ export function ErpAssistantBot({
     }
   };
 
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    dragStateRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      startBottom: launcherOffset.bottom,
+      startRight: launcherOffset.right,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const state = dragStateRef.current;
+    if (!state) return;
+    const dx = state.startX - e.clientX;
+    const dy = state.startY - e.clientY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) state.moved = true;
+    const nextRight = Math.max(12, Math.min(window.innerWidth - 60, state.startRight + dx));
+    const nextBottom = Math.max(12, Math.min(window.innerHeight - 60, state.startBottom + dy));
+    setLauncherOffset({ bottom: nextBottom, right: nextRight });
+  };
+
+  const handlePointerUp = () => {
+    const state = dragStateRef.current;
+    dragStateRef.current = null;
+    if (!state) return;
+    if (state.moved) {
+      try {
+        window.localStorage.setItem('akshar_ai_pos', JSON.stringify(launcherOffset));
+      } catch {
+        // Ignore storage errors
+      }
+    } else {
+      onOpenChange(true);
+    }
+  };
+
   if (!open) {
+    if (launcherHidden) return null;
     return (
-      <button
-        type="button"
-        onClick={() => onOpenChange(true)}
-        aria-label="Open Akshar AI Guide and BI Assistant"
-        className="fixed bottom-5 right-5 z-40 h-12 px-4 rounded-xl bg-[#0A0A0A] text-white border border-[#FECD04] shadow-xl hover:bg-[#1C1C1C] transition-colors inline-flex items-center gap-2.5"
+      <div
+        className="group fixed z-40"
+        style={{ bottom: `${launcherOffset.bottom}px`, right: `${launcherOffset.right}px` }}
       >
-        <span className="w-7 h-7 rounded-lg bg-[#FECD04] text-[#0A0A0A] flex items-center justify-center shrink-0">
-          <Sparkles className="w-4 h-4" />
-        </span>
-        <span className="text-xs font-semibold tracking-tight whitespace-nowrap">Akshar AI</span>
-      </button>
+        <button
+          type="button"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          title="Open Akshar AI (drag to move)"
+          aria-label="Open Akshar AI"
+          className="w-11 h-11 rounded-full bg-[#0A0A0A] text-[#FECD04] border-2 border-[#FECD04] shadow-lg hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-grab active:cursor-grabbing touch-none"
+        >
+          <Sparkles className="w-5 h-5" />
+        </button>
+        {onHideLauncher && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onHideLauncher();
+            }}
+            title="Hide floating icon (reopen from top bar)"
+            aria-label="Hide floating Akshar AI icon"
+            className="absolute -top-1.5 -right-1.5 w-4.5 h-4.5 rounded-full bg-white border border-[#D0D5DD] text-[#525866] hover:text-[#DC2626] hover:border-[#DC2626] shadow-sm flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+          >
+            <X className="w-2.5 h-2.5" />
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -345,9 +435,9 @@ export function ErpAssistantBot({
                 </p>
               </div>
               <p className="text-[11px] text-[#525252] leading-relaxed">
-                I can guide you through any ERP feature step-by-step and analyze your live leads,
-                deals, activities, attendance, worked hours, tasks, projects, approvals, and finance
-                numbers in real time.
+                Ask me in <strong>English, Hinglish, Gujlish, ગુજરાતી, हिन्दी</strong>, or any language.
+                I know your full organization, team attendance, deals, tasks, invoices (₹),
+                screenshots, XP rewards, and step-by-step ERP guides.
               </p>
             </div>
 
@@ -452,7 +542,7 @@ export function ErpAssistantBot({
                 void handleSend();
               }
             }}
-            placeholder="Ask for a guide or BI insight..."
+            placeholder="Ask in English, Hinglish, Gujlish, or any language..."
             disabled={loading}
             className="flex-1 resize-none max-h-24 px-3 py-2 text-xs text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FECD04]/60 focus:border-[#0A0A0A] disabled:opacity-60"
           />
@@ -466,7 +556,7 @@ export function ErpAssistantBot({
           </button>
         </div>
         <p className="mt-1.5 text-[10px] text-[#666666]">
-          Powered by your live ERP snapshot · Enter to send
+          All languages supported · Live ERP &amp; org knowledge · Enter to send
         </p>
       </form>
     </section>

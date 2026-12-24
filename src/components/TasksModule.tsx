@@ -11,6 +11,7 @@ import {
   LogOut,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   UserCheck,
@@ -29,6 +30,7 @@ import {
   TASK_PRIORITY_META,
   TASK_STATUS_META,
 } from '../lib/domain';
+import { useLanguage } from '../lib/i18n';
 import { taskInputSchema } from '../lib/validation';
 import type {
   AgencyTask,
@@ -67,6 +69,8 @@ interface TasksModuleProps {
   onCheckOutTask: (task: AgencyTask) => Promise<void>;
   onDeleteTask: (task: AgencyTask) => void;
   onOpenLead?: (leadId: string) => void;
+  unsyncedActivityCount?: number;
+  onSyncActivitiesToTasks?: () => Promise<void>;
 }
 
 const PRIORITY_BADGE: Record<TaskPriority, string> = {
@@ -105,9 +109,13 @@ export function TasksModule({
   onCheckOutTask,
   onDeleteTask,
   onOpenLead,
+  unsyncedActivityCount = 0,
+  onSyncActivitiesToTasks,
 }: TasksModuleProps) {
+  const { t } = useLanguage();
   const canEdit = accessLevel === 'edit' || accessLevel === 'admin';
   const canAdmin = accessLevel === 'admin';
+  const [syncingActivities, setSyncingActivities] = useState(false);
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -409,13 +417,31 @@ export function TasksModule({
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#0A0A0A]">Task Management</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[#0A0A0A]">{t('section.tasksFull')}</h1>
           <p className="text-sm text-[#666666] mt-1">
             Assign creative agency tasks, track deadlines, and check in / check out directly on each task to auto-log timesheets.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canEdit && onSyncActivitiesToTasks && unsyncedActivityCount > 0 && (
+            <button
+              type="button"
+              disabled={syncingActivities}
+              onClick={async () => {
+                setSyncingActivities(true);
+                try {
+                  await onSyncActivitiesToTasks();
+                } finally {
+                  setSyncingActivities(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#FFF8D6] hover:border-[#FECD04] rounded-md transition-colors whitespace-nowrap disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingActivities ? 'animate-spin' : ''}`} />
+              {t('action.sync')} ({unsyncedActivityCount})
+            </button>
+          )}
           <div className="inline-flex items-center p-1 bg-[#EFEFEB] rounded-md">
             <button
               type="button"
@@ -731,6 +757,11 @@ export function TasksModule({
                                     {task.businessUnit}
                                   </span>
                                 )}
+                                {task.linkedActivityId && (
+                                  <span className="text-[10px] font-semibold text-[#15803D] bg-[#DCFCE7] px-1.5 py-0.5 rounded">
+                                    {t('myday.badge.activity')}
+                                  </span>
+                                )}
                               </div>
                               <h3 className="text-sm font-semibold text-[#0A0A0A] leading-snug">
                                 {task.title}
@@ -922,6 +953,11 @@ export function TasksModule({
                             {task.priority}
                           </span>
                           <span className="text-[10px] text-[#525866]">{task.category}</span>
+                          {task.linkedActivityId && (
+                            <span className="text-[10px] font-semibold text-[#15803D] bg-[#DCFCE7] px-1.5 py-0.5 rounded">
+                              {t('myday.badge.activity')}
+                            </span>
+                          )}
                         </div>
                         <p className="font-semibold text-[#0A0A0A]">{task.title}</p>
                         {project && (

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Bell,
   Check,
@@ -75,6 +75,15 @@ export function NotificationsModule({
   onOpenLead,
 }: NotificationsModuleProps) {
   const [tab, setTab] = useState<'alerts' | 'admin' | 'inbox' | 'sent'>(isCrmAdmin ? 'admin' : 'alerts');
+  const userPickedTabRef = useRef(false);
+
+  useEffect(() => {
+    if (isCrmAdmin && !userPickedTabRef.current) {
+      setTab('admin');
+    } else if (!isCrmAdmin && tab === 'admin') {
+      setTab('alerts');
+    }
+  }, [isCrmAdmin, tab]);
   const [feedSearch, setFeedSearch] = useState('');
   const [showCompose, setShowCompose] = useState(false);
   const [recipientUid, setRecipientUid] = useState(
@@ -273,7 +282,10 @@ export function NotificationsModule({
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
+              onClick={() => {
+                userPickedTabRef.current = true;
+                setTab(id);
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
                 tab === id ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
               }`}

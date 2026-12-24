@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { AksharLogo } from './AksharLogo';
+import { LanguageSelector, useLanguage } from '../lib/i18n';
 
 interface SignedOutLandingProps {
   onSignIn: (email: string, password: string) => Promise<void>;
@@ -21,6 +22,7 @@ export function SignedOutLanding({
   successNotice,
   onClearNotices,
 }: SignedOutLandingProps) {
+  const { t } = useLanguage();
   const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -79,7 +81,10 @@ export function SignedOutLanding({
       <main className="w-full max-w-[420px]">
         <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
           <div className="h-1 w-full bg-[#FECD04]" aria-hidden="true" />
-          <div className="px-7 sm:px-8 pt-6 pb-8">
+          <div className="px-7 sm:px-8 pt-4 pb-8">
+            <div className="flex justify-end mb-2">
+              <LanguageSelector compact />
+            </div>
             <div className="flex justify-center">
               <AksharLogo variant="light" className="w-[172px] h-[56px]" />
             </div>
@@ -101,7 +106,7 @@ export function SignedOutLanding({
                       : 'text-[#525252] hover:text-[#0A0A0A]'
                   }`}
                 >
-                  Sign in
+                  {t('action.signIn')}
                 </button>
                 <button
                   type="button"
@@ -114,7 +119,7 @@ export function SignedOutLanding({
                       : 'text-[#525252] hover:text-[#0A0A0A]'
                   }`}
                 >
-                  Create account
+                  {t('action.createAccount')}
                 </button>
               </div>
             )}
@@ -143,7 +148,7 @@ export function SignedOutLanding({
                     htmlFor="auth-fullname"
                     className="block text-xs font-medium text-[#525252] mb-1.5"
                   >
-                    Full name
+                    {t('auth.fullName')}
                   </label>
                   <input
                     id="auth-fullname"
@@ -163,7 +168,7 @@ export function SignedOutLanding({
                   htmlFor="auth-email"
                   className="block text-xs font-medium text-[#525252] mb-1.5"
                 >
-                  Email address
+                  {t('auth.email')}
                 </label>
                 <input
                   id="auth-email"
@@ -184,7 +189,7 @@ export function SignedOutLanding({
                       htmlFor="auth-password"
                       className="block text-xs font-medium text-[#525252]"
                     >
-                      Password
+                      {t('auth.password')}
                     </label>
                     {mode === 'signin' && (
                       <button
@@ -192,7 +197,7 @@ export function SignedOutLanding({
                         onClick={() => switchMode('reset')}
                         className="text-xs font-medium text-[#525252] hover:text-[#0A0A0A] underline underline-offset-2"
                       >
-                        Forgot password?
+                        {t('auth.forgot')}
                       </button>
                     )}
                   </div>
@@ -226,7 +231,7 @@ export function SignedOutLanding({
                     htmlFor="auth-confirm-password"
                     className="block text-xs font-medium text-[#525252] mb-1.5"
                   >
-                    Confirm password
+                    {t('auth.confirmPassword')}
                   </label>
                   <input
                     id="auth-confirm-password"
@@ -266,11 +271,11 @@ export function SignedOutLanding({
                 className="w-full py-2.5 px-4 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] focus-visible:ring-offset-2 disabled:opacity-60"
               >
                 {isSubmitting
-                  ? 'Please wait...'
+                  ? t('action.saving')
                   : mode === 'signin'
-                  ? 'Sign in'
+                  ? t('action.signIn')
                   : mode === 'signup'
-                  ? 'Create account'
+                  ? t('action.createAccount')
                   : 'Send reset link'}
               </button>
 

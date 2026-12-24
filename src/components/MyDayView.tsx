@@ -5,39 +5,49 @@ import {
   BarChart3,
   CalendarClock,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Flame,
   LogIn,
   LogOut,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Target,
   UserPlus,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
+  buildDailyQuests,
+  buildUnifiedMyDayItems,
   DEFAULT_MY_DAY_SHORTCUTS,
   formatCurrency,
   formatDurationSeconds,
   formatHoursCompact,
-  getActivityElapsedSeconds,
   getLeadRecordType,
   getMyDaySnapshot,
+  isTaskCheckedIn,
   normalizeMyDayShortcuts,
   reorderMyDayShortcuts,
   STAGE_LABELS,
 } from '../lib/domain';
+import { useLanguage } from '../lib/i18n';
 import type {
+  AgencyTask,
   AttendanceRecord,
   BusinessUnit,
   CustomActivityStatus,
   Lead,
   LeadActivityItem,
   MyDayShortcutId,
+  TaskStatus,
   TeamMember,
   TimesheetEntry,
   WorkMode,
@@ -58,6 +68,8 @@ interface MyDayViewProps {
   selectedUnit: 'ALL' | BusinessUnit;
   leads: Lead[];
   activities: LeadActivityItem[];
+  tasks: AgencyTask[];
+  unsyncedActivityCount?: number;
   attendance: AttendanceRecord[];
   timesheets: TimesheetEntry[];
   openShift: TimesheetEntry | null;
@@ -69,15 +81,28 @@ interface MyDayViewProps {
   onStartTimer: (item: LeadActivityItem) => Promise<void>;
   onStopTimer: (item: LeadActivityItem) => Promise<void>;
   onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
+  onUpdateTaskStatus: (taskId: string, status: TaskStatus) => Promise<void>;
+  onCheckInTask: (task: AgencyTask) => Promise<void>;
+  onCheckOutTask: (task: AgencyTask) => Promise<void>;
+  onSyncActivitiesToTasks?: () => Promise<void>;
   onOpenLead: (leadId: string) => void;
   onQuickCreate: (type: 'lead' | 'opportunity') => void;
   onNavigate: (section: MyDayShortcutId) => void;
+  isCapturingScreen?: boolean;
+  activityPercent?: number;
+  nextCaptureInSec?: number;
+  onStartScreenCapture?: () => Promise<boolean>;
+  onStopScreenCapture?: () => void;
+  level?: number;
+  levelTitle?: string;
+  totalXp?: number;
+  attendanceStreak?: number;
 }
 
-function getGreeting(hour: number): string {
-  if (hour < 12) return 'Good morning';
-  if (hour < 17) return 'Good afternoon';
-  return 'Good evening';
+function getGreetingKey(hour: number): string {
+  if (hour < 12) return 'greeting.morning';
+  if (hour < 17) return 'greeting.afternoon';
+  return 'greeting.evening';
 }
 
 export function MyDayView({
@@ -87,6 +112,8 @@ export function MyDayView({
   selectedUnit,
   leads,
   activities,
+  tasks,
+  unsyncedActivityCount = 0,
   attendance,
   timesheets,
   openShift,
@@ -98,13 +125,28 @@ export function MyDayView({
   onStartTimer,
   onStopTimer,
   onUpdateActivityStatus,
+  onUpdateTaskStatus,
+  onCheckInTask,
+  onCheckOutTask,
+  onSyncActivitiesToTasks,
   onOpenLead,
   onQuickCreate,
   onNavigate,
+  isCapturingScreen = false,
+  activityPercent = 100,
+  nextCaptureInSec = 0,
+  onStartScreenCapture,
+  onStopScreenCapture,
+  level = 1,
+  levelTitle = 'Rookie Creator',
+  totalXp = 0,
+  attendanceStreak = 0,
 }: MyDayViewProps) {
+  const { t, locale } = useLanguage();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [shiftWorkMode, setShiftWorkMode] = useState<WorkMode>(linkedMember?.workMode || 'office');
   const [shiftBusy, setShiftBusy] = useState(false);
+  const [syncingActivities, setSyncingActivities] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [draftShortcuts, setDraftShortcuts] = useState<MyDayShortcutId[]>(shortcuts);
   const [savingShortcuts, setSavingShortcuts] = useState(false);
@@ -146,19 +188,20 @@ export function MyDayView({
   const todayIso = new Date().toISOString().slice(0, 10);
   const formattedDate = useMemo(
     () =>
-      new Intl.DateTimeFormat('en-US', {
+      new Intl.DateTimeFormat(locale, {
         weekday: 'long',
         month: 'long',
         day: 'numeric',
         year: 'numeric',
       }).format(new Date()),
-    []
+    [locale]
   );
 
   const hasRunningActivity = useMemo(
     () =>
-      activities.some((a) => typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0),
-    [activities]
+      activities.some((a) => typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0) ||
+      tasks.some((task) => isTaskCheckedIn(task)),
+    [activities, tasks]
   );
 
   useEffect(() => {
@@ -246,8 +289,67 @@ export function MyDayView({
     ? ATTENDANCE_STATUSES.find((s) => s.id === snapshot.todayAttendance?.status)
     : null;
 
+  const unifiedToday = useMemo(
+    () =>
+      buildUnifiedMyDayItems({
+        activities,
+        tasks,
+        leads,
+        currentUserUid,
+        todayIso,
+        nowMs,
+      }),
+    [activities, tasks, leads, currentUserUid, todayIso, nowMs]
+  );
+
+  const dailyQuestBoard = useMemo(
+    () =>
+      buildDailyQuests({
+        hasCheckedInToday: snapshot.todayShifts.length > 0 || Boolean(openShift) || Boolean(snapshot.todayAttendance),
+        activitiesCompletedToday: unifiedToday.completedCount,
+        leadsCreatedToday: snapshot.todayLeadsCreated.length,
+        workedHoursToday: totalWorkedToday,
+        dailyTargetHours: snapshot.dailyTargetHours,
+      }),
+    [
+      snapshot.todayShifts.length,
+      snapshot.todayAttendance,
+      snapshot.todayLeadsCreated.length,
+      snapshot.dailyTargetHours,
+      openShift,
+      unifiedToday.completedCount,
+      totalWorkedToday,
+    ]
+  );
+
+  const handleQuestClick = (questId: 'check_in' | 'activity' | 'lead' | 'focus_hours') => {
+    if (questId === 'check_in') {
+      if (!openShift) void handleShiftAction();
+      return;
+    }
+    if (questId === 'activity') {
+      onNavigate('activities');
+      return;
+    }
+    if (questId === 'lead') {
+      onQuickCreate('lead');
+      return;
+    }
+    onNavigate('workforce');
+  };
+
+  const handleSyncClick = async () => {
+    if (!onSyncActivitiesToTasks || syncingActivities) return;
+    setSyncingActivities(true);
+    try {
+      await onSyncActivitiesToTasks();
+    } finally {
+      setSyncingActivities(false);
+    }
+  };
+
   const firstName = (currentUserName || 'Team Member').trim().split(/\s+/)[0];
-  const greeting = getGreeting(new Date().getHours());
+  const greeting = t(getGreetingKey(new Date().getHours()));
 
   return (
     <div className="space-y-6">
@@ -295,43 +397,51 @@ export function MyDayView({
       </div>
 
       {/* Total Worked Hours, Multi Check-In/Out & Daily Target Banner */}
-      <section className="bg-[#0A0A0A] text-white rounded-xl p-5 sm:p-6 space-y-4">
+      <section className="animate-card-rise bg-[#0A0A0A] text-white rounded-2xl p-6 sm:p-7 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Clock className="w-4 h-4 text-[#FECD04]" aria-hidden="true" />
-              <p className="text-xs font-mono uppercase tracking-wider text-[#A3A3A3]">
-                Today&apos;s Worked Hours &amp; Shift
-              </p>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono uppercase tracking-wider">
+              <Clock className="w-3.5 h-3.5 text-[#FECD04]" aria-hidden="true" />
+              <span className="text-[#A3A3A3]">Today&apos;s Shift</span>
+              <span className="text-[#404040]">·</span>
+              <span className="inline-flex items-center gap-1 text-[#FECD04]">
+                <Zap className="w-3 h-3" aria-hidden="true" />
+                Lv.{level} {levelTitle}
+              </span>
+              {attendanceStreak > 0 && (
+                <>
+                  <span className="text-[#404040]">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#FB923C] tabular-nums">
+                    <Flame className="w-3 h-3 animate-streak-flicker" aria-hidden="true" />
+                    {attendanceStreak}d streak
+                  </span>
+                </>
+              )}
+              <span className="text-[#404040]">·</span>
               {openShift ? (
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80] animate-pulse" />
-                  Checked In · Session #{Math.max(1, snapshot.todayShifts.length)} ({formatDurationSeconds(shiftElapsedSec)})
+                <span className="text-[#86EFAC] tabular-nums">
+                  Session #{Math.max(1, snapshot.todayShifts.length)} ({formatDurationSeconds(shiftElapsedSec)})
                 </span>
               ) : (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#D4D4D4]">
+                <span className="text-[#D4D4D4]">
                   {snapshot.todayShifts.length > 0
                     ? `${snapshot.todayShifts.length} session${snapshot.todayShifts.length === 1 ? '' : 's'} today`
                     : 'Not checked in'}
                 </span>
               )}
               {attendanceMeta && (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#FECD04]">
-                  {attendanceMeta.label}
-                </span>
+                <>
+                  <span className="text-[#404040]">·</span>
+                  <span className="text-[#FECD04]">{attendanceMeta.label}</span>
+                </>
               )}
+              <span className="text-[#404040]">·</span>
               {overtimeToday > 0 ? (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
-                  +{formatHoursCompact(overtimeToday)} overtime
-                </span>
+                <span className="text-[#86EFAC] tabular-nums">+{formatHoursCompact(overtimeToday)} overtime</span>
               ) : remainingToday === 0 ? (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
-                  Daily target met
-                </span>
+                <span className="text-[#86EFAC]">Daily target met</span>
               ) : (
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#D4D4D4]">
-                  {formatHoursCompact(remainingToday)} remaining
-                </span>
+                <span className="text-[#C4C4C4] tabular-nums">{formatHoursCompact(remainingToday)} left</span>
               )}
             </div>
 
@@ -347,16 +457,15 @@ export function MyDayView({
                 required today
               </p>
             </div>
-            <p className="text-xs text-[#A3A3A3]">
-              Weekly target:{' '}
-              <span className="font-mono text-white">
-                {formatHoursCompact(snapshot.weeklyTargetHours)}/week
-              </span>{' '}
-              ({formatHoursCompact(snapshot.dailyTargetHours)}/day across 5 working days)
+            <p className="text-xs text-[#A3A3A3] leading-relaxed tabular-nums">
               {openShift
-                ? ` · Checked in at ${openShift.checkInTime} (${openShift.workMode})`
-                : ' · Multiple check-ins & check-outs supported today'}
-              {runningActivityHours > 0 ? ' · includes live activity timer' : ''}
+                ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · Activity ${activityPercent}% · ${
+                    isCapturingScreen
+                      ? `Screen capture on (next in ${formatDurationSeconds(nextCaptureInSec)})`
+                      : 'Screen capture paused'
+                  } · Idle auto check-out at 10m`
+                : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · Multiple check-ins supported · Idle auto check-out at 10m`}
+              {runningActivityHours > 0 ? ' · Includes live activity timer' : ''}
             </p>
           </div>
 
@@ -366,7 +475,7 @@ export function MyDayView({
                 value={shiftWorkMode}
                 onChange={(e) => setShiftWorkMode(e.target.value as WorkMode)}
                 aria-label="Work mode for check-in"
-                className="px-3 py-2.5 text-xs font-semibold text-white bg-[#1A1A1A] border border-[#333333] rounded-md focus:outline-none focus:border-[#FECD04]"
+                className="px-3 py-2.5 text-xs font-semibold text-white bg-[#1A1A1A] border border-[#333333] rounded-lg focus:outline-none focus:border-[#FECD04]"
               >
                 <option value="office">Office</option>
                 <option value="remote">Remote</option>
@@ -377,7 +486,7 @@ export function MyDayView({
               type="button"
               disabled={shiftBusy}
               onClick={() => void handleShiftAction()}
-              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-md transition-colors disabled:opacity-60 ${
+              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg transition-colors disabled:opacity-60 ${
                 openShift
                   ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
                   : 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
@@ -392,10 +501,25 @@ export function MyDayView({
                     ? 'Check In Again'
                     : 'Check In'}
             </button>
+            {openShift && (isCapturingScreen ? onStopScreenCapture : onStartScreenCapture) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isCapturingScreen) {
+                    onStopScreenCapture?.();
+                  } else {
+                    void onStartScreenCapture?.();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#E5E5E5] border border-[#333333] hover:text-white hover:border-[#FECD04] rounded-lg transition-colors whitespace-nowrap"
+              >
+                {isCapturingScreen ? 'Stop capture' : 'Share screen'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('workforce')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#D4D4D4] border border-[#2F2F2F] hover:text-white hover:border-[#525252] rounded-md transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#D4D4D4] border border-[#2F2F2F] hover:text-white hover:border-[#525252] rounded-lg transition-colors whitespace-nowrap"
             >
               Timesheets &amp; HRMS
               <ArrowRight className="w-3.5 h-3.5" />
@@ -406,17 +530,116 @@ export function MyDayView({
         <div className="space-y-1.5">
           <div className="h-2 bg-[#262626] rounded-full overflow-hidden">
             <div
-              className="h-full bg-[#FECD04] rounded-full transition-all duration-300"
+              className="h-full bg-[#FECD04] rounded-full transition-all duration-500 xp-bar-shimmer"
               style={{ width: `${targetProgressPercent}%` }}
             />
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono text-[#A3A3A3] tabular-nums">
             <span>{targetProgressPercent}% of daily target</span>
             <span>
-              Required: {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
+              {totalXp.toLocaleString()} XP · {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
               {formatHoursCompact(snapshot.weeklyTargetHours)}/wk
             </span>
           </div>
+        </div>
+      </section>
+
+      {/* Today's Quests & XP Progress */}
+      <section className="animate-card-rise bg-white border border-[#E5E5E2] rounded-xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8 h-8 rounded-lg bg-[#0A0A0A] text-[#FECD04] flex items-center justify-center shrink-0">
+              <Target className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">
+                Today&apos;s Quests
+              </h2>
+              <p className="text-xs text-[#687080] tabular-nums">
+                {dailyQuestBoard.completedCount}/{dailyQuestBoard.totalCount} complete · +
+                {dailyQuestBoard.earnedQuestXp} of +{dailyQuestBoard.totalQuestXp} XP earned today
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('rewards')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#FECD04]/30 hover:border-[#FECD04] rounded-md transition-colors"
+          >
+            <Zap className="w-3.5 h-3.5 text-[#8A6D00]" />
+            Rewards Hub
+            <ArrowRight className="w-3 h-3" />
+          </button>
+        </div>
+
+        <div className="h-1.5 bg-[#EFEFEB] rounded-full overflow-hidden">
+          <div
+            className="h-full bg-[#0A0A0A] rounded-full transition-all duration-500 xp-bar-shimmer"
+            style={{
+              width: `${Math.round(
+                (dailyQuestBoard.completedCount / Math.max(1, dailyQuestBoard.totalCount)) * 100
+              )}%`,
+            }}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {dailyQuestBoard.quests.map((quest) => {
+            const pct = Math.min(100, Math.round((quest.progress / Math.max(1, quest.target)) * 100));
+            return (
+              <button
+                key={quest.id}
+                type="button"
+                onClick={() => handleQuestClick(quest.id)}
+                className={`group text-left rounded-lg border p-3 transition-all duration-200 hover:-translate-y-0.5 ${
+                  quest.completed
+                    ? 'bg-[#F0FDF4] border-[#86EFAC]'
+                    : 'bg-[#FAF9F6] border-[#E5E5E2] hover:border-[#0A0A0A]/40 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {quest.completed ? (
+                      <CheckCircle2
+                        className="w-4 h-4 text-[#15803D] shrink-0 animate-badge-pop"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <span className="w-4 h-4 rounded-full border-2 border-[#C4C4C4] group-hover:border-[#0A0A0A] shrink-0 transition-colors" />
+                    )}
+                    <p
+                      className={`text-xs font-semibold truncate ${
+                        quest.completed ? 'text-[#15803D]' : 'text-[#0A0A0A]'
+                      }`}
+                    >
+                      {quest.title}
+                    </p>
+                  </div>
+                  <span
+                    className={`font-mono text-[10px] font-bold shrink-0 tabular-nums ${
+                      quest.completed ? 'text-[#15803D]' : 'text-[#8A6D00]'
+                    }`}
+                  >
+                    +{quest.xpReward} XP
+                  </span>
+                </div>
+                <p className="mt-1 pl-6 text-[11px] text-[#687080]">{quest.description}</p>
+                <div className="mt-2 pl-6 flex items-center gap-2">
+                  <div className="flex-1 h-1 bg-[#E5E5E2] rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        quest.completed ? 'bg-[#15803D]' : 'bg-[#FECD04]'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="font-mono text-[10px] text-[#687080] tabular-nums shrink-0">
+                    {quest.progress}/{quest.target}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -424,7 +647,7 @@ export function MyDayView({
       <section className="bg-white border border-[#E5E5E2] rounded-xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-[#0A0A0A]">My Module Shortcuts</h2>
+            <h2 className="text-sm font-semibold text-[#0A0A0A]">{t('myday.quickShortcuts')}</h2>
             <p className="text-xs text-[#687080]">
               Quick-launch shortcuts customized for your account ({visibleShortcuts.length} of{' '}
               {shortcutCatalog.length} modules pinned)
@@ -436,7 +659,7 @@ export function MyDayView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#FECD04]/30 hover:border-[#FECD04] rounded-md transition-colors"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            Customize
+            {t('action.customize')}
           </button>
         </div>
 
@@ -492,56 +715,56 @@ export function MyDayView({
 
       {/* 4 Core My Day KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-xl p-5 hover:border-[#0A0A0A]/25 transition-colors">
           <div className="flex items-center justify-between text-xs font-medium text-[#687080]">
-            <span>Total Worked Hours</span>
+            <span>{t('myday.workedHours')}</span>
             <Clock className="w-4 h-4 text-[#8A6D00]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+          <p className="mt-2.5 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
             {formatHoursCompact(totalWorkedToday)}
           </p>
           <p className="mt-1.5 text-xs text-[#687080] tabular-nums">
-            Target {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
+            {t('myday.target')} {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
             {overtimeToday > 0
-              ? `+${formatHoursCompact(overtimeToday)} overtime`
+              ? `+${formatHoursCompact(overtimeToday)} ${t('myday.overtime')}`
               : remainingToday === 0
-                ? 'Target met'
-                : `${formatHoursCompact(remainingToday)} left`}
+                ? t('myday.targetMet')
+                : `${formatHoursCompact(remainingToday)} ${t('myday.left')}`}
           </p>
         </div>
 
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-xl p-5 hover:border-[#0A0A0A]/25 transition-colors">
           <div className="flex items-center justify-between text-xs font-medium text-[#687080]">
-            <span>Today&apos;s Tasks</span>
+            <span>{t('myday.todayTasksActivities')}</span>
             <Check className="w-4 h-4 text-[#15803D]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
-            {snapshot.todayTasks.length - snapshot.completedTasksToday}
+          <p className="mt-2.5 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+            {unifiedToday.openCount}
           </p>
           <p className="mt-1.5 text-xs text-[#687080] tabular-nums">
-            {snapshot.completedTasksToday} completed · {snapshot.todayTasks.length} total scheduled
+            {unifiedToday.completedCount} {t('myday.completed')} · {unifiedToday.totalCount} {t('myday.totalScheduled')}
           </p>
         </div>
 
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-xl p-5 hover:border-[#0A0A0A]/25 transition-colors">
           <div className="flex items-center justify-between text-xs font-medium text-[#687080]">
-            <span>Leads Created Today</span>
+            <span>{t('myday.leadsCreatedToday')}</span>
             <UserPlus className="w-4 h-4 text-[#0A0A0A]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+          <p className="mt-2.5 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
             {snapshot.todayLeadsCreated.length}
           </p>
           <p className="mt-1.5 text-xs text-[#687080] tabular-nums">
-            {formatCurrency(snapshot.todayLeadsValue, 'USD')} estimated value
+            {formatCurrency(snapshot.todayLeadsValue, 'INR')} {t('myday.estimatedValue')}
           </p>
         </div>
 
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-xl p-5 hover:border-[#0A0A0A]/25 transition-colors">
           <div className="flex items-center justify-between text-xs font-medium text-[#687080]">
-            <span>Today&apos;s Deadlines</span>
+            <span>{t('myday.todayDeadlines')}</span>
             <CalendarClock className="w-4 h-4 text-[#DC2626]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+          <p className="mt-2.5 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
             {snapshot.todayDeadlines.length}
           </p>
           <p className="mt-1.5 text-xs text-[#687080] tabular-nums">
@@ -558,74 +781,135 @@ export function MyDayView({
 
       {/* Main 2x2 Actionable Panels */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Panel 1: Today's Tasks */}
+        {/* Panel 1: Unified Today's Tasks & Activities */}
         <section className="bg-white border border-[#E5E5E2] rounded-lg flex flex-col">
-          <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between gap-3">
+          <div className="px-5 py-4 border-b border-[#E5E5E2] flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-[#0A0A0A]">Today&apos;s Tasks &amp; Activities</h2>
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">
+                {t('myday.todayTasksActivities')}
+              </h2>
               <p className="text-xs text-[#687080] mt-0.5">
-                Activities due today, running timers, and overdue items assigned to you
+                {t('myday.todayTasksActivitiesSub')}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('activities')}
-              className="text-xs font-medium text-[#525866] hover:text-[#0A0A0A] inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              View all
-              <ArrowRight className="w-3 h-3" />
-            </button>
+            <div className="flex items-center gap-2">
+              {onSyncActivitiesToTasks && unsyncedActivityCount > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingActivities}
+                  onClick={() => void handleSyncClick()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#FECD04] hover:bg-[#E5B800] text-[#0A0A0A] rounded transition-colors disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingActivities ? 'animate-spin' : ''}`} />
+                  {t('action.sync')} ({unsyncedActivityCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('tasks')}
+                className="text-xs font-medium text-[#525866] hover:text-[#0A0A0A] inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                {t('section.tasks')}
+                <ArrowRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('activities')}
+                className="text-xs font-medium text-[#525866] hover:text-[#0A0A0A] inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                {t('section.activitiesShort')}
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
           </div>
           <div className="p-5 flex-1">
-            {snapshot.todayTasks.length === 0 ? (
+            {unifiedToday.items.length === 0 ? (
               <div className="py-8 text-center">
-                <p className="text-sm font-medium text-[#0A0A0A]">Clear schedule for today</p>
+                <p className="text-sm font-medium text-[#0A0A0A]">{t('myday.clearSchedule')}</p>
                 <p className="text-xs text-[#687080] mt-1">
-                  Create a custom activity inside any lead or from the Activities tab.
+                  {t('myday.clearScheduleSub')}
                 </p>
               </div>
             ) : (
               <ul className="divide-y divide-[#F0F1F4]">
-                {snapshot.todayTasks.slice(0, 8).map((task) => {
-                  const fullActivity = activities.find((a) => a.id === task.id);
-                  const isRunning = Boolean(task.timerStartedAtMs && task.timerStartedAtMs > 0);
-                  const isDone = task.status === 'done';
-                  const elapsed = getActivityElapsedSeconds(task, nowMs);
+                {unifiedToday.items.slice(0, 10).map((item) => {
+                  const fullActivity = item.activityId
+                    ? activities.find((a) => a.id === item.activityId)
+                    : undefined;
+                  const fullTask = item.taskId
+                    ? tasks.find((tk) => tk.id === item.taskId)
+                    : undefined;
+                  const isDone = item.status === 'done';
+                  const actRunning = Boolean(
+                    fullActivity?.timerStartedAtMs && fullActivity.timerStartedAtMs > 0
+                  );
+                  const taskLive = fullTask ? isTaskCheckedIn(fullTask) : false;
+
+                  const badgeLabel =
+                    item.kind === 'synced'
+                      ? t('myday.badge.synced')
+                      : item.kind === 'activity'
+                        ? t('myday.badge.activity')
+                        : t('myday.badge.task');
+                    const kindTone =
+                      item.kind === 'synced'
+                        ? 'text-[#15803D]'
+                        : item.kind === 'activity'
+                          ? 'text-[#8A6D00]'
+                          : 'text-[#687080]';
+
+                  const handleToggleDone = () => {
+                    if (fullActivity) {
+                      void onUpdateActivityStatus(fullActivity, isDone ? 'todo' : 'done');
+                    } else if (fullTask) {
+                      void onUpdateTaskStatus(fullTask.id, isDone ? 'todo' : 'done');
+                    }
+                  };
 
                   return (
-                    <li key={task.id} className="py-3 flex items-start justify-between gap-3">
+                    <li key={item.key} className="py-3 flex items-start justify-between gap-3">
                       <div className="flex items-start gap-2.5 min-w-0">
-                        {fullActivity && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onUpdateActivityStatus(fullActivity, isDone ? 'todo' : 'done')
-                            }
-                            aria-label={isDone ? `Mark ${task.title} pending` : `Mark ${task.title} done`}
-                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
-                              isDone
-                                ? 'bg-[#15803D] border-[#15803D] text-white'
-                                : 'border-[#C4C4C4] hover:border-[#0A0A0A]'
-                            }`}
-                          >
-                            {isDone && <Check className="w-3 h-3" />}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={handleToggleDone}
+                          aria-label={isDone ? `Mark ${item.title} pending` : `Mark ${item.title} done`}
+                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                            isDone
+                              ? 'bg-[#15803D] border-[#15803D] text-white'
+                              : 'border-[#C4C4C4] hover:border-[#0A0A0A]'
+                          }`}
+                        >
+                          {isDone && <Check className="w-3 h-3" />}
+                        </button>
                         <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => onOpenLead(task.leadId)}
-                            className={`text-sm font-medium text-left truncate block hover:underline ${
-                              isDone ? 'line-through text-[#687080]' : 'text-[#0A0A0A]'
-                            }`}
-                          >
-                            {task.title}
-                          </button>
+                          {item.leadId ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenLead(item.leadId)}
+                              className={`text-sm font-medium text-left truncate block max-w-full hover:underline ${
+                                isDone ? 'line-through text-[#687080]' : 'text-[#0A0A0A]'
+                              }`}
+                            >
+                              {item.title}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('tasks')}
+                              className={`text-sm font-medium text-left truncate block max-w-full hover:underline ${
+                                isDone ? 'line-through text-[#687080]' : 'text-[#0A0A0A]'
+                              }`}
+                            >
+                              {item.title}
+                            </button>
+                          )}
                           <p className="text-xs text-[#687080] truncate mt-0.5">
-                            {task.company} · {task.assignedToName || 'Unassigned'}
-                            {task.isOverdue && (
+                            <span className={`font-medium ${kindTone}`}>{badgeLabel}</span>
+                            {' · '}
+                            {item.subtitle}
+                            {item.isOverdue && (
                               <span className="ml-1.5 text-[#DC2626] font-medium">
-                                Overdue ({task.dueDate})
+                                · Overdue ({item.dueDate})
                               </span>
                             )}
                           </p>
@@ -634,24 +918,45 @@ export function MyDayView({
 
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="font-mono text-[11px] text-[#525866] tabular-nums">
-                          {formatDurationSeconds(elapsed)}
+                          {formatDurationSeconds(item.elapsedSeconds)}
                         </span>
-                        {fullActivity && !isDone && (
+                        {!isDone && fullActivity ? (
                           <button
                             type="button"
                             onClick={() =>
-                              void (isRunning ? onStopTimer(fullActivity) : onStartTimer(fullActivity))
+                              void (actRunning
+                                ? onStopTimer(fullActivity)
+                                : onStartTimer(fullActivity))
                             }
                             className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded transition-colors ${
-                              isRunning
+                              actRunning
                                 ? 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
                                 : 'bg-[#F7F7F5] text-[#0A0A0A] border border-[#D0D5DD] hover:bg-[#EFEFEB]'
                             }`}
                           >
-                            {isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                            {isRunning ? 'Stop' : 'Start'}
+                            {actRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                            {actRunning ? t('action.stop') : t('action.start')}
                           </button>
-                        )}
+                        ) : !isDone && fullTask ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void (taskLive ? onCheckOutTask(fullTask) : onCheckInTask(fullTask))
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded transition-colors ${
+                              taskLive
+                                ? 'bg-[#DCFCE7] text-[#15803D] border border-[#86EFAC] hover:bg-[#BBF7D0]'
+                                : 'bg-[#0A0A0A] text-white hover:bg-[#222222]'
+                            }`}
+                          >
+                            {taskLive ? (
+                              <LogOut className="w-3 h-3" />
+                            ) : (
+                              <LogIn className="w-3 h-3 text-[#FECD04]" />
+                            )}
+                            {taskLive ? t('action.checkOut') : t('action.checkIn')}
+                          </button>
+                        ) : null}
                       </div>
                     </li>
                   );
@@ -665,7 +970,7 @@ export function MyDayView({
         <section className="bg-white border border-[#E5E5E2] rounded-lg flex flex-col">
           <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-[#0A0A0A]">Today&apos;s Leads Created</h2>
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">{t('myday.todayLeadsCreated')}</h2>
               <p className="text-xs text-[#687080] mt-0.5">
                 New CRM leads and opportunities added on {todayIso}
               </p>
@@ -676,13 +981,13 @@ export function MyDayView({
               className="text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] px-2.5 py-1 rounded inline-flex items-center gap-1 whitespace-nowrap"
             >
               <Plus className="w-3 h-3" />
-              Add lead
+              {t('action.addLead')}
             </button>
           </div>
           <div className="p-5 flex-1">
             {snapshot.todayLeadsCreated.length === 0 ? (
               <div className="py-8 text-center">
-                <p className="text-sm font-medium text-[#0A0A0A]">No leads created yet today</p>
+                <p className="text-sm font-medium text-[#0A0A0A]">{t('myday.noLeadsToday')}</p>
                 <p className="text-xs text-[#687080] mt-1">
                   Add a new prospect to start outreach and track conversion.
                 </p>
@@ -706,7 +1011,7 @@ export function MyDayView({
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-mono text-xs font-semibold text-[#0A0A0A] tabular-nums">
-                        {formatCurrency(lead.expectedRevenue, 'USD')}
+                        {formatCurrency(lead.expectedRevenue, 'INR')}
                       </p>
                       <p className="text-[11px] text-[#687080]">{lead.leadOwner || 'Unassigned'}</p>
                     </div>
@@ -721,14 +1026,14 @@ export function MyDayView({
         <section className="bg-white border border-[#E5E5E2] rounded-lg flex flex-col">
           <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-[#0A0A0A]">Today&apos;s Deadlines</h2>
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">{t('myday.todayDeadlines')}</h2>
               <p className="text-xs text-[#687080] mt-0.5">
                 Deals closing and activities due on {todayIso}
               </p>
             </div>
             {snapshot.overdueDeadlines.length > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-[#FEE2E2] text-[#DC2626] rounded">
-                <AlertCircle className="w-3 h-3" />
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626]">
+                <AlertCircle className="w-3.5 h-3.5" />
                 {snapshot.overdueDeadlines.length} overdue
               </span>
             )}
@@ -736,7 +1041,7 @@ export function MyDayView({
           <div className="p-5 flex-1 space-y-4">
             {snapshot.todayDeadlines.length === 0 && snapshot.overdueDeadlines.length === 0 ? (
               <div className="py-8 text-center">
-                <p className="text-sm font-medium text-[#0A0A0A]">No deadlines due today</p>
+                <p className="text-sm font-medium text-[#0A0A0A]">{t('myday.noDeadlinesToday')}</p>
                 <p className="text-xs text-[#687080] mt-1">
                   Set expected close dates on deals or due dates on activities to track them here.
                 </p>
@@ -762,12 +1067,12 @@ export function MyDayView({
                             <p className="text-xs text-[#687080] truncate">{d.subtitle}</p>
                           </div>
                           <div className="text-right shrink-0">
-                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#FFF8D6] text-[#8A6D00]">
+                            <span className="text-xs font-medium text-[#8A6D00]">
                               {d.statusLabel}
                             </span>
                             {typeof d.value === 'number' && (
                               <p className="font-mono text-[11px] text-[#0A0A0A] mt-0.5 tabular-nums">
-                                {formatCurrency(d.value, 'USD')}
+                                {formatCurrency(d.value, 'INR')}
                               </p>
                             )}
                           </div>
@@ -812,7 +1117,7 @@ export function MyDayView({
         <section className="bg-white border border-[#E5E5E2] rounded-lg flex flex-col">
           <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-[#0A0A0A]">Today&apos;s Worked Hours Breakdown</h2>
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">{t('myday.workedHoursBreakdown')}</h2>
               <p className="text-xs text-[#687080] mt-0.5">
                 Combined hours from manual entries, attendance, task timers, and activity timers
               </p>
@@ -827,34 +1132,34 @@ export function MyDayView({
             </button>
           </div>
           <div className="p-5 flex-1 space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
-                <p className="text-[11px] text-[#687080]">Should Work Today</p>
-                <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
+            <div className="grid grid-cols-2 gap-x-6 gap-y-4 pb-4 border-b border-[#F0F1F4]">
+              <div>
+                <p className="text-[11px] font-medium text-[#687080]">Should Work Today</p>
+                <p className="mt-0.5 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
                   {formatHoursCompact(snapshot.dailyTargetHours)}
                 </p>
-                <p className="text-[10px] text-[#687080]">
+                <p className="text-[11px] text-[#687080]">
                   {formatHoursCompact(snapshot.weeklyTargetHours)}/week target
                 </p>
               </div>
-              <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
-                <p className="text-[11px] text-[#687080]">Attendance / Manual</p>
-                <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
+              <div>
+                <p className="text-[11px] font-medium text-[#687080]">Attendance / Manual</p>
+                <p className="mt-0.5 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
                   {formatHoursCompact(
                     Math.max(snapshot.attendanceHoursToday, snapshot.shiftHoursToday) +
                       snapshot.manualHoursToday
                   )}
                 </p>
               </div>
-              <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
-                <p className="text-[11px] text-[#687080]">Task Timer Hours</p>
-                <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
+              <div>
+                <p className="text-[11px] font-medium text-[#687080]">Task Timer Hours</p>
+                <p className="mt-0.5 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
                   {formatHoursCompact(snapshot.taskTimerHoursToday)}
                 </p>
               </div>
-              <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-md p-3.5">
-                <p className="text-[11px] text-[#687080]">Activity Timer Hours</p>
-                <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
+              <div>
+                <p className="text-[11px] font-medium text-[#687080]">Activity Timer Hours</p>
+                <p className="mt-0.5 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
                   {formatHoursCompact(snapshot.activityTimerHoursToday + runningActivityHours)}
                 </p>
               </div>
@@ -869,16 +1174,12 @@ export function MyDayView({
                 {snapshot.todayTimesheets.map((s) => (
                   <li key={s.id} className="py-2.5 flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <p className="text-xs font-semibold text-[#0A0A0A] truncate">
-                          {s.activityTitle}
-                        </p>
+                      <p className="text-xs font-semibold text-[#0A0A0A] truncate">
+                        {s.activityTitle}
                         {s.status === 'open' && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#DCFCE7] text-[#15803D]">
-                            Active
-                          </span>
+                          <span className="ml-1.5 font-medium text-[#15803D]">· Active</span>
                         )}
-                      </div>
+                      </p>
                       <p className="text-[11px] text-[#687080] capitalize">
                         {s.source.replace('_', ' ')} · {s.workMode}
                         {s.checkInTime ? ` · ${s.checkInTime}` : ''}

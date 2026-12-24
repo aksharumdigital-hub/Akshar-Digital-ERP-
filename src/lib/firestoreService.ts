@@ -7,6 +7,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -20,7 +21,11 @@ import {
   getDefaultProbabilityForStage,
   getPermissionPreset,
   PRIMARY_ADMIN_EMAIL,
+  sanitizeEmployeeScreenshotPayload,
+  sanitizeNotificationPayload,
+  sanitizeTaskPayload,
   selectBestTeamMemberForUser,
+  toTimestampMs,
 } from './domain';
 import type {
   AgencyMessage,
@@ -32,6 +37,7 @@ import type {
   Client,
   CrmHistoryEntry,
   DirectMessage,
+  EmployeeScreenshot,
   Expense,
   ExpenseStatus,
   HrDocument,
@@ -171,29 +177,67 @@ export function subscribeOwnerOrShared<T extends { id: string }>(
 export function subscribeAdminNotifications(
   onData: (items: AppNotification[]) => void,
   onError?: (err: Error) => void,
-  maxDocs = 120
+  maxDocs = 200
 ): Unsubscribe {
-  const q = query(
+  let cancelled = false;
+  let activeUnsub: Unsubscribe = () => {};
+
+  const emitSorted = (docs: { id: string; data: () => Record<string, unknown> }[]) => {
+    const rows = docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }) as AppNotification)
+      .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+    onData(rows);
+  };
+
+  const reportError = (error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, 'notifications');
+    } catch (wrapped) {
+      onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  };
+
+  const startFallbackListener = () => {
+    if (cancelled) return;
+    const fallbackQuery = query(
+      collection(db, 'notifications'),
+      where('category', '==', 'admin_event'),
+      limit(Math.max(maxDocs, 500))
+    );
+    activeUnsub = onSnapshot(
+      fallbackQuery,
+      (snapshot) => emitSorted(snapshot.docs),
+      reportError
+    );
+  };
+
+  const orderedQuery = query(
     collection(db, 'notifications'),
     where('category', '==', 'admin_event'),
+    orderBy('createdAt', 'desc'),
     limit(maxDocs)
   );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const rows = snapshot.docs.map(
-        (d) => ({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }) as AppNotification
-      );
-      onData(rows);
-    },
+
+  activeUnsub = onSnapshot(
+    orderedQuery,
+    (snapshot) => emitSorted(snapshot.docs),
     (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, 'notifications');
-      } catch (wrapped) {
-        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      if (code === 'failed-precondition') {
+        startFallbackListener();
+        return;
       }
+      reportError(error);
     }
   );
+
+  return () => {
+    cancelled = true;
+    activeUnsub();
+  };
 }
 
 // --- User <-> Workforce Auto-Connection ---
@@ -208,7 +252,7 @@ export async function syncUserToWorkforce(user: User): Promise<string> {
   try {
     // 1. Scan teamMembers for linkedUserId or case-insensitive email matches.
     // Prefer an active CRM Admin record if duplicate profiles exist for the same person.
-    const dirSnap = await getDocs(query(collection(db, 'teamMembers'), limit(80)));
+    const dirSnap = await getDocs(query(collection(db, 'teamMembers'), limit(200)));
     const candidateMembers = dirSnap.docs.map((docSnap) => {
       const d = docSnap.data();
       return {
@@ -526,8 +570,9 @@ export async function createNotification(
   data: Omit<AppNotification, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   try {
+    const clean = sanitizeNotificationPayload(ownerId, data);
     const ref = await addDoc(collection(db, 'notifications'), {
-      ...data,
+      ...clean,
       ownerId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -632,16 +677,17 @@ export async function updateTeamMember(
 ): Promise<void> {
   try {
     const { permissions, departments, ...rest } = data;
+    const trimmedLinkedUid = (data.linkedUserId ?? '').trim();
     const payload = {
       ...rest,
       ...(departments !== undefined ? { departments } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
-      linkedUserId: data.linkedUserId ?? '',
+      linkedUserId: trimmedLinkedUid,
       updatedAt: serverTimestamp(),
     };
     await updateDoc(doc(db, 'teamMembers', memberId), payload);
-    if (data.linkedUserId) {
-      await updateDoc(doc(db, 'users', data.linkedUserId), {
+    if (trimmedLinkedUid) {
+      await updateDoc(doc(db, 'users', trimmedLinkedUid), {
         memberId,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
@@ -657,6 +703,25 @@ export async function toggleTeamMemberActive(memberId: string, active: boolean):
       active,
       updatedAt: serverTimestamp(),
     });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `teamMembers/${memberId}`);
+  }
+}
+
+export async function updateTeamMemberDepartments(
+  memberId: string,
+  departments: TeamMember['departments'],
+  nextPrimaryDepartment?: TeamMember['department']
+): Promise<void> {
+  try {
+    const payload: Record<string, unknown> = {
+      departments: departments ?? [],
+      updatedAt: serverTimestamp(),
+    };
+    if (nextPrimaryDepartment !== undefined) {
+      payload.department = nextPrimaryDepartment;
+    }
+    await updateDoc(doc(db, 'teamMembers', memberId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `teamMembers/${memberId}`);
   }
@@ -1288,23 +1353,10 @@ export async function createTask(
   ownerId: string,
   data: Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
+  const clean = sanitizeTaskPayload(data);
   try {
     const ref = await addDoc(collection(db, 'tasks'), {
-      ...data,
-      linkedLeadId: data.linkedLeadId ?? '',
-      linkedOrderId: data.linkedOrderId ?? '',
-      linkedProjectId: data.linkedProjectId ?? '',
-      assignedToUid: data.assignedToUid ?? '',
-      assignedToName: data.assignedToName ?? '',
-      assignedToEmail: data.assignedToEmail ?? '',
-      estimatedHours: data.estimatedHours ?? 0,
-      checkedInAtMs: data.checkedInAtMs ?? null,
-      checkedInByUid: data.checkedInByUid ?? '',
-      checkedInByName: data.checkedInByName ?? '',
-      accumulatedSeconds: data.accumulatedSeconds ?? 0,
-      sessionCount: data.sessionCount ?? 0,
-      lastCheckInTime: data.lastCheckInTime ?? '',
-      lastCheckOutTime: data.lastCheckOutTime ?? '',
+      ...clean,
       ownerId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1381,5 +1433,34 @@ export async function saveUserMyDayShortcuts(
   }
 }
 
+// --- Employee Screen Captures (5-minute interval work monitoring) ---
+
+export async function createEmployeeScreenshot(
+  ownerId: string,
+  data: Omit<EmployeeScreenshot, 'id' | 'ownerId' | 'createdAt'>
+): Promise<string> {
+  const clean = sanitizeEmployeeScreenshotPayload({
+    ...data,
+    userId: ownerId,
+  });
+  try {
+    const ref = await addDoc(collection(db, 'employeeScreenshots'), {
+      ...clean,
+      ownerId,
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'employeeScreenshots');
+  }
+}
+
+export async function deleteEmployeeScreenshot(shotId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'employeeScreenshots', shotId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `employeeScreenshots/${shotId}`);
+  }
+}
 
 export type { WorkspaceUser };

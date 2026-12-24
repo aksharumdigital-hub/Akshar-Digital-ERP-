@@ -4,12 +4,16 @@ import {
   ATTENDANCE_CSV_HEADERS,
   bucketTasksByDate,
   buildAttendanceCsv,
+  buildDailyQuests,
+  buildDailyTeamAttendanceRoster,
   buildErpAssistantContext,
   buildInvoiceDocumentText,
   buildLeadsCsv,
   buildMimeEmail,
   buildSafeMailtoUrl,
+  buildTaskPayloadFromActivity,
   buildTimesheetsCsv,
+  buildUnifiedMyDayItems,
   calculateAttendanceFromCheckInOut,
   calculateAgencyLeaderboard,
   calculateBiDashboardStats,
@@ -38,6 +42,9 @@ import {
   detectIncomingNotifications,
   evaluateWorkflowCondition,
   extractSafeUrlsFromText,
+  findEmployeesMissingCheckIn,
+  findUnsyncedActivitiesForTasks,
+  formatCurrency,
   formatDurationSeconds,
   FUNCTIONAL_TEAMS,
   generateNextInvoiceNumber,
@@ -54,20 +61,25 @@ import {
   getPermissionPreset,
   getSafeHttpUrl,
   getTaskElapsedSeconds,
+  getTeamRemovalUpdate,
   hasModuleAccess,
   isCrmAdminMember,
   isCrmAdminSyncedForCaller,
   isTaskCheckedIn,
   isTerminalInvoiceStatus,
   LEAD_ACTIVITIES,
+  mapActivityStatusToTaskStatus,
+  mapTaskStatusToActivityStatus,
   memberBelongsToTeam,
   normalizeFunctionalTeam,
   normalizeMyDayShortcuts,
   PRIMARY_ADMIN_EMAIL,
   reorderMyDayShortcuts,
+  sanitizeTaskPayload,
   selectBestTeamMemberForUser,
   renderWorkflowTemplate,
   resolveUserPermissions,
+  sanitizeNotificationPayload,
   sanitizeTeamMemberWritePayload,
   toggleMemberTeam,
   togglePollVote,
@@ -76,6 +88,14 @@ import {
   summarizeDailyShiftSessions,
   summarizePoll,
   summarizeReactions,
+  calculateActivityPercent,
+  evaluateIdleState,
+  IDLE_AUTO_CHECKOUT_SECONDS,
+  IDLE_WARNING_SECONDS,
+  sanitizeEmployeeScreenshotPayload,
+  SCREENSHOT_INTERVAL_MS,
+  shouldCaptureScreenshot,
+  summarizeEmployeeScreenshots,
   TIMESHEET_CSV_HEADERS,
   toDateIso,
   toTimestampMs,
@@ -1716,6 +1736,648 @@ test('unread counters ignore own messages and respect read receipts / lastReadMs
     1
   );
 });
+
+test('getTeamRemovalUpdate promotes next team when removing primary and prevents removing last team', () => {
+  const onlyOne = getTeamRemovalUpdate({ department: 'sales', departments: ['sales'] }, 'sales');
+  assert.equal(onlyOne, null);
+
+  const promote = getTeamRemovalUpdate(
+    { department: 'sales', departments: ['sales', 'marketing', 'video'] },
+    'sales'
+  );
+  assert.deepEqual(promote, { departments: ['marketing', 'video'], nextPrimary: 'marketing' });
+
+  const secondary = getTeamRemovalUpdate(
+    { department: 'sales', departments: ['sales', 'marketing'] },
+    'marketing'
+  );
+  assert.deepEqual(secondary, { departments: ['sales'], nextPrimary: undefined });
+});
+
+test('buildDailyTeamAttendanceRoster and findEmployeesMissingCheckIn track every active employee', () => {
+  const members = [
+    { id: 'm1', linkedUserId: 'u1', name: 'Aarav', email: 'a@x.com', role: 'Sales', department: 'sales' as const, employmentType: 'full_time' as const, hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'admin' },
+    { id: 'm2', linkedUserId: 'u2', name: 'Diya', email: 'd@x.com', role: 'Design', department: 'design' as const, employmentType: 'full_time' as const, hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'admin' },
+    { id: 'm3', linkedUserId: 'u3', name: 'Kabir', email: 'k@x.com', role: 'Video', department: 'video' as const, employmentType: 'full_time' as const, hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'admin' },
+    { id: 'm4', linkedUserId: 'u4', name: 'Meera', email: 'm@x.com', role: 'Ops', department: 'operation' as const, employmentType: 'full_time' as const, hourlyRate: 0, weeklyCapacityHours: 40, active: true, ownerId: 'admin' },
+    { id: 'm5', linkedUserId: 'u5', name: 'Old Staff', email: 'o@x.com', role: 'Ops', department: 'operation' as const, employmentType: 'full_time' as const, hourlyRate: 0, weeklyCapacityHours: 40, active: false, ownerId: 'admin' },
+  ];
+
+  const attendance = [
+    { id: 'at1', memberId: 'm1', memberUserId: 'u1', memberName: 'Aarav', functionalTeam: 'sales' as const, businessUnit: 'ADCA' as const, date: '2026-12-24', status: 'present' as const, checkIn: '09:30', checkOut: '18:00', hoursWorked: 8.5, notes: '', ownerId: 'u1' },
+  ];
+  const timesheets = [
+    {
+      id: 'ts1',
+      userId: 'u2',
+      memberId: 'm2',
+      memberName: 'Diya',
+      date: '2026-12-24',
+      source: 'shift' as const,
+      status: 'open' as const,
+      workMode: 'remote' as const,
+      checkInIso: '2026-12-24T10:00:00.000Z',
+      checkOutIso: '',
+      checkInTime: '10:00',
+      checkOutTime: '',
+      durationSeconds: 0,
+      hours: 0,
+      linkedLeadId: '',
+      linkedActivityId: '',
+      activityTitle: '',
+      businessUnit: 'ADCA' as const,
+      functionalTeam: 'design' as const,
+      notes: '',
+      ownerId: 'u2',
+    },
+  ];
+  const leaveRequests = [
+    { id: 'lv1', memberId: 'm3', memberUserId: 'u3', memberName: 'Kabir', functionalTeam: 'video' as const, businessUnit: 'ADCA' as const, leaveType: 'annual' as const, startDate: '2026-12-24', endDate: '2026-12-25', days: 2, reason: 'Trip', status: 'approved' as const, ownerId: 'u3' },
+  ];
+
+  const roster = buildDailyTeamAttendanceRoster({
+    members,
+    attendance,
+    timesheets,
+    leaveRequests,
+    dateIso: '2026-12-24',
+  });
+  assert.equal(roster.length, 4); // inactive m5 excluded
+  assert.equal(roster.find((r) => r.member.id === 'm1')?.status, 'present');
+  assert.equal(roster.find((r) => r.member.id === 'm1')?.hoursWorked, 8.5);
+  assert.equal(roster.find((r) => r.member.id === 'm2')?.status, 'checked_in');
+  assert.equal(roster.find((r) => r.member.id === 'm2')?.isOpenShift, true);
+  assert.equal(roster.find((r) => r.member.id === 'm3')?.status, 'on_leave');
+  assert.equal(roster.find((r) => r.member.id === 'm4')?.status, 'not_checked_in');
+
+  const missing = findEmployeesMissingCheckIn({
+    members,
+    attendance,
+    timesheets,
+    leaveRequests,
+    dateIso: '2026-12-24',
+  });
+  assert.deepEqual(
+    missing.map((m) => m.id),
+    ['m4']
+  );
+});
+
+test('sanitizeNotificationPayload enforces firestore.rules field bounds, emails, IDs, and strips extra keys', () => {
+  const dirty = {
+    channel: 'notification' as const,
+    category: 'admin_event' as const,
+    title: `  [Attendance] ${'A'.repeat(200)}`,
+    body: `  ${'B'.repeat(2100)}`,
+    recipientUid: 'ALL_ADMINS',
+    recipientEmail: '  AKSHARUMDIGITAL@GMAIL.COM ',
+    recipientName: `Admins ${'X'.repeat(120)}`,
+    senderUid: 'invalid uid with spaces',
+    senderName: `Riddhi Chavda ${'Y'.repeat(120)}`,
+    senderEmail: 'not-an-email',
+    linkedLeadId: 'bad/id',
+    linkedActivityId: 'valid_act-123',
+    read: false,
+    extraField: 'should-be-stripped',
+  };
+
+  const result = sanitizeNotificationPayload(
+    'riddhiUid123',
+    dirty as unknown as Parameters<typeof sanitizeNotificationPayload>[1]
+  );
+
+  assert.equal(Object.keys(result).length, 13);
+  assert.equal('extraField' in result, false);
+  assert.equal(result.title.length, 160);
+  assert.equal(result.body.length, 2000);
+  assert.equal(result.recipientUid, 'ALL_ADMINS');
+  assert.equal(result.recipientEmail, 'aksharumdigital@gmail.com');
+  assert.equal(result.recipientName.length, 100);
+  assert.equal(result.senderUid, 'riddhiUid123');
+  assert.equal(result.senderName.length, 100);
+  assert.equal(result.senderEmail, '');
+  assert.equal(result.linkedLeadId, '');
+  assert.equal(result.linkedActivityId, 'valid_act-123');
+  assert.equal(result.read, false);
+
+  const fallback = sanitizeNotificationPayload('u99', {
+    channel: 'notification',
+    category: 'admin_event',
+    title: '   ',
+    body: '   ',
+    recipientUid: 'ALL_ADMINS',
+    recipientEmail: 'aksharumdigital@gmail.com',
+    recipientName: 'Admins',
+    senderUid: 'u99',
+    senderName: '   ',
+    senderEmail: 'riddhi@example.com',
+    linkedLeadId: 'lead_123',
+    linkedActivityId: '',
+    read: false,
+  });
+
+  assert.equal(fallback.title, 'ERP Notification');
+  assert.equal(fallback.body, 'ERP Notification');
+  assert.equal(fallback.senderName, 'Team Member');
+  assert.equal(fallback.senderEmail, 'riddhi@example.com');
+  assert.equal(fallback.linkedLeadId, 'lead_123');
+});
+
+test('formatCurrency defaults to INR with rupee symbol', () => {
+  const formatted = formatCurrency(1000);
+  assert.equal(formatted.includes('₹'), true);
+  assert.equal(formatted.includes('$'), false);
+});
+
+test('activity <-> task sync helpers map statuses, build payloads, and dedupe unsynced items', () => {
+  assert.equal(mapActivityStatusToTaskStatus('todo'), 'todo');
+  assert.equal(mapActivityStatusToTaskStatus('in_progress'), 'in_progress');
+  assert.equal(mapActivityStatusToTaskStatus('done'), 'done');
+  assert.equal(mapActivityStatusToTaskStatus('cancelled'), 'todo');
+
+  assert.equal(mapTaskStatusToActivityStatus('todo'), 'todo');
+  assert.equal(mapTaskStatusToActivityStatus('in_progress'), 'in_progress');
+  assert.equal(mapTaskStatusToActivityStatus('done'), 'done');
+
+  const payload = buildTaskPayloadFromActivity(
+    {
+      id: 'act-1',
+      leadId: 'lead-1',
+      company: 'Acme Studio',
+      title: 'Discovery Call',
+      activityType: 'call',
+      status: 'in_progress',
+      assignedToUid: 'u1',
+      assignedToName: 'Riddhi',
+      assignedToEmail: 'riddhi@example.com',
+      dueDate: '2026-12-24',
+      notes: 'Confirm ad budget',
+      businessUnit: 'ADCA',
+    },
+    'sales'
+  );
+  assert.equal(payload.linkedActivityId, 'act-1');
+  assert.equal(payload.linkedLeadId, 'lead-1');
+  assert.equal(payload.status, 'in_progress');
+  assert.equal(payload.functionalTeam, 'sales');
+  assert.equal(payload.category, 'Lead Activity');
+
+  const activities = [
+    { id: 'act-1', leadId: 'lead-1', title: 'Discovery Call', status: 'todo' as const },
+    { id: 'act-2', leadId: 'lead-1', title: 'Legacy Follow-up', status: 'todo' as const },
+    { id: 'act-3', leadId: 'lead-2', title: 'Cancelled Call', status: 'cancelled' as const },
+    { id: 'act-4', leadId: 'lead-2', title: 'Send Proposal', status: 'in_progress' as const },
+  ];
+  const tasks = [
+    { linkedActivityId: 'act-1', linkedLeadId: 'lead-1', title: 'Discovery Call' },
+    { linkedLeadId: 'lead-1', title: 'legacy follow-up' },
+  ];
+  const unsynced = findUnsyncedActivitiesForTasks(activities, tasks);
+  assert.deepEqual(
+    unsynced.map((a) => a.id),
+    ['act-4']
+  );
+});
+
+test('buildUnifiedMyDayItems merges synced pairs, keeps standalone tasks/activities, and computes counts', () => {
+  const result = buildUnifiedMyDayItems({
+    activities: [
+      {
+        id: 'act-1',
+        leadId: 'lead-1',
+        company: 'Acme Studio',
+        title: 'Discovery Call',
+        status: 'todo',
+        assignedToUid: 'u1',
+        assignedToName: 'Riddhi',
+        ownerId: 'u1',
+        dueDate: '2026-12-24',
+        timerStartedAtMs: null,
+        accumulatedSeconds: 120,
+      },
+      {
+        id: 'act-2',
+        leadId: 'lead-2',
+        company: 'Beta Co',
+        title: 'Overdue Follow-up',
+        status: 'todo',
+        assignedToUid: 'u1',
+        assignedToName: 'Riddhi',
+        ownerId: 'u1',
+        dueDate: '2026-12-20',
+        timerStartedAtMs: null,
+        accumulatedSeconds: 0,
+      },
+      {
+        id: 'act-3',
+        leadId: 'lead-2',
+        company: 'Beta Co',
+        title: 'Cancelled Item',
+        status: 'cancelled',
+        assignedToUid: 'u1',
+        assignedToName: 'Riddhi',
+        ownerId: 'u1',
+        dueDate: '2026-12-24',
+        timerStartedAtMs: null,
+        accumulatedSeconds: 0,
+      },
+    ],
+    tasks: [
+      {
+        id: 'task-1',
+        title: 'Discovery Call',
+        description: '',
+        dueDate: '2026-12-24',
+        priority: 'medium',
+        status: 'done',
+        linkedLeadId: 'lead-1',
+        linkedOrderId: '',
+        linkedProjectId: '',
+        linkedActivityId: 'act-1',
+        assignedToUid: 'u1',
+        assignedToName: 'Riddhi',
+        assignedToEmail: 'riddhi@example.com',
+        estimatedHours: 1,
+        checkedInAtMs: null,
+        checkedInByUid: '',
+        checkedInByName: '',
+        accumulatedSeconds: 600,
+        sessionCount: 1,
+        lastCheckInTime: '',
+        lastCheckOutTime: '',
+        category: 'Lead Activity',
+        businessUnit: 'ADCA',
+        functionalTeam: 'sales',
+        ownerId: 'u1',
+      },
+      {
+        id: 'task-2',
+        title: 'Design Deck',
+        description: '',
+        dueDate: '2026-12-24',
+        priority: 'high',
+        status: 'in_progress',
+        linkedLeadId: '',
+        linkedOrderId: '',
+        linkedProjectId: '',
+        assignedToUid: 'u1',
+        assignedToName: 'Riddhi',
+        assignedToEmail: 'riddhi@example.com',
+        estimatedHours: 2,
+        checkedInAtMs: Date.parse('2026-12-24T10:00:00Z'),
+        checkedInByUid: 'u1',
+        checkedInByName: 'Riddhi',
+        accumulatedSeconds: 300,
+        sessionCount: 1,
+        lastCheckInTime: '10:00',
+        lastCheckOutTime: '',
+        category: 'Design',
+        businessUnit: 'ADCA',
+        functionalTeam: 'design',
+        ownerId: 'u1',
+      },
+    ],
+    leads: [
+      { id: 'lead-1', company: 'Acme Studio' },
+      { id: 'lead-2', company: 'Beta Co' },
+    ],
+    currentUserUid: 'u1',
+    todayIso: '2026-12-24',
+    nowMs: Date.parse('2026-12-24T10:05:00Z'),
+  });
+
+  assert.equal(result.totalCount, 3);
+  assert.equal(result.completedCount, 1);
+  assert.equal(result.openCount, 2);
+
+  // Active standalone task sorts first
+  assert.equal(result.items[0].key, 'task:task-2');
+  assert.equal(result.items[0].kind, 'task');
+  assert.equal(result.items[0].isActive, true);
+  assert.equal(result.items[0].elapsedSeconds, 600);
+
+  // Overdue activity sorts before done synced pair
+  const overdueAct = result.items.find((i) => i.key === 'act:act-2');
+  assert.equal(overdueAct?.kind, 'activity');
+  assert.equal(overdueAct?.isOverdue, true);
+
+  // Synced pair merges into 1 item with done status and max elapsed time
+  const synced = result.items.find((i) => i.key === 'act:act-1');
+  assert.equal(synced?.kind, 'synced');
+  assert.equal(synced?.status, 'done');
+  assert.equal(synced?.elapsedSeconds, 600);
+});
+
+test('sanitizeTaskPayload enforces firestore.rules isValidTask bounds, emails, IDs, and strips extra keys', () => {
+  const dirty = {
+    title: `  ${'T'.repeat(220)}`,
+    description: 'D'.repeat(1500),
+    dueDate: '2026-12-24-EXTRA-CHARS-LONG-STRING-OVER-32-CHARS',
+    priority: 'urgent',
+    status: 'unknown',
+    linkedLeadId: 'bad lead id',
+    linkedOrderId: 'ord_1',
+    linkedProjectId: 'bad/proj',
+    linkedActivityId: 'LVBhTVjxtPnxNuugvpD7',
+    assignedToUid: 'uid with spaces',
+    assignedToName: 'N'.repeat(140),
+    assignedToEmail: '  not-an-email  ',
+    estimatedHours: 99999,
+    checkedInAtMs: -5,
+    checkedInByUid: 'bad uid',
+    checkedInByName: 'C'.repeat(120),
+    accumulatedSeconds: -10,
+    sessionCount: 9999999,
+    lastCheckInTime: '09:00:00 EXTRA TIME TEXT',
+    lastCheckOutTime: '',
+    category: 'C'.repeat(80),
+    businessUnit: 'INVALID',
+    functionalTeam: 'legacy_unknown_team',
+    extraKey: 'must-be-dropped',
+  };
+
+  const clean = sanitizeTaskPayload(
+    dirty as unknown as Parameters<typeof sanitizeTaskPayload>[0]
+  );
+
+  assert.equal('extraKey' in clean, false);
+  assert.equal(clean.title.length, 180);
+  assert.equal(clean.description.length, 1200);
+  assert.equal(clean.dueDate.length, 32);
+  assert.equal(clean.priority, 'medium');
+  assert.equal(clean.status, 'todo');
+  assert.equal(clean.linkedLeadId, '');
+  assert.equal(clean.linkedOrderId, 'ord_1');
+  assert.equal(clean.linkedProjectId, '');
+  assert.equal(clean.linkedActivityId, 'LVBhTVjxtPnxNuugvpD7');
+  assert.equal(clean.assignedToUid, '');
+  assert.equal(clean.assignedToName?.length, 100);
+  assert.equal(clean.assignedToEmail, '');
+  assert.equal(clean.estimatedHours, 1000);
+  assert.equal(clean.checkedInAtMs, null);
+  assert.equal(clean.checkedInByUid, '');
+  assert.equal(clean.checkedInByName?.length, 100);
+  assert.equal(clean.accumulatedSeconds, 0);
+  assert.equal(clean.sessionCount, 100000);
+  assert.equal(clean.lastCheckInTime?.length, 16);
+  assert.equal(clean.category.length, 40);
+  assert.equal(clean.businessUnit, 'ADCA');
+  assert.equal(clean.functionalTeam, 'operation');
+});
+
+test('evaluateIdleState warns at 5 minutes and triggers auto check-out at 10 minutes', () => {
+  assert.equal(IDLE_WARNING_SECONDS, 300);
+  assert.equal(IDLE_AUTO_CHECKOUT_SECONDS, 600);
+
+  const active = evaluateIdleState(120);
+  assert.equal(active.phase, 'active');
+  assert.equal(active.shouldWarn, false);
+  assert.equal(active.shouldAutoCheckOut, false);
+  assert.equal(active.remainingSecondsUntilCheckout, 480);
+
+  const warn = evaluateIdleState(300);
+  assert.equal(warn.phase, 'warning');
+  assert.equal(warn.shouldWarn, true);
+  assert.equal(warn.shouldAutoCheckOut, false);
+  assert.equal(warn.warningElapsedSeconds, 0);
+  assert.equal(warn.remainingSecondsUntilCheckout, 300);
+
+  const warnLate = evaluateIdleState(599);
+  assert.equal(warnLate.phase, 'warning');
+  assert.equal(warnLate.remainingSecondsUntilCheckout, 1);
+
+  const checkout = evaluateIdleState(600);
+  assert.equal(checkout.phase, 'auto_checkout');
+  assert.equal(checkout.shouldWarn, true);
+  assert.equal(checkout.shouldAutoCheckOut, true);
+  assert.equal(checkout.remainingSecondsUntilCheckout, 0);
+});
+
+test('shouldCaptureScreenshot and calculateActivityPercent handle intervals and edge cases', () => {
+  assert.equal(SCREENSHOT_INTERVAL_MS, 300000);
+  assert.equal(shouldCaptureScreenshot(null, 1000), true);
+  assert.equal(shouldCaptureScreenshot(1000, 1000 + 299999), false);
+  assert.equal(shouldCaptureScreenshot(1000, 1000 + 300000), true);
+  assert.equal(shouldCaptureScreenshot(1000, 0), false);
+
+  assert.equal(calculateActivityPercent(0, 0), 100);
+  assert.equal(calculateActivityPercent(3, 4), 75);
+  assert.equal(calculateActivityPercent(10, 4), 100);
+  assert.equal(calculateActivityPercent(-2, 5), 0);
+});
+
+test('sanitizeEmployeeScreenshotPayload validates JPEG prefix, clamps fields, and summarizes correctly', () => {
+  const validJpeg = `data:image/jpeg;base64,${'A'.repeat(40)}`;
+  const clean = sanitizeEmployeeScreenshotPayload({
+    userId: 'uid_1',
+    memberId: 'bad id with spaces',
+    memberName: '  Riddhi Chavda  ',
+    timesheetId: 'ts_123',
+    date: '2026-12-24',
+    capturedAtIso: '2026-12-24T10:00:00.000Z',
+    capturedAtMs: 1798106400000,
+    imageDataUrl: validJpeg,
+    activityPercent: 142,
+    idleSecondsAtCapture: -15,
+    captureSource: 'auto_5m',
+    businessUnit: 'ADCA',
+    functionalTeam: 'design',
+  });
+
+  assert.equal(clean.userId, 'uid_1');
+  assert.equal(clean.memberId, 'uid_1');
+  assert.equal(clean.memberName, 'Riddhi Chavda');
+  assert.equal(clean.activityPercent, 100);
+  assert.equal(clean.idleSecondsAtCapture, 0);
+  assert.equal(clean.captureSource, 'auto_5m');
+
+  assert.throws(() =>
+    sanitizeEmployeeScreenshotPayload({
+      userId: 'uid_1',
+      memberId: 'm_1',
+      memberName: 'Test',
+      timesheetId: '',
+      date: '2026-12-24',
+      capturedAtIso: '2026-12-24T10:00:00.000Z',
+      capturedAtMs: 1798106400000,
+      imageDataUrl: 'data:image/png;base64,invalid',
+      activityPercent: 50,
+      idleSecondsAtCapture: 0,
+      captureSource: 'manual',
+      businessUnit: 'ADCA',
+      functionalTeam: 'design',
+    })
+  );
+
+  const summary = summarizeEmployeeScreenshots(
+    [
+      { date: '2026-12-24', userId: 'u1', activityPercent: 80 },
+      { date: '2026-12-24', userId: 'u2', activityPercent: 60 },
+      { date: '2026-12-23', userId: 'u1', activityPercent: 100 },
+    ],
+    '2026-12-24'
+  );
+  assert.equal(summary.total, 3);
+  assert.equal(summary.todayCount, 2);
+  assert.equal(summary.averageActivityPercent, 80);
+  assert.equal(summary.uniqueMembersToday, 2);
+});
+
+test('buildDailyQuests computes completion counts, XP rewards, and clamped progress', () => {
+  const empty = buildDailyQuests({
+    hasCheckedInToday: false,
+    activitiesCompletedToday: 0,
+    leadsCreatedToday: 0,
+    workedHoursToday: -2,
+    dailyTargetHours: 0,
+  });
+  assert.equal(empty.totalCount, 4);
+  assert.equal(empty.completedCount, 0);
+  assert.equal(empty.earnedQuestXp, 0);
+  assert.ok(empty.totalQuestXp > 0);
+  assert.equal(empty.quests.find((q) => q.id === 'focus_hours')?.target, 1);
+  assert.equal(empty.quests.find((q) => q.id === 'focus_hours')?.progress, 0);
+
+  const partial = buildDailyQuests({
+    hasCheckedInToday: true,
+    activitiesCompletedToday: 3,
+    leadsCreatedToday: 0,
+    workedHoursToday: 4.5,
+    dailyTargetHours: 8,
+  });
+  assert.equal(partial.completedCount, 2);
+  assert.equal(partial.quests.find((q) => q.id === 'activity')?.progress, 1);
+  assert.equal(partial.quests.find((q) => q.id === 'focus_hours')?.completed, false);
+
+  const full = buildDailyQuests({
+    hasCheckedInToday: true,
+    activitiesCompletedToday: 1,
+    leadsCreatedToday: 2,
+    workedHoursToday: 9.5,
+    dailyTargetHours: 8,
+  });
+  assert.equal(full.completedCount, 4);
+  assert.equal(full.earnedQuestXp, full.totalQuestXp);
+  assert.equal(full.quests.find((q) => q.id === 'focus_hours')?.progress, 8);
+});
+
+test('buildErpAssistantContext includes organization directory, missing check-ins, screenshotsSummary, and recentLeads', () => {
+  const ctx = buildErpAssistantContext({
+    userName: 'Akshar Admin',
+    userEmail: 'admin@akshar.test',
+    userUid: 'u1',
+    linkedMemberId: 'm1',
+    userRole: 'Founder',
+    isCrmAdmin: true,
+    accessibleModules: ['overview', 'leads', 'workforce', 'rewards'],
+    activeModule: 'overview',
+    selectedUnit: 'ALL',
+    todayIso: '2026-12-24',
+    weeklyCapacityHours: 40,
+    leads: [
+      makeLead({
+        id: 'lead-1',
+        company: 'Surat Gems',
+        recordType: 'lead',
+        stage: 'new',
+        expectedRevenue: 75000,
+      }),
+    ],
+    activities: [],
+    crmHistory: [],
+    members: [
+      {
+        id: 'm1',
+        name: 'Akshar Admin',
+        email: 'admin@akshar.test',
+        role: 'Founder',
+        department: 'founding',
+        employmentType: 'full_time',
+        hourlyRate: 1500,
+        weeklyCapacityHours: 40,
+        active: true,
+        ownerId: 'u1',
+      },
+      {
+        id: 'm2',
+        name: 'Riddhi Chavda',
+        email: 'riddhi@akshar.test',
+        role: 'Executive',
+        department: 'sales',
+        employmentType: 'full_time',
+        hourlyRate: 600,
+        weeklyCapacityHours: 40,
+        active: true,
+        ownerId: 'u1',
+      },
+    ],
+    attendance: [
+      {
+        id: 'att-1',
+        memberId: 'm1',
+        memberName: 'Akshar Admin',
+        functionalTeam: 'founding',
+        businessUnit: 'ADCA',
+        date: '2026-12-24',
+        status: 'present',
+        checkIn: '09:30',
+        checkOut: '',
+        hoursWorked: 3,
+        notes: '',
+        ownerId: 'u1',
+      },
+    ],
+    timesheets: [],
+    leaveRequests: [],
+    payrollRecords: [],
+    holidaysCount: 10,
+    projects: [],
+    tasks: [],
+    clients: [],
+    invoices: [],
+    expenses: [],
+    approvals: [],
+    messagesCount: 5,
+    notifications: [],
+    gamification: {
+      totalXp: 420,
+      level: 3,
+      levelTitle: 'Momentum Builder',
+      attendanceStreak: 4,
+      badgesEarned: 2,
+      leaderboardTop: [
+        {
+          name: 'Akshar Admin',
+          role: 'Founder',
+          teamLabel: 'Founding',
+          level: 3,
+          totalXp: 420,
+          wonDeals: 1,
+          completedActivities: 5,
+        },
+      ],
+    },
+    screenshotsSummary: {
+      total: 12,
+      todayCount: 4,
+      averageActivityPercent: 88,
+      uniqueMembersToday: 1,
+    },
+  });
+
+  assert.equal(ctx.organization.functionalTeams.length, 12);
+  assert.equal(ctx.organization.teamDirectory.length, 2);
+  assert.ok(ctx.organization.defaultCurrency.includes('INR'));
+  assert.equal(ctx.crm.recentLeads.length, 1);
+  assert.equal(ctx.crm.recentLeads[0].company, 'Surat Gems');
+  assert.ok(ctx.workforce.missingCheckInToday.includes('Riddhi Chavda'));
+  assert.equal(ctx.workforce.screenshotsSummary?.todayCount, 4);
+  assert.equal(ctx.viewer.gamification?.attendanceStreak, 4);
+  assert.equal(ctx.viewer.gamification?.leaderboardTop?.[0].name, 'Akshar Admin');
+});
+
+
+
 
 
 

@@ -10,11 +10,13 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   ExternalLink,
   Forward,
   Info,
   Link2,
+  LogIn,
   MapPin,
   MessageCircle,
   MessageSquare,
@@ -33,6 +35,8 @@ import {
   Star,
   Trash2,
   UserCheck,
+  UserMinus,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -41,12 +45,16 @@ import {
   countUnreadDirectMessages,
   countUnreadGroupMessages,
   extractSafeUrlsFromText,
+  formatHoursCompact,
   getDirectChatThreadId,
   getFunctionalTeamMeta,
   getMemberTeams,
+  getTeamRemovalUpdate,
   memberBelongsToTeam,
   MESSAGE_CHANNELS,
+  normalizeFunctionalTeam,
   summarizeReactions,
+  toggleMemberTeam,
   togglePollVote,
   toggleReactionMap,
 } from '../lib/domain';
@@ -65,8 +73,10 @@ import {
   ShareContactModal,
   ShareLocationModal,
 } from './ChatHelpers';
+import { NotificationsModule } from './NotificationsModule';
 import type {
   AgencyMessage,
+  AppNotification,
   ChatAttachment,
   ChatContactCard,
   ChatLocationCard,
@@ -91,6 +101,30 @@ interface DiscussionsModuleProps {
   currentUserName: string;
   currentUserEmail: string;
   accessLevel: PermissionLevel;
+  isAdmin: boolean;
+  onUpdateMemberTeams: (
+    memberId: string,
+    nextDepartments: FunctionalTeam[],
+    nextPrimary?: FunctionalTeam
+  ) => Promise<void>;
+  hasCheckedInToday: boolean;
+  isCurrentlyCheckedIn: boolean;
+  todayWorkedHours: number;
+  dailyTargetHours: number;
+  notCheckedInMembers: TeamMember[];
+  onQuickCheckIn: () => Promise<void>;
+  onSendCheckInReminder: (channel: MessageChannel, missingMembers: TeamMember[]) => Promise<void>;
+  notifications: AppNotification[];
+  unreadNotificationsCount: number;
+  assignableUsers: { uid: string; name: string; email: string }[];
+  onSendInMail: (
+    data: Omit<AppNotification, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => Promise<void>;
+  onMarkNotificationRead: (item: AppNotification, read: boolean) => Promise<void>;
+  onMarkAllNotificationsRead: () => Promise<void>;
+  onDeleteNotification: (item: AppNotification) => void;
+  initialTab?: 'chats' | 'alerts';
+  initialTabToken?: number;
   onPostMessage: (
     data: Omit<AgencyMessage, 'id' | 'ownerId' | 'createdAt'>
   ) => Promise<void>;
@@ -115,7 +149,7 @@ type ActiveChat =
   | { kind: 'channel'; channel: MessageChannel }
   | { kind: 'dm'; peerUid: string };
 
-type SidebarTab = 'all' | 'unread' | 'teams' | 'direct' | 'starred' | 'archived';
+type SidebarTab = 'all' | 'unread' | 'teams' | 'direct' | 'alerts' | 'starred' | 'archived';
 type InfoTab = 'overview' | 'members' | 'media' | 'starred';
 type WallpaperTheme = 'warm' | 'light' | 'sand' | 'dark';
 
@@ -397,6 +431,24 @@ export function DiscussionsModule({
   currentUserName,
   currentUserEmail,
   accessLevel,
+  isAdmin,
+  onUpdateMemberTeams,
+  hasCheckedInToday,
+  isCurrentlyCheckedIn,
+  todayWorkedHours,
+  dailyTargetHours,
+  notCheckedInMembers,
+  onQuickCheckIn,
+  onSendCheckInReminder,
+  notifications,
+  unreadNotificationsCount,
+  assignableUsers,
+  onSendInMail,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onDeleteNotification,
+  initialTab,
+  initialTabToken,
   onPostMessage,
   onUpdateMessageBody,
   onUpdateMessageReactions,
@@ -414,13 +466,33 @@ export function DiscussionsModule({
 }: DiscussionsModuleProps) {
   const canPost = accessLevel === 'edit' || accessLevel === 'admin';
   const [prefs, setPrefs] = useState<LocalChatPrefs>(() => loadChatPrefs(currentUserUid));
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('all');
+  const [mainView, setMainView] = useState<'chats' | 'alerts'>(initialTab === 'alerts' ? 'alerts' : 'chats');
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(initialTab === 'alerts' ? 'alerts' : 'all');
   const [search, setSearch] = useState('');
   const [activeChat, setActiveChat] = useState<ActiveChat>({ kind: 'channel', channel: 'general' });
-  const [mobileShowChat, setMobileShowChat] = useState(false);
+  const [mobileShowChat, setMobileShowChat] = useState(initialTab === 'alerts');
   const [showInfo, setShowInfo] = useState(false);
   const [infoTab, setInfoTab] = useState<InfoTab>('overview');
   const [memberSearch, setMemberSearch] = useState('');
+  const [showAddMemberPicker, setShowAddMemberPicker] = useState(false);
+  const [addMemberSearch, setAddMemberSearch] = useState('');
+  const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
+  const [checkInBusy, setCheckInBusy] = useState(false);
+  const [reminderBusy, setReminderBusy] = useState(false);
+
+  // Sync external navigation into Alerts or Chats tab whenever triggered
+  useEffect(() => {
+    if (!initialTabToken) return;
+    if (initialTab === 'alerts') {
+      setMainView('alerts');
+      setSidebarTab('alerts');
+      setMobileShowChat(true);
+    } else if (initialTab === 'chats') {
+      setMainView('chats');
+      if (sidebarTab === 'alerts') setSidebarTab('all');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTab, initialTabToken]);
 
   // Composer state
   const [body, setBody] = useState('');
@@ -1006,7 +1078,11 @@ export function DiscussionsModule({
     } else if (key.startsWith('dm:')) {
       setActiveChat({ kind: 'dm', peerUid: key.slice(3) });
     }
+    setMainView('chats');
+    if (sidebarTab === 'alerts') setSidebarTab('all');
     setMobileShowChat(true);
+    setShowAddMemberPicker(false);
+    setAddMemberSearch('');
     setReplyTo(null);
     setEditingMsg(null);
     setError(null);
@@ -1359,26 +1435,116 @@ export function DiscussionsModule({
     );
   }, [activeGroupMembers, memberSearch]);
 
+  const activeDepartmentTeam: FunctionalTeam | null =
+    activeChat.kind === 'channel' && isDepartmentTeamId(activeChat.channel)
+      ? activeChat.channel
+      : null;
+
+  const nonGroupActiveMembers = useMemo(() => {
+    if (!activeDepartmentTeam) return [];
+    const q = addMemberSearch.trim().toLowerCase();
+    return teamMembers
+      .filter((m) => m.active && !memberBelongsToTeam(m, activeDepartmentTeam))
+      .filter((m) => !q || m.name.toLowerCase().includes(q) || m.role.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [activeDepartmentTeam, teamMembers, addMemberSearch]);
+
+  const handleAddMemberToGroup = async (member: TeamMember) => {
+    if (!activeDepartmentTeam || !isAdmin) return;
+    setBusyMemberId(member.id);
+    setError(null);
+    try {
+      const nextDepartments = toggleMemberTeam(
+        getMemberTeams(member),
+        activeDepartmentTeam,
+        normalizeFunctionalTeam(member.department)
+      );
+      await onUpdateMemberTeams(member.id, nextDepartments);
+      setAddMemberSearch('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add member to group.');
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
+  const handleRemoveMemberFromGroup = async (member: TeamMember) => {
+    if (!activeDepartmentTeam || !isAdmin) return;
+    const removal = getTeamRemovalUpdate(member, activeDepartmentTeam);
+    if (!removal) {
+      setError(`${member.name} must belong to at least one team. Assign another team first.`);
+      return;
+    }
+    setBusyMemberId(member.id);
+    setError(null);
+    try {
+      await onUpdateMemberTeams(member.id, removal.departments, removal.nextPrimary);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove member from group.');
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
+  const handleQuickCheckInClick = async () => {
+    setCheckInBusy(true);
+    try {
+      await onQuickCheckIn();
+    } finally {
+      setCheckInBusy(false);
+    }
+  };
+
+  const handleSendReminderClick = async () => {
+    if (!isAdmin || notCheckedInMembers.length === 0) return;
+    setReminderBusy(true);
+    try {
+      const targetChannel: MessageChannel =
+        activeChat.kind === 'channel' ? activeChat.channel : 'general';
+      await onSendCheckInReminder(targetChannel, notCheckedInMembers);
+    } finally {
+      setReminderBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-3">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
         <div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#0A0A0A]">
-            Team Discussions
+          <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#0A0A0A]">
+            Team Discussions &amp; Alerts
           </h1>
-          <p className="mt-0.5 text-sm text-[#687080]">
-            Department groups, private 1-on-1 chats, polls, reactions, media links, replies, editing &amp; read receipts.
+          <p className="mt-0.5 text-xs sm:text-sm text-[#687080]">
+            Department groups, direct chats, check-in reminders, and all ERP alerts in one hub.
           </p>
         </div>
-        {!canPost && (
-          <div className="px-3 py-1.5 text-xs font-medium text-[#8A6D00] bg-[#FFF8D6] border border-[#FECD04]/60 rounded-md">
-            View-only access enabled
-          </div>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setMainView('alerts');
+              setSidebarTab('alerts');
+              setMobileShowChat(true);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+              mainView === 'alerts'
+                ? 'bg-[#0A0A0A] text-[#FECD04] border-[#0A0A0A]'
+                : 'bg-white text-[#0A0A0A] border-[#E5E5E2] hover:border-[#0A0A0A]'
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            Alerts{unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount})` : ''}
+          </button>
+          {!canPost && (
+            <div className="px-3 py-1.5 text-xs font-medium text-[#8A6D00] bg-[#FFF8D6] border border-[#FECD04]/60 rounded-md">
+              View-only access
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Main WhatsApp Web Workspace */}
-      <div className="bg-white border border-[#E5E5E2] rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-[336px_1fr] h-[calc(100vh-180px)] min-h-[580px]">
+      <div className="bg-white border border-[#E5E5E2] rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-[336px_1fr] h-[calc(100dvh-165px)] sm:h-[calc(100vh-180px)] min-h-[540px]">
         {/* LEFT SIDEBAR */}
         <aside
           className={`${
@@ -1483,17 +1649,31 @@ export function DiscussionsModule({
                   { id: 'unread', label: totalUnreadCount > 0 ? `Unread (${totalUnreadCount})` : 'Unread' },
                   { id: 'teams', label: 'Teams' },
                   { id: 'direct', label: 'Direct' },
+                  {
+                    id: 'alerts',
+                    label: unreadNotificationsCount > 0 ? `Alerts (${unreadNotificationsCount})` : 'Alerts',
+                  },
                   { id: 'starred', label: 'Starred' },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setSidebarTab(tab.id)}
+                  onClick={() => {
+                    setSidebarTab(tab.id);
+                    if (tab.id === 'alerts') {
+                      setMainView('alerts');
+                      setMobileShowChat(true);
+                    } else if (mainView === 'alerts') {
+                      setMainView('chats');
+                    }
+                  }}
                   className={`px-2.5 py-1 text-[11px] font-semibold rounded-md whitespace-nowrap transition-colors ${
                     sidebarTab === tab.id
                       ? 'bg-[#0A0A0A] text-[#FECD04]'
-                      : 'text-[#525866] hover:bg-[#E5E5E2]/60'
+                      : tab.id === 'alerts' && unreadNotificationsCount > 0
+                        ? 'bg-[#FFF8D6] text-[#8A6D00] border border-[#FECD04]/60'
+                        : 'text-[#525866] hover:bg-[#E5E5E2]/60'
                   }`}
                 >
                   {tab.label}
@@ -1527,9 +1707,43 @@ export function DiscussionsModule({
             </button>
           )}
 
-          {/* Chat List / Starred List */}
+          {/* Chat List / Starred / Alerts Preview */}
           <div className="flex-1 overflow-y-auto divide-y divide-[#F1F1EE]">
-            {sidebarTab === 'starred' ? (
+            {sidebarTab === 'alerts' ? (
+              notifications.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#687080]">
+                  <Bell className="w-6 h-6 mx-auto mb-2 text-[#A3A3A3]" />
+                  No alerts or notifications yet.
+                </div>
+              ) : (
+                notifications.slice(0, 40).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMainView('alerts');
+                      setMobileShowChat(true);
+                    }}
+                    className={`w-full text-left px-3.5 py-2.5 hover:bg-[#FFF8D6]/60 space-y-0.5 ${
+                      !item.read ? 'bg-[#FFFDF0]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#0A0A0A] truncate flex items-center gap-1.5">
+                        {!item.read && (
+                          <span className="w-2 h-2 rounded-full bg-[#FECD04] border border-[#0A0A0A]/20 shrink-0" />
+                        )}
+                        <span className="truncate">{item.title}</span>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#525866] line-clamp-2">{item.body}</p>
+                    <p className="text-[10px] text-[#8A6D00] font-medium">
+                      {item.senderName || 'System'}
+                    </p>
+                  </button>
+                ))
+              )
+            ) : sidebarTab === 'starred' ? (
               allStarredMessages.length === 0 ? (
                 <div className="p-6 text-center text-xs text-[#687080]">
                   <Star className="w-6 h-6 mx-auto mb-2 text-[#A3A3A3]" />
@@ -1739,12 +1953,63 @@ export function DiscussionsModule({
           </div>
         </aside>
 
-        {/* RIGHT PANE: ACTIVE CHAT */}
+        {/* RIGHT PANE: ALERTS OR ACTIVE CHAT */}
         <section
           className={`${
             mobileShowChat ? 'flex' : 'hidden lg:flex'
           } flex-col min-h-0 min-w-0 relative`}
         >
+          {mainView === 'alerts' ? (
+            <div className="flex-1 flex flex-col min-h-0 bg-[#F7F7F5]">
+              <div className="px-3.5 py-2.5 border-b border-[#E5E5E2] bg-white flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileShowChat(false)}
+                    aria-label="Back to chats"
+                    className="lg:hidden p-1.5 rounded-md text-[#0A0A0A] hover:bg-[#E5E5E2]"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <Bell className="w-4 h-4 text-[#8A6D00] shrink-0" />
+                  <h2 className="text-sm font-semibold text-[#0A0A0A] truncate">
+                    Notifications &amp; ERP Alerts
+                  </h2>
+                  {unreadNotificationsCount > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] font-bold bg-[#FECD04] text-[#0A0A0A] rounded-full">
+                      {unreadNotificationsCount}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMainView('chats');
+                    if (sidebarTab === 'alerts') setSidebarTab('all');
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] hover:border-[#0A0A0A] rounded-md whitespace-nowrap"
+                >
+                  Back to Chats
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+                <NotificationsModule
+                  notifications={notifications}
+                  assignableUsers={assignableUsers}
+                  currentUserUid={currentUserUid}
+                  currentUserName={currentUserName}
+                  currentUserEmail={currentUserEmail}
+                  isCrmAdmin={isAdmin}
+                  onSendMessage={onSendInMail}
+                  onMarkRead={onMarkNotificationRead}
+                  onMarkAllRead={onMarkAllNotificationsRead}
+                  onDeleteNotification={onDeleteNotification}
+                  onOpenLead={onOpenLead}
+                />
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Chat Header */}
           <div className="px-3.5 py-2.5 border-b border-[#E5E5E2] bg-[#F7F7F5] flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1898,6 +2163,76 @@ export function DiscussionsModule({
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+            </div>
+          )}
+
+          {/* Check-In Reminder Alert Banners */}
+          {!hasCheckedInToday && (
+            <div className="px-3 sm:px-4 py-2 bg-[#FFF8D6] border-b border-[#F2D35B] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-4 h-4 text-[#8A6D00] shrink-0" />
+                <p className="text-xs font-medium text-[#0A0A0A]">
+                  <span className="font-semibold">Check-In Reminder:</span> You haven&apos;t checked in today yet (Target {formatHoursCompact(dailyTargetHours)}).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkInBusy}
+                onClick={() => void handleQuickCheckInClick()}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md shrink-0 disabled:opacity-60"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                {checkInBusy ? 'Checking in...' : 'Check In Now'}
+              </button>
+            </div>
+          )}
+
+          {hasCheckedInToday && isAdmin && notCheckedInMembers.length > 0 && (
+            <div className="px-3 sm:px-4 py-2 bg-[#FEF2F2] border-b border-[#FECACA] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Bell className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+                <p className="text-xs text-[#991B1B] truncate">
+                  <span className="font-semibold">{notCheckedInMembers.length} employee{notCheckedInMembers.length === 1 ? '' : 's'} not checked in today:</span>{' '}
+                  {notCheckedInMembers.slice(0, 4).map((m) => m.name.split(' ')[0]).join(', ')}
+                  {notCheckedInMembers.length > 4 ? ` +${notCheckedInMembers.length - 4}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={reminderBusy}
+                onClick={() => void handleSendReminderClick()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md shrink-0 disabled:opacity-60"
+              >
+                <Bell className="w-3 h-3" />
+                {reminderBusy ? 'Sending...' : 'Send Reminder Alert'}
+              </button>
+            </div>
+          )}
+
+          {!hasCheckedInToday && isAdmin && notCheckedInMembers.length > 0 && (
+            <div className="px-3 sm:px-4 py-1.5 bg-[#FEF2F2] border-b border-[#FECACA] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <p className="text-[11px] text-[#991B1B] truncate">
+                <span className="font-semibold">{notCheckedInMembers.length} team member{notCheckedInMembers.length === 1 ? '' : 's'} missing check-in:</span>{' '}
+                {notCheckedInMembers.slice(0, 3).map((m) => m.name.split(' ')[0]).join(', ')}
+                {notCheckedInMembers.length > 3 ? ` +${notCheckedInMembers.length - 3}` : ''}
+              </p>
+              <button
+                type="button"
+                disabled={reminderBusy}
+                onClick={() => void handleSendReminderClick()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#DC2626] bg-white border border-[#FECACA] hover:bg-[#FEE2E2] rounded shrink-0 disabled:opacity-60"
+              >
+                {reminderBusy ? 'Sending...' : 'Alert Team'}
+              </button>
+            </div>
+          )}
+
+          {hasCheckedInToday && isCurrentlyCheckedIn && !isAdmin && (
+            <div className="px-3 sm:px-4 py-1.5 bg-[#F0FDF4] border-b border-[#BBF7D0] flex items-center justify-between gap-2 text-[11px] text-[#166534] shrink-0">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[#15803D]" />
+                Checked in · Worked {formatHoursCompact(todayWorkedHours)} of {formatHoursCompact(dailyTargetHours)} today
+              </span>
             </div>
           )}
 
@@ -2627,9 +2962,15 @@ export function DiscussionsModule({
               )}
             </div>
 
-            {/* RIGHT TABBED INFO DRAWER */}
+            {/* RIGHT TABBED INFO DRAWER (Mobile slide-over + Desktop sidebar) */}
             {showInfo && (
-              <aside className="hidden sm:flex flex-col w-80 border-l border-[#E5E5E2] bg-white shrink-0 min-h-0">
+              <>
+              <div
+                onClick={() => setShowInfo(false)}
+                className="sm:hidden fixed inset-0 z-30 bg-black/40"
+                aria-hidden="true"
+              />
+              <aside className="fixed inset-y-0 right-0 z-40 flex flex-col w-full max-w-[340px] sm:static sm:z-auto sm:w-80 sm:max-w-none border-l border-[#E5E5E2] bg-white shrink-0 min-h-0 shadow-2xl sm:shadow-none">
                 <div className="px-4 py-3 border-b border-[#E5E5E2] flex items-center justify-between shrink-0">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-[#525866]">
                     {activeChat.kind === 'channel' ? 'Group Info' : 'Contact Info'}
@@ -2781,6 +3122,59 @@ export function DiscussionsModule({
                     <div className="space-y-3">
                       {activeChat.kind === 'channel' ? (
                         <>
+                          {isAdmin && activeDepartmentTeam && (
+                            <div className="space-y-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowAddMemberPicker((v) => !v);
+                                  setAddMemberSearch('');
+                                }}
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors"
+                              >
+                                <UserPlus className="w-3.5 h-3.5" />
+                                {showAddMemberPicker ? 'Done Adding Members' : 'Add Member to Group'}
+                              </button>
+
+                              {showAddMemberPicker && (
+                                <div className="p-2.5 rounded-lg bg-[#FFFDF0] border border-[#F2D35B] space-y-2">
+                                  <div className="relative">
+                                    <Search className="w-3 h-3 text-[#8C8C8C] absolute left-2 top-1/2 -translate-y-1/2" />
+                                    <input
+                                      value={addMemberSearch}
+                                      onChange={(e) => setAddMemberSearch(e.target.value)}
+                                      placeholder="Find employee to add..."
+                                      className="w-full pl-7 pr-2 py-1.5 text-xs bg-white border border-[#E5E5E2] rounded-md"
+                                    />
+                                  </div>
+                                  <div className="max-h-44 overflow-y-auto space-y-1">
+                                    {nonGroupActiveMembers.length === 0 ? (
+                                      <p className="text-[11px] text-[#687080] py-2 text-center">
+                                        Everyone is already in this group.
+                                      </p>
+                                    ) : (
+                                      nonGroupActiveMembers.map((m) => (
+                                        <button
+                                          key={m.id}
+                                          type="button"
+                                          disabled={busyMemberId === m.id}
+                                          onClick={() => void handleAddMemberToGroup(m)}
+                                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-white hover:bg-[#FFF8D6] border border-[#E5E5E2] text-left disabled:opacity-50"
+                                        >
+                                          <div className="min-w-0">
+                                            <p className="text-xs font-semibold truncate">{m.name}</p>
+                                            <p className="text-[10px] text-[#687080] truncate">{m.role}</p>
+                                          </div>
+                                          <Plus className="w-3.5 h-3.5 text-[#0A0A0A] shrink-0" />
+                                        </button>
+                                      ))
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           <div className="relative">
                             <Search className="w-3.5 h-3.5 text-[#8C8C8C] absolute left-2.5 top-1/2 -translate-y-1/2" />
                             <input
@@ -2792,7 +3186,7 @@ export function DiscussionsModule({
                           </div>
                           {filteredGroupMembers.length === 0 ? (
                             <p className="text-xs text-[#8C8C8C]">
-                              No matching members. Assign teams in Workforce &amp; HR.
+                              No matching members.{isAdmin && activeDepartmentTeam ? ' Use Add Member above.' : ' Assign teams in Workforce & HR.'}
                             </p>
                           ) : (
                             <div className="space-y-1.5">
@@ -2802,6 +3196,14 @@ export function DiscussionsModule({
                                   activeChannelMeta &&
                                   isDepartmentTeamId(activeChannelMeta.id) &&
                                   m.department === activeChannelMeta.id;
+                                const canRemoveFromTeam =
+                                  isAdmin &&
+                                  Boolean(activeDepartmentTeam) &&
+                                  getMemberTeams(m).length > 1;
+                                const showDisabledRemove =
+                                  isAdmin &&
+                                  Boolean(activeDepartmentTeam) &&
+                                  getMemberTeams(m).length <= 1;
                                 return (
                                   <div
                                     key={m.id}
@@ -2831,15 +3233,40 @@ export function DiscussionsModule({
                                         </p>
                                       </div>
                                     </div>
-                                    {canDm && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openChatKey(`dm:${m.linkedUserId}`)}
-                                        className="p-1.5 rounded-md text-[#525866] hover:bg-[#FFF8D6] hover:text-[#0A0A0A]"
-                                      >
-                                        <MessageCircle className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      {canDm && (
+                                        <button
+                                          type="button"
+                                          title="Message directly"
+                                          onClick={() => openChatKey(`dm:${m.linkedUserId}`)}
+                                          className="p-1.5 rounded-md text-[#525866] hover:bg-[#FFF8D6] hover:text-[#0A0A0A]"
+                                        >
+                                          <MessageCircle className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                      {canRemoveFromTeam && (
+                                        <button
+                                          type="button"
+                                          disabled={busyMemberId === m.id}
+                                          title={`Remove ${m.name} from group`}
+                                          aria-label={`Remove ${m.name} from group`}
+                                          onClick={() => void handleRemoveMemberFromGroup(m)}
+                                          className="p-1.5 rounded-md text-[#687080] hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-40"
+                                        >
+                                          <UserMinus className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                      {showDisabledRemove && (
+                                        <button
+                                          type="button"
+                                          disabled
+                                          title="Only assigned team — assign another team first in Workforce"
+                                          className="p-1.5 rounded-md text-[#C4C4C4] cursor-not-allowed"
+                                        >
+                                          <UserMinus className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
                                 );
                               })}
@@ -2982,8 +3409,11 @@ export function DiscussionsModule({
                   )}
                 </div>
               </aside>
+              </>
             )}
           </div>
+          </>
+          )}
         </section>
       </div>
 

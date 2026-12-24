@@ -1,5 +1,6 @@
 import type {
   AgencyTask,
+  AppNotification,
   ApprovalCategory,
   ApprovalItem,
   AttendanceRecord,
@@ -23,11 +24,13 @@ import type {
   OrderLineItem,
   Project,
   ProjectStatus,
+  TimesheetEntry,
   RetainerTier,
   SalesOrder,
   TeamMember,
   WorkflowRule,
   WorkflowTrigger,
+  WorkMode,
 } from '../types/crm';
 
 export const PIPELINE_STAGES: {
@@ -286,7 +289,7 @@ export function calculateOrderTotals(
   return { subtotal, discountAmount, taxableAmount, taxAmount, total };
 }
 
-export function formatCurrency(amount: number, currency: CurrencyCode = 'USD'): string {
+export function formatCurrency(amount: number, currency: CurrencyCode = 'INR'): string {
   const safeAmount = Number.isFinite(amount) ? amount : 0;
   const locale = currency === 'INR' ? 'en-IN' : currency === 'GBP' ? 'en-GB' : currency === 'EUR' ? 'de-DE' : 'en-US';
   return new Intl.NumberFormat(locale, {
@@ -629,6 +632,12 @@ export const EMPLOYMENT_TYPES: { id: EmploymentType; label: string }[] = [
   { id: 'full_time', label: 'Full-time' },
   { id: 'part_time', label: 'Part-time' },
   { id: 'contractor', label: 'Contractor' },
+];
+
+export const WORK_MODES: { id: WorkMode; label: string }[] = [
+  { id: 'office', label: 'Office' },
+  { id: 'remote', label: 'Remote' },
+  { id: 'hybrid', label: 'Hybrid' },
 ];
 
 export function generateNextInvoiceNumber(
@@ -2650,6 +2659,7 @@ export const MY_DAY_SHORTCUT_IDS = [
   'notifications',
   'finance',
   'workforce',
+  'profile',
 ] as const;
 
 export const DEFAULT_MY_DAY_SHORTCUTS: import('../types/crm').MyDayShortcutId[] = [
@@ -3598,6 +3608,23 @@ export interface ErpAssistantContextInput {
     totalXp: number;
     level: number;
     levelTitle: string;
+    attendanceStreak?: number;
+    badgesEarned?: number;
+    leaderboardTop?: {
+      name: string;
+      role: string;
+      teamLabel: string;
+      level: number;
+      totalXp: number;
+      wonDeals: number;
+      completedActivities: number;
+    }[];
+  };
+  screenshotsSummary?: {
+    total: number;
+    todayCount: number;
+    averageActivityPercent: number;
+    uniqueMembersToday: number;
   };
   nowMs?: number;
 }
@@ -3762,8 +3789,67 @@ export function buildErpAssistantContext(input: ErpAssistantContextInput) {
         .map((n) => ({ title: n.title, body: n.body.slice(0, 140), actor: n.senderName || '' }))
     : [];
 
+  const teamDirectory = input.members.slice(0, 40).map((m) => ({
+    name: m.name,
+    role: m.role,
+    primaryTeam: getFunctionalTeamMeta(m.department).shortLabel,
+    teams: getMemberTeams(m).map((tid) => getFunctionalTeamMeta(tid).shortLabel),
+    active: m.active,
+  }));
+
+  const rosterToday = buildDailyTeamAttendanceRoster({
+    members: input.members as Parameters<typeof buildDailyTeamAttendanceRoster>[0]['members'],
+    attendance: input.attendance as Parameters<typeof buildDailyTeamAttendanceRoster>[0]['attendance'],
+    timesheets: input.timesheets as Parameters<typeof buildDailyTeamAttendanceRoster>[0]['timesheets'],
+    leaveRequests: input.leaveRequests as Parameters<typeof buildDailyTeamAttendanceRoster>[0]['leaveRequests'],
+    dateIso: input.todayIso,
+  });
+
+  const pendingLeaveDetails = input.leaveRequests
+    .filter((l) => l.status === 'pending')
+    .slice(0, 10)
+    .map((l) => ({
+      memberName: l.memberName,
+      leaveType: l.leaveType,
+      startDate: l.startDate,
+      endDate: l.endDate,
+      days: l.days,
+      reason: l.reason.slice(0, 100),
+    }));
+
+  const recentShiftsToday = input.timesheets
+    .filter((t) => t.date === input.todayIso)
+    .slice(0, 15)
+    .map((t) => ({
+      memberName: t.memberName,
+      source: t.source,
+      workMode: t.workMode,
+      checkIn: t.checkInTime,
+      checkOut: t.checkOutTime,
+      hours: t.hours,
+      status: t.status,
+    }));
+
+  const recentLeads = input.leads.slice(0, 18).map((l) => ({
+    company: l.company,
+    title: l.title,
+    type: l.recordType || 'opportunity',
+    stage: l.stage,
+    valueInr: l.expectedRevenue,
+    owner: l.leadOwner || 'Unassigned',
+    unit: l.businessUnit || 'ADCA',
+  }));
+
   return {
     generatedAt: input.todayIso,
+    organization: {
+      name: 'Akshar Digital Creative Agency',
+      businessUnits: ['ADCA', 'SB (SurtieBhaiyo)', 'SBS (SurtieBhaiyo Studios)'],
+      functionalTeams: FUNCTIONAL_TEAMS.map((t) => t.label),
+      defaultCurrency: 'INR (₹)',
+      activeEmployees: workforce.activeMembers,
+      teamDirectory,
+    },
     viewer: {
       name: input.userName,
       role: input.userRole,
@@ -3803,6 +3889,7 @@ export function buildErpAssistantContext(input: ErpAssistantContextInput) {
       totalLoggedActivityHours: bi.activity.totalLoggedHours,
       overdueActivitiesCount: overdueActivities.length,
       topOpenDeals,
+      recentLeads,
       overdueActivities,
       recentHistory: input.crmHistory.slice(0, 6).map((h) => ({
         entity: h.entityType,
@@ -3823,6 +3910,21 @@ export function buildErpAssistantContext(input: ErpAssistantContextInput) {
       attendanceRatePercent: bi.hrms.attendanceRatePercent,
       pendingLeaves: workforce.pendingLeaves,
       approvedLeaves: workforce.approvedLeaves,
+      pendingLeaveDetails,
+      todayAttendanceRoster: rosterToday.slice(0, 35).map((r) => ({
+        name: r.member.name,
+        team: getFunctionalTeamMeta(r.member.department).shortLabel,
+        status: r.status,
+        checkIn: r.checkIn,
+        checkOut: r.checkOut,
+        hours: r.hoursWorked,
+        workMode: r.workMode,
+      })),
+      missingCheckInToday: rosterToday
+        .filter((r) => r.status === 'not_checked_in')
+        .map((r) => r.member.name),
+      recentShiftsToday,
+      screenshotsSummary: input.screenshotsSummary || null,
       payroll: bi.hrms.payrollSummary,
       holidaysCount: input.holidaysCount,
     },
@@ -3834,7 +3936,7 @@ export function buildErpAssistantContext(input: ErpAssistantContextInput) {
     },
     clients: {
       totalClients: input.clients.length,
-      sample: input.clients.slice(0, 8).map((c) => ({
+      sample: input.clients.slice(0, 15).map((c) => ({
         name: c.name,
         company: c.company || '',
         status: c.status || 'active',
@@ -3858,6 +3960,86 @@ export function buildErpAssistantContext(input: ErpAssistantContextInput) {
       unreadAdminAlerts: unreadAdminCount,
       recentAdminEvents,
     },
+  };
+}
+
+export interface DailyQuestItem {
+  id: 'check_in' | 'activity' | 'lead' | 'focus_hours';
+  title: string;
+  description: string;
+  xpReward: number;
+  progress: number;
+  target: number;
+  completed: boolean;
+}
+
+export function buildDailyQuests(params: {
+  hasCheckedInToday: boolean;
+  activitiesCompletedToday: number;
+  leadsCreatedToday: number;
+  workedHoursToday: number;
+  dailyTargetHours: number;
+}): {
+  quests: DailyQuestItem[];
+  completedCount: number;
+  totalCount: number;
+  totalQuestXp: number;
+  earnedQuestXp: number;
+} {
+  const safeTarget = Math.max(1, Math.round(params.dailyTargetHours * 10) / 10);
+  const safeHours = Math.max(0, Math.round(params.workedHoursToday * 10) / 10);
+
+  const quests: DailyQuestItem[] = [
+    {
+      id: 'check_in',
+      title: 'Start your shift',
+      description: 'Check in for today',
+      xpReward: XP_RULES.checkInDay,
+      progress: params.hasCheckedInToday ? 1 : 0,
+      target: 1,
+      completed: params.hasCheckedInToday,
+    },
+    {
+      id: 'activity',
+      title: 'Move a deal forward',
+      description: 'Complete 1 activity',
+      xpReward: XP_RULES.completedActivity,
+      progress: Math.min(1, Math.max(0, Math.floor(params.activitiesCompletedToday))),
+      target: 1,
+      completed: params.activitiesCompletedToday >= 1,
+    },
+    {
+      id: 'lead',
+      title: 'Grow the pipeline',
+      description: 'Add 1 new lead today',
+      xpReward: XP_RULES.leadCreated,
+      progress: Math.min(1, Math.max(0, Math.floor(params.leadsCreatedToday))),
+      target: 1,
+      completed: params.leadsCreatedToday >= 1,
+    },
+    {
+      id: 'focus_hours',
+      title: 'Hit daily target',
+      description: `${safeTarget}h focused work`,
+      xpReward: XP_RULES.timerHour,
+      progress: Math.min(safeTarget, safeHours),
+      target: safeTarget,
+      completed: safeHours >= safeTarget,
+    },
+  ];
+
+  const completedCount = quests.filter((q) => q.completed).length;
+  const totalQuestXp = quests.reduce((sum, q) => sum + q.xpReward, 0);
+  const earnedQuestXp = quests
+    .filter((q) => q.completed)
+    .reduce((sum, q) => sum + q.xpReward, 0);
+
+  return {
+    quests,
+    completedCount,
+    totalCount: quests.length,
+    totalQuestXp,
+    earnedQuestXp,
   };
 }
 
@@ -4164,3 +4346,685 @@ export function countUnreadDirectMessages(
   }
   return count;
 }
+
+/**
+ * Computes the next `departments` array and optional promoted primary `department`
+ * when removing a member from a department discussion group.
+ * Returns `null` if removing the team would leave the employee with zero teams.
+ */
+export function getTeamRemovalUpdate(
+  member: Pick<TeamMember, 'department' | 'departments'>,
+  teamToRemove: FunctionalTeam
+): { departments: FunctionalTeam[]; nextPrimary?: FunctionalTeam } | null {
+  const current = getMemberTeams(member);
+  const next = current.filter((t) => t !== teamToRemove);
+  if (next.length === 0) return null;
+  const primary = normalizeFunctionalTeam(member.department);
+  return {
+    departments: next,
+    nextPrimary: primary === teamToRemove ? next[0] : undefined,
+  };
+}
+
+export type DailyRosterStatus =
+  | 'present'
+  | 'checked_in'
+  | 'remote'
+  | 'half_day'
+  | 'late'
+  | 'on_leave'
+  | 'absent'
+  | 'not_checked_in';
+
+export interface DailyTeamAttendanceRow {
+  member: TeamMember;
+  status: DailyRosterStatus;
+  checkIn: string;
+  checkOut: string;
+  sessionCount: number;
+  hoursWorked: number;
+  dailyTargetHours: number;
+  workMode: string;
+  attendanceRecord: AttendanceRecord | null;
+  isOpenShift: boolean;
+  hasCheckedIn: boolean;
+}
+
+/**
+ * Builds an employee-by-employee attendance roster for a given date ISO (YYYY-MM-DD),
+ * combining attendance records, shift timesheet sessions, and approved leave requests.
+ */
+export function buildDailyTeamAttendanceRoster(params: {
+  members: TeamMember[];
+  attendance: AttendanceRecord[];
+  timesheets: TimesheetEntry[];
+  leaveRequests: LeaveRequest[];
+  dateIso: string;
+}): DailyTeamAttendanceRow[] {
+  const activeMembers = params.members
+    .filter((m) => m.active)
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return activeMembers.map((member) => {
+    const memberUid = member.linkedUserId || '';
+    const dailyTargetHours = getDailyTargetHours(member.weeklyCapacityHours);
+
+    const matchingAttendance = params.attendance.filter(
+      (r) =>
+        r.date === params.dateIso &&
+        (r.memberId === member.id || (memberUid !== '' && r.memberUserId === memberUid))
+    );
+    const primaryAtt = matchingAttendance[0] ?? null;
+
+    const memberShifts = params.timesheets.filter(
+      (t) =>
+        t.date === params.dateIso &&
+        t.source === 'shift' &&
+        (t.memberId === member.id || (memberUid !== '' && t.userId === memberUid))
+    );
+    const shiftSummary =
+      memberShifts.length > 0
+        ? summarizeDailyShiftSessions(memberShifts, member.workMode || 'office')
+        : null;
+
+    const isOnApprovedLeave = params.leaveRequests.some(
+      (lv) =>
+        lv.status === 'approved' &&
+        lv.startDate <= params.dateIso &&
+        lv.endDate >= params.dateIso &&
+        (lv.memberId === member.id || (memberUid !== '' && lv.memberUserId === memberUid))
+    );
+
+    const isOpenShift = Boolean(shiftSummary?.openShift);
+    const sessionCount = shiftSummary?.sessionCount ?? (primaryAtt ? 1 : 0);
+    const checkIn = shiftSummary?.firstCheckInTime || primaryAtt?.checkIn || '';
+    const checkOut = isOpenShift
+      ? ''
+      : shiftSummary?.lastCheckOutTime || primaryAtt?.checkOut || '';
+    const hoursWorked =
+      Math.max(
+        shiftSummary?.totalShiftHours ?? 0,
+        primaryAtt?.hoursWorked ?? 0
+      );
+    const workMode =
+      shiftSummary?.openShift?.workMode ||
+      memberShifts[memberShifts.length - 1]?.workMode ||
+      primaryAtt?.workMode ||
+      member.workMode ||
+      'office';
+
+    const hasCheckedIn =
+      Boolean(shiftSummary) ||
+      Boolean(primaryAtt && primaryAtt.status !== 'absent' && primaryAtt.status !== 'on_leave');
+
+    let status: DailyRosterStatus = 'not_checked_in';
+    if (isOpenShift) {
+      status = 'checked_in';
+    } else if (primaryAtt) {
+      status = primaryAtt.status;
+    } else if (shiftSummary) {
+      status = shiftSummary.attendanceStatus;
+    } else if (isOnApprovedLeave) {
+      status = 'on_leave';
+    }
+
+    return {
+      member,
+      status,
+      checkIn,
+      checkOut,
+      sessionCount,
+      hoursWorked: Math.round(hoursWorked * 100) / 100,
+      dailyTargetHours,
+      workMode,
+      attendanceRecord: primaryAtt,
+      isOpenShift,
+      hasCheckedIn,
+    };
+  });
+}
+
+/**
+ * Returns active employees who have not checked in on `dateIso` and are not on approved leave.
+ */
+export function findEmployeesMissingCheckIn(params: {
+  members: TeamMember[];
+  attendance: AttendanceRecord[];
+  timesheets: TimesheetEntry[];
+  leaveRequests: LeaveRequest[];
+  dateIso: string;
+}): TeamMember[] {
+  return buildDailyTeamAttendanceRoster(params)
+    .filter((row) => row.status === 'not_checked_in')
+    .map((row) => row.member);
+}
+
+const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+const SAFE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function toSafeOptionalId(value: unknown): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed && SAFE_ID_PATTERN.test(trimmed) ? trimmed : '';
+}
+
+function toSafeOptionalEmail(value: unknown): string {
+  const trimmed = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return trimmed && trimmed.length <= 160 && SAFE_EMAIL_PATTERN.test(trimmed) ? trimmed : '';
+}
+
+/**
+ * Explicitly builds and sanitizes the exact 14 client-supplied notification fields
+ * required by firestore.rules (`isValidNotification`) so long names, whitespace emails,
+ * invalid IDs, or extra unexpected keys can never cause a silent notification rejection.
+ */
+export function sanitizeNotificationPayload(
+  ownerId: string,
+  data: Omit<AppNotification, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Omit<AppNotification, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  const channel: AppNotification['channel'] = data.channel === 'inmail' ? 'inmail' : 'notification';
+  const validCategories: AppNotification['category'][] = [
+    'lead_assigned',
+    'activity_assigned',
+    'task_assigned',
+    'leave_update',
+    'timesheet_update',
+    'payroll_update',
+    'message',
+    'system',
+    'admin_event',
+  ];
+  const category: AppNotification['category'] = validCategories.includes(data.category)
+    ? data.category
+    : 'system';
+
+  const title = (typeof data.title === 'string' ? data.title.trim() : '').slice(0, 160) || 'ERP Notification';
+  const body = (typeof data.body === 'string' ? data.body.trim() : '').slice(0, 2000) || title;
+  const senderUid = toSafeOptionalId(data.senderUid) || ownerId;
+  const senderName = (typeof data.senderName === 'string' ? data.senderName.trim() : '').slice(0, 100) || 'Team Member';
+  const recipientName = (typeof data.recipientName === 'string' ? data.recipientName.trim() : '').slice(0, 100);
+
+  return {
+    channel,
+    category,
+    title,
+    body,
+    recipientUid: toSafeOptionalId(data.recipientUid),
+    recipientEmail: toSafeOptionalEmail(data.recipientEmail),
+    recipientName,
+    senderUid,
+    senderName,
+    senderEmail: toSafeOptionalEmail(data.senderEmail),
+    linkedLeadId: toSafeOptionalId(data.linkedLeadId),
+    linkedActivityId: toSafeOptionalId(data.linkedActivityId),
+    read: Boolean(data.read),
+  };
+}
+
+// --- Activity <-> Task Sync & Unified My Day Tasks/Activities ---
+
+export function mapActivityStatusToTaskStatus(
+  status: import('../types/crm').CustomActivityStatus
+): import('../types/crm').TaskStatus {
+  if (status === 'done') return 'done';
+  if (status === 'in_progress') return 'in_progress';
+  return 'todo';
+}
+
+export function mapTaskStatusToActivityStatus(
+  status: import('../types/crm').TaskStatus
+): import('../types/crm').CustomActivityStatus {
+  if (status === 'done') return 'done';
+  if (status === 'in_progress') return 'in_progress';
+  return 'todo';
+}
+
+export function sanitizeTaskPayload(
+  data: Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  const validPriorities: AgencyTask['priority'][] = ['low', 'medium', 'high'];
+  const validStatuses: AgencyTask['status'][] = ['todo', 'in_progress', 'done'];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+
+  const rawTitle = typeof data.title === 'string' ? data.title.trim() : '';
+  const rawDescription = typeof data.description === 'string' ? data.description.trim() : '';
+  const rawDueDate = typeof data.dueDate === 'string' ? data.dueDate.trim() : '';
+  const rawAssignedName = typeof data.assignedToName === 'string' ? data.assignedToName.trim() : '';
+  const rawCheckedInName =
+    typeof data.checkedInByName === 'string' ? data.checkedInByName.trim() : '';
+  const rawLastIn = typeof data.lastCheckInTime === 'string' ? data.lastCheckInTime.trim() : '';
+  const rawLastOut = typeof data.lastCheckOutTime === 'string' ? data.lastCheckOutTime.trim() : '';
+  const rawCategory = typeof data.category === 'string' ? data.category.trim() : '';
+
+  const est =
+    typeof data.estimatedHours === 'number' && Number.isFinite(data.estimatedHours)
+      ? Math.max(0, Math.min(1000, data.estimatedHours))
+      : 0;
+  const acc =
+    typeof data.accumulatedSeconds === 'number' && Number.isFinite(data.accumulatedSeconds)
+      ? Math.max(0, Math.min(36000000, Math.round(data.accumulatedSeconds)))
+      : 0;
+  const sessions =
+    typeof data.sessionCount === 'number' && Number.isFinite(data.sessionCount)
+      ? Math.max(0, Math.min(100000, Math.round(data.sessionCount)))
+      : 0;
+  const checkedInAtMs =
+    typeof data.checkedInAtMs === 'number' &&
+    Number.isFinite(data.checkedInAtMs) &&
+    data.checkedInAtMs > 0
+      ? data.checkedInAtMs
+      : null;
+
+  return {
+    title: rawTitle.slice(0, 180) || 'Untitled Task',
+    description: rawDescription.slice(0, 1200),
+    dueDate: rawDueDate.slice(0, 32),
+    priority: validPriorities.includes(data.priority) ? data.priority : 'medium',
+    status: validStatuses.includes(data.status) ? data.status : 'todo',
+    linkedLeadId: toSafeOptionalId(data.linkedLeadId),
+    linkedOrderId: toSafeOptionalId(data.linkedOrderId),
+    linkedProjectId: toSafeOptionalId(data.linkedProjectId),
+    linkedActivityId: toSafeOptionalId(data.linkedActivityId),
+    assignedToUid: toSafeOptionalId(data.assignedToUid),
+    assignedToName: rawAssignedName.slice(0, 100),
+    assignedToEmail: toSafeOptionalEmail(data.assignedToEmail),
+    estimatedHours: est,
+    checkedInAtMs,
+    checkedInByUid: toSafeOptionalId(data.checkedInByUid),
+    checkedInByName: rawCheckedInName.slice(0, 100),
+    accumulatedSeconds: acc,
+    sessionCount: sessions,
+    lastCheckInTime: rawLastIn.slice(0, 16),
+    lastCheckOutTime: rawLastOut.slice(0, 16),
+    category: rawCategory.slice(0, 40) || 'General',
+    businessUnit: validUnits.includes(data.businessUnit as BusinessUnit)
+      ? (data.businessUnit as BusinessUnit)
+      : 'ADCA',
+    functionalTeam: normalizeFunctionalTeam(data.functionalTeam),
+  };
+}
+
+export function buildTaskPayloadFromActivity(
+  activity: {
+    id: string;
+    leadId: string;
+    company: string;
+    title: string;
+    activityType: string;
+    status: import('../types/crm').CustomActivityStatus;
+    assignedToUid: string;
+    assignedToName: string;
+    assignedToEmail: string;
+    dueDate: string;
+    notes: string;
+    businessUnit: BusinessUnit;
+  },
+  fallbackTeam: Department | string = 'sales'
+): Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  const safeCompany = typeof activity.company === 'string' ? activity.company.trim() : '';
+  const safeTitle = typeof activity.title === 'string' ? activity.title.trim() : '';
+  const safeType =
+    typeof activity.activityType === 'string' ? activity.activityType.replace('_', ' ').trim() : '';
+  const safeNotes = typeof activity.notes === 'string' ? activity.notes.trim() : '';
+
+  const descriptionParts = [
+    safeCompany ? `Lead: ${safeCompany}` : '',
+    safeType ? `Activity type: ${safeType}` : '',
+    safeNotes,
+  ].filter(Boolean);
+
+  return sanitizeTaskPayload({
+    title: safeTitle || (safeCompany ? `${safeCompany} Follow-up` : 'Lead Activity'),
+    description: descriptionParts.join(' · '),
+    dueDate: typeof activity.dueDate === 'string' ? activity.dueDate : '',
+    priority: 'medium',
+    status: mapActivityStatusToTaskStatus(activity.status),
+    linkedLeadId: activity.leadId,
+    linkedOrderId: '',
+    linkedProjectId: '',
+    linkedActivityId: activity.id,
+    assignedToUid: activity.assignedToUid,
+    assignedToName: activity.assignedToName,
+    assignedToEmail: activity.assignedToEmail,
+    estimatedHours: 0,
+    checkedInAtMs: null,
+    checkedInByUid: '',
+    checkedInByName: '',
+    accumulatedSeconds: 0,
+    sessionCount: 0,
+    lastCheckInTime: '',
+    lastCheckOutTime: '',
+    category: 'Lead Activity',
+    businessUnit: activity.businessUnit || 'ADCA',
+    functionalTeam: normalizeFunctionalTeam(fallbackTeam),
+  });
+}
+
+export function findUnsyncedActivitiesForTasks<
+  A extends { id: string; leadId: string; title: string; status: import('../types/crm').CustomActivityStatus },
+  T extends { linkedActivityId?: string; linkedLeadId: string; title: string },
+>(activities: A[], tasks: T[]): A[] {
+  const syncedActivityIds = new Set<string>();
+  const legacyKeys = new Set<string>();
+
+  for (const task of tasks) {
+    if (task.linkedActivityId) {
+      syncedActivityIds.add(task.linkedActivityId);
+    } else if (task.linkedLeadId && task.title) {
+      legacyKeys.add(`${task.linkedLeadId}::${task.title.trim().toLowerCase()}`);
+    }
+  }
+
+  return activities.filter((act) => {
+    if (act.status === 'cancelled') return false;
+    if (syncedActivityIds.has(act.id)) return false;
+    const legacyKey = `${act.leadId}::${act.title.trim().toLowerCase()}`;
+    return !legacyKeys.has(legacyKey);
+  });
+}
+
+export interface UnifiedMyDayItem {
+  key: string;
+  kind: 'activity' | 'task' | 'synced';
+  title: string;
+  subtitle: string;
+  status: 'todo' | 'in_progress' | 'done';
+  dueDate: string;
+  isOverdue: boolean;
+  isActive: boolean;
+  elapsedSeconds: number;
+  leadId: string;
+  activityId?: string;
+  taskId?: string;
+}
+
+export function buildUnifiedMyDayItems(params: {
+  activities: {
+    id: string;
+    leadId: string;
+    company: string;
+    title: string;
+    status: import('../types/crm').CustomActivityStatus;
+    assignedToUid: string;
+    assignedToName: string;
+    ownerId: string;
+    dueDate: string;
+    timerStartedAtMs: number | null;
+    accumulatedSeconds: number;
+  }[];
+  tasks: AgencyTask[];
+  leads: Pick<Lead, 'id' | 'company'>[];
+  currentUserUid: string;
+  todayIso: string;
+  nowMs: number;
+}): {
+  items: UnifiedMyDayItem[];
+  totalCount: number;
+  completedCount: number;
+  openCount: number;
+} {
+  const { activities, tasks, leads, currentUserUid, todayIso, nowMs } = params;
+  const leadMap = new Map(leads.map((l) => [l.id, l.company]));
+  const taskByActivityId = new Map<string, AgencyTask>();
+  for (const t of tasks) {
+    if (t.linkedActivityId) taskByActivityId.set(t.linkedActivityId, t);
+  }
+
+  const matchedTaskIds = new Set<string>();
+  const items: UnifiedMyDayItem[] = [];
+
+  for (const a of activities) {
+    if (a.status === 'cancelled') continue;
+    const isMine = a.assignedToUid === currentUserUid || (!a.assignedToUid && a.ownerId === currentUserUid);
+    const isRunning = typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0;
+    const linkedTask = taskByActivityId.get(a.id);
+    const taskCheckedIn = linkedTask ? isTaskCheckedIn(linkedTask) : false;
+    const dueToday = a.dueDate === todayIso || linkedTask?.dueDate === todayIso;
+    const effectiveDue = a.dueDate || linkedTask?.dueDate || '';
+    const duePastOpen = Boolean(effectiveDue && effectiveDue < todayIso && a.status !== 'done');
+
+    if (!(isRunning || taskCheckedIn || dueToday || (isMine && duePastOpen))) continue;
+    if (linkedTask) matchedTaskIds.add(linkedTask.id);
+
+    const status: 'todo' | 'in_progress' | 'done' =
+      a.status === 'done' || linkedTask?.status === 'done'
+        ? 'done'
+        : a.status === 'in_progress' || linkedTask?.status === 'in_progress'
+          ? 'in_progress'
+          : 'todo';
+    const actElapsed = getActivityElapsedSeconds(a, nowMs);
+    const taskElapsed = linkedTask ? getTaskElapsedSeconds(linkedTask, nowMs) : 0;
+
+    items.push({
+      key: `act:${a.id}`,
+      kind: linkedTask ? 'synced' : 'activity',
+      title: a.title,
+      subtitle: `${a.company} · ${a.assignedToName || linkedTask?.assignedToName || 'Unassigned'}`,
+      status,
+      dueDate: effectiveDue,
+      isOverdue: Boolean(effectiveDue && effectiveDue < todayIso && status !== 'done'),
+      isActive: isRunning || taskCheckedIn,
+      elapsedSeconds: Math.max(actElapsed, taskElapsed),
+      leadId: a.leadId,
+      activityId: a.id,
+      taskId: linkedTask?.id,
+    });
+  }
+
+  for (const t of tasks) {
+    if (matchedTaskIds.has(t.id)) continue;
+    const isMine =
+      t.assignedToUid === currentUserUid || (!t.assignedToUid && t.ownerId === currentUserUid);
+    const checkedIn = isTaskCheckedIn(t);
+    const dueToday = t.dueDate === todayIso;
+    const duePastOpen = Boolean(t.dueDate && t.dueDate < todayIso && t.status !== 'done');
+
+    if (!(checkedIn || dueToday || (isMine && duePastOpen))) continue;
+
+    const leadCompany = t.linkedLeadId ? leadMap.get(t.linkedLeadId) || '' : '';
+    const subtitleParts = [
+      leadCompany || t.category || 'Task',
+      t.assignedToName || 'Unassigned',
+    ].filter(Boolean);
+
+    items.push({
+      key: `task:${t.id}`,
+      kind: 'task',
+      title: t.title,
+      subtitle: subtitleParts.join(' · '),
+      status: t.status,
+      dueDate: t.dueDate,
+      isOverdue: Boolean(t.dueDate && t.dueDate < todayIso && t.status !== 'done'),
+      isActive: checkedIn,
+      elapsedSeconds: getTaskElapsedSeconds(t, nowMs),
+      leadId: t.linkedLeadId || '',
+      taskId: t.id,
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    const order: Record<'in_progress' | 'todo' | 'done', number> = {
+      in_progress: 0,
+      todo: 1,
+      done: 2,
+    };
+    if (order[a.status] !== order[b.status]) return order[a.status] - order[b.status];
+    if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+
+  const completedCount = items.filter((i) => i.status === 'done').length;
+  return {
+    items,
+    totalCount: items.length,
+    completedCount,
+    openCount: items.length - completedCount,
+  };
+}
+
+// --- Screen Capture (5 min) & Mouse/Keyboard Idle Tracking (5 min warn / 10 min auto check-out) ---
+
+export const SCREENSHOT_INTERVAL_MS = 5 * 60 * 1000;
+export const IDLE_WARNING_SECONDS = 5 * 60;
+export const IDLE_AUTO_CHECKOUT_SECONDS = 10 * 60;
+export const SCREENSHOT_MAX_DATA_URL_LENGTH = 220000;
+
+export type IdlePhase = 'active' | 'warning' | 'auto_checkout';
+
+export interface IdleStateEvaluation {
+  phase: IdlePhase;
+  idleSeconds: number;
+  warningElapsedSeconds: number;
+  remainingSecondsUntilCheckout: number;
+  shouldWarn: boolean;
+  shouldAutoCheckOut: boolean;
+}
+
+export function evaluateIdleState(
+  idleSeconds: number,
+  warningThresholdSeconds = IDLE_WARNING_SECONDS,
+  autoCheckOutThresholdSeconds = IDLE_AUTO_CHECKOUT_SECONDS
+): IdleStateEvaluation {
+  const safeIdle = Number.isFinite(idleSeconds) ? Math.max(0, Math.floor(idleSeconds)) : 0;
+  const safeWarn = Math.max(1, Math.floor(warningThresholdSeconds));
+  const safeCheckout = Math.max(safeWarn + 1, Math.floor(autoCheckOutThresholdSeconds));
+
+  if (safeIdle >= safeCheckout) {
+    return {
+      phase: 'auto_checkout',
+      idleSeconds: safeIdle,
+      warningElapsedSeconds: safeIdle - safeWarn,
+      remainingSecondsUntilCheckout: 0,
+      shouldWarn: true,
+      shouldAutoCheckOut: true,
+    };
+  }
+  if (safeIdle >= safeWarn) {
+    return {
+      phase: 'warning',
+      idleSeconds: safeIdle,
+      warningElapsedSeconds: safeIdle - safeWarn,
+      remainingSecondsUntilCheckout: safeCheckout - safeIdle,
+      shouldWarn: true,
+      shouldAutoCheckOut: false,
+    };
+  }
+  return {
+    phase: 'active',
+    idleSeconds: safeIdle,
+    warningElapsedSeconds: 0,
+    remainingSecondsUntilCheckout: safeCheckout - safeIdle,
+    shouldWarn: false,
+    shouldAutoCheckOut: false,
+  };
+}
+
+export function shouldCaptureScreenshot(
+  lastCaptureMs: number | null,
+  nowMs: number,
+  intervalMs = SCREENSHOT_INTERVAL_MS
+): boolean {
+  if (!Number.isFinite(nowMs) || nowMs <= 0) return false;
+  if (lastCaptureMs === null || !Number.isFinite(lastCaptureMs) || lastCaptureMs <= 0) return true;
+  return nowMs - lastCaptureMs >= Math.max(1000, intervalMs);
+}
+
+export function calculateActivityPercent(activeBuckets: number, totalBuckets: number): number {
+  if (!Number.isFinite(totalBuckets) || totalBuckets <= 0) return 100;
+  const safeActive = Number.isFinite(activeBuckets) ? Math.max(0, Math.min(totalBuckets, activeBuckets)) : 0;
+  return Math.round((safeActive / totalBuckets) * 100);
+}
+
+export function sanitizeEmployeeScreenshotPayload(
+  data: Omit<import('../types/crm').EmployeeScreenshot, 'id' | 'ownerId' | 'createdAt'>
+): Omit<import('../types/crm').EmployeeScreenshot, 'id' | 'ownerId' | 'createdAt'> {
+  const safeId = (val: string | undefined, fallback = ''): string => {
+    const trimmed = String(val ?? '').trim();
+    if (!trimmed) return fallback;
+    return /^[a-zA-Z0-9_-]{1,128}$/.test(trimmed) ? trimmed : fallback;
+  };
+  const validSources: import('../types/crm').ScreenshotCaptureSource[] = [
+    'check_in',
+    'auto_5m',
+    'manual',
+  ];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+  const rawUrl = String(data.imageDataUrl ?? '').trim();
+  const isValidJpeg =
+    rawUrl.startsWith('data:image/jpeg;base64,') &&
+    rawUrl.length > 30 &&
+    rawUrl.length <= SCREENSHOT_MAX_DATA_URL_LENGTH;
+  if (!isValidJpeg) {
+    throw new Error('Screenshot image must be a valid JPEG data URL under 220 KB.');
+  }
+
+  const nowMs = Number.isFinite(data.capturedAtMs) && data.capturedAtMs > 0
+    ? Math.floor(data.capturedAtMs)
+    : Date.now();
+  const iso = String(data.capturedAtIso ?? '').trim().slice(0, 40) || new Date(nowMs).toISOString();
+  const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(data.date ?? '').trim())
+    ? String(data.date).trim()
+    : iso.slice(0, 10);
+
+  return {
+    userId: safeId(data.userId),
+    memberId: safeId(data.memberId, safeId(data.userId, 'member')),
+    memberName: String(data.memberName ?? '').trim().slice(0, 100) || 'Team Member',
+    timesheetId: safeId(data.timesheetId),
+    date: dateStr,
+    capturedAtIso: iso,
+    capturedAtMs: nowMs,
+    imageDataUrl: rawUrl,
+    activityPercent: Math.max(
+      0,
+      Math.min(100, Math.round(Number.isFinite(data.activityPercent) ? data.activityPercent : 0))
+    ),
+    idleSecondsAtCapture: Math.max(
+      0,
+      Math.min(
+        86400,
+        Math.floor(Number.isFinite(data.idleSecondsAtCapture) ? data.idleSecondsAtCapture : 0)
+      )
+    ),
+    captureSource: validSources.includes(data.captureSource) ? data.captureSource : 'auto_5m',
+    businessUnit: validUnits.includes(data.businessUnit) ? data.businessUnit : 'ADCA',
+    functionalTeam: normalizeFunctionalTeam(data.functionalTeam),
+  };
+}
+
+export interface EmployeeScreenshotSummary {
+  total: number;
+  todayCount: number;
+  averageActivityPercent: number;
+  uniqueMembersToday: number;
+}
+
+export function summarizeEmployeeScreenshots(
+  screenshots: Pick<
+    import('../types/crm').EmployeeScreenshot,
+    'date' | 'userId' | 'activityPercent'
+  >[],
+  todayIso: string
+): EmployeeScreenshotSummary {
+  const todayShots = screenshots.filter((s) => s.date === todayIso);
+  const memberIds = new Set(todayShots.map((s) => s.userId).filter(Boolean));
+  const avg =
+    screenshots.length > 0
+      ? Math.round(
+          screenshots.reduce(
+            (sum, s) => sum + (Number.isFinite(s.activityPercent) ? s.activityPercent : 0),
+            0
+          ) / screenshots.length
+        )
+      : 0;
+  return {
+    total: screenshots.length,
+    todayCount: todayShots.length,
+    averageActivityPercent: Math.max(0, Math.min(100, avg)),
+    uniqueMembersToday: memberIds.size,
+  };
+}
+
+
+
+

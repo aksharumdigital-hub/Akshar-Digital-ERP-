@@ -125,17 +125,17 @@ export function CrmOverview({
         <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
           <p className="text-xs font-medium text-[#687080]">Open Pipeline Value</p>
           <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
-            {formatCurrency(stats.pipeline.totalPipelineValue, 'USD')}
+            {formatCurrency(stats.pipeline.totalPipelineValue, 'INR')}
           </p>
           <p className="mt-2 text-xs text-[#687080] tabular-nums">
-            {stats.pipeline.openDeals} open · {formatCurrency(stats.pipeline.weightedForecast, 'USD')} weighted
+            {stats.pipeline.openDeals} open · {formatCurrency(stats.pipeline.weightedForecast, 'INR')} weighted
           </p>
         </div>
 
         <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
           <p className="text-xs font-medium text-[#687080]">Won Revenue &amp; Win Rate</p>
           <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
-            {formatCurrency(stats.pipeline.wonValue, 'USD')}
+            {formatCurrency(stats.pipeline.wonValue, 'INR')}
           </p>
           <p className="mt-2 text-xs text-[#687080] tabular-nums">
             {stats.pipeline.wonDeals} won · {stats.pipeline.winRatePercent}% win rate
@@ -184,7 +184,7 @@ export function CrmOverview({
               <div>
                 <h2 className="text-sm font-semibold text-[#0A0A0A]">Pipeline Value by Stage</h2>
                 <p className="text-xs text-[#687080] mt-0.5">
-                  Opportunity value across active and won stages (USD)
+                  Opportunity value across active and won stages (INR ₹)
                 </p>
               </div>
               <button
@@ -212,7 +212,7 @@ export function CrmOverview({
                     width={58}
                   />
                   <Tooltip
-                    formatter={(val) => [formatCurrency(Number(val), 'USD'), 'Total']}
+                    formatter={(val) => [formatCurrency(Number(val), 'INR'), 'Total']}
                     contentStyle={{ borderColor: '#E4E6EB', borderRadius: 6, fontSize: 12 }}
                   />
                   <Bar dataKey="value" fill="#FECD04" radius={[4, 4, 0, 0]} maxBarSize={48} />
@@ -305,10 +305,10 @@ export function CrmOverview({
                         {row.opportunities}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
-                        {formatCurrency(row.openPipelineValue, 'USD')}
+                        {formatCurrency(row.openPipelineValue, 'INR')}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#15803D]">
-                        {formatCurrency(row.wonValue, 'USD')}
+                        {formatCurrency(row.wonValue, 'INR')}
                       </td>
                       <td className="py-3.5 px-6 text-right font-mono tabular-nums text-[#525866]">
                         {row.pendingSteps}

@@ -113,6 +113,7 @@ export interface AgencyTask {
   linkedLeadId: string;
   linkedOrderId: string;
   linkedProjectId?: string;
+  linkedActivityId?: string;
   assignedToUid?: string;
   assignedToName?: string;
   assignedToEmail?: string;
@@ -808,7 +809,8 @@ export type MyDayShortcutId =
   | 'discussions'
   | 'notifications'
   | 'finance'
-  | 'workforce';
+  | 'workforce'
+  | 'profile';
 
 export interface UserPreferences {
   id: string;
@@ -817,3 +819,25 @@ export interface UserPreferences {
   ownerId: string;
   updatedAt?: unknown;
 }
+
+export type ScreenshotCaptureSource = 'check_in' | 'auto_5m' | 'manual';
+
+export interface EmployeeScreenshot {
+  id: string;
+  userId: string;
+  memberId: string;
+  memberName: string;
+  timesheetId: string;
+  date: string;
+  capturedAtIso: string;
+  capturedAtMs: number;
+  imageDataUrl: string;
+  activityPercent: number;
+  idleSecondsAtCapture: number;
+  captureSource: ScreenshotCaptureSource;
+  businessUnit: BusinessUnit;
+  functionalTeam: FunctionalTeam;
+  ownerId: string;
+  createdAt?: unknown;
+}
+

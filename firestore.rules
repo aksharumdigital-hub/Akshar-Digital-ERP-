@@ -56,6 +56,28 @@ service cloud.firestore {
       );
     }
 
+    function isWorkforceAdmin() {
+      return isPrimaryAdmin() || (
+        isVerified()
+        && callerMemberId() != ''
+        && exists(/databases/$(database)/documents/teamMembers/$(callerMemberId()))
+        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.linkedUserId == request.auth.uid
+        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.active == true
+        && 'permissions' in get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data
+        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.permissions is map
+        && 'workforce' in get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.permissions
+        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.permissions.workforce == 'admin'
+      );
+    }
+
+    function isValidDepartmentValue(val) {
+      return val is string && val in [
+        'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+        'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios',
+        'creative', 'strategy', 'engineering', 'accounts', 'operations'
+      ];
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -183,7 +205,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'title', 'description', 'dueDate', 'priority', 'status',
-          'linkedLeadId', 'linkedOrderId', 'linkedProjectId',
+          'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
           'assignedToUid', 'assignedToName', 'assignedToEmail',
           'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
           'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
@@ -197,6 +219,7 @@ service cloud.firestore {
         && isOptionalId(data.linkedLeadId)
         && isOptionalId(data.linkedOrderId)
         && (!('linkedProjectId' in data) || isOptionalId(data.linkedProjectId))
+        && (!('linkedActivityId' in data) || isOptionalId(data.linkedActivityId))
         && (!('assignedToUid' in data) || isOptionalId(data.assignedToUid))
         && isOptionalString(data, 'assignedToName', 100)
         && (!('assignedToEmail' in data) || isOptionalEmail(data.assignedToEmail))
@@ -576,7 +599,7 @@ service cloud.firestore {
           && data.email is string
           && data.email != ''
           && request.auth.token.email is string
-          && data.email.lower() == request.auth.token.email.lower()
+          && data.email.trim().lower() == request.auth.token.email.trim().lower()
         );
     }
 
@@ -924,13 +947,49 @@ service cloud.firestore {
         && data.myDayShortcuts.size() <= 14
         && (data.myDayShortcuts.size() == 0 || data.myDayShortcuts[0] is string)
         && data.myDayShortcuts.hasOnly([
-          'bi', 'rewards', 'leads', 'opportunities', 'activities', 'clients',
+          'bi', 'rewards', 'profile', 'leads', 'opportunities', 'activities', 'clients',
           'tasks', 'projects', 'approvals', 'discussions', 'notifications',
           'finance', 'workforce'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeScreenshot(data) {
+      return data.keys().hasAll([
+          'userId', 'memberId', 'memberName', 'timesheetId', 'date',
+          'capturedAtIso', 'capturedAtMs', 'imageDataUrl', 'activityPercent',
+          'idleSecondsAtCapture', 'captureSource', 'businessUnit', 'functionalTeam',
+          'ownerId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'memberId', 'memberName', 'timesheetId', 'date',
+          'capturedAtIso', 'capturedAtMs', 'imageDataUrl', 'activityPercent',
+          'idleSecondsAtCapture', 'captureSource', 'businessUnit', 'functionalTeam',
+          'ownerId', 'createdAt'
+        ])
+        && isValidId(data.userId)
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
+        && isOptionalId(data.timesheetId)
+        && data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.capturedAtIso is string && data.capturedAtIso.size() >= 10 && data.capturedAtIso.size() <= 40
+        && data.capturedAtMs is number && data.capturedAtMs > 0
+        && data.imageDataUrl is string
+        && data.imageDataUrl.size() > 30
+        && data.imageDataUrl.size() <= 220000
+        && data.imageDataUrl.matches('^data:image/jpeg;base64,.*')
+        && data.activityPercent is number && data.activityPercent >= 0 && data.activityPercent <= 100
+        && data.idleSecondsAtCapture is number && data.idleSecondsAtCapture >= 0 && data.idleSecondsAtCapture <= 86400
+        && data.captureSource is string && data.captureSource in ['check_in', 'auto_5m', 'manual']
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.functionalTeam is string && data.functionalTeam in [
+          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
+        ]
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -1026,6 +1085,7 @@ service cloud.firestore {
           || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
           || ('checkedInByUid' in existing() && existing().checkedInByUid == request.auth.uid)
           || (!('assignedToUid' in existing()) || existing().assignedToUid == '')
+          || isCrmAdmin()
         )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
@@ -1038,14 +1098,16 @@ service cloud.firestore {
           ])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'dueDate', 'priority', 'status',
-            'linkedLeadId', 'linkedOrderId', 'linkedProjectId',
+            'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
             'assignedToUid', 'assignedToName', 'assignedToEmail',
             'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
             'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
             'category', 'businessUnit', 'functionalTeam', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(taskId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(taskId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /workflows/{workflowId} {
@@ -1251,24 +1313,47 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(memberId)
-        && isValidTeamMember(incoming())
-        && (isTeamMemberEditableByCaller(existing()) || isCrmAdmin())
+        && (isTeamMemberEditableByCaller(existing()) || isCrmAdmin() || isWorkforceAdmin())
         && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
-          (isPrimaryAdmin() || isCrmAdmin() || !incoming().diff(existing()).affectedKeys().hasAny(['permissions']))
+          isPrimaryAdmin()
+          || isCrmAdmin()
+          || !incoming().diff(existing()).affectedKeys().hasAny(['permissions'])
         )
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'email', 'role', 'department', 'departments', 'employmentType',
-            'hourlyRate', 'weeklyCapacityHours', 'active',
-            'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
-            'workMode', 'phone', 'monthlySalary', 'notes', 'permissions', 'updatedAt'
-          ])
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+            && incoming().active is bool
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt'])
+            && isOptionalId(incoming().linkedUserId)
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'updatedAt'])
+            && (isPrimaryAdmin() || isCrmAdmin())
+            && isValidPermissionsMap(incoming().permissions)
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['departments', 'updatedAt'])
+            && isValidFunctionalTeamList(incoming().departments)
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['department', 'departments', 'updatedAt'])
+            && isValidDepartmentValue(incoming().department)
+            && isValidFunctionalTeamList(incoming().departments)
+          )
+          || (
+            isValidTeamMember(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'email', 'role', 'department', 'departments', 'employmentType',
+              'hourlyRate', 'weeklyCapacityHours', 'active',
+              'linkedUserId', 'employeeCode', 'managerName', 'joiningDate',
+              'workMode', 'phone', 'monthlySalary', 'notes', 'permissions', 'updatedAt'
+            ])
+          )
         );
       allow delete: if isVerified() && isValidId(memberId) && (
         existing().ownerId == request.auth.uid || isPrimaryAdmin()
@@ -1302,10 +1387,14 @@ service cloud.firestore {
 
     match /attendance/{recordId} {
       allow get: if isVerified() && isValidId(recordId) && (
-        existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+        existing().ownerId == request.auth.uid
+        || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+        || isCrmAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
+        resource.data.ownerId == request.auth.uid
+        || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
+        || isCrmAdmin()
       );
       allow create: if isVerified()
         && isValidId(recordId)
@@ -1316,22 +1405,32 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(recordId)
         && isValidAttendanceRecord(incoming())
-        && (existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid))
+        && (
+          existing().ownerId == request.auth.uid
+          || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+          || isCrmAdmin()
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'checkIn', 'checkOut', 'hoursWorked', 'workMode', 'calculatedFromShift', 'notes', 'updatedAt'
         ]);
-      allow delete: if isVerified() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(recordId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /leaveRequests/{requestId} {
       allow get: if isVerified() && isValidId(requestId) && (
-        existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+        existing().ownerId == request.auth.uid
+        || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+        || isCrmAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
+        resource.data.ownerId == request.auth.uid
+        || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
+        || isCrmAdmin()
       );
       allow create: if isVerified()
         && isValidId(requestId)
@@ -1342,7 +1441,11 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(requestId)
         && isValidLeaveRequest(incoming())
-        && (existing().ownerId == request.auth.uid || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid))
+        && (
+          existing().ownerId == request.auth.uid
+          || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
+          || isCrmAdmin()
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1499,10 +1602,10 @@ service cloud.firestore {
 
     match /timesheets/{entryId} {
       allow get: if isVerified() && isValidId(entryId) && (
-        existing().ownerId == request.auth.uid || existing().userId == request.auth.uid
+        existing().ownerId == request.auth.uid || existing().userId == request.auth.uid || isCrmAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || resource.data.userId == request.auth.uid
+        resource.data.ownerId == request.auth.uid || resource.data.userId == request.auth.uid || isCrmAdmin()
       );
       allow create: if isVerified()
         && isValidId(entryId)
@@ -1662,6 +1765,33 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(dmId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /employeeScreenshots/{shotId} {
+      allow get: if isVerified() && isValidId(shotId) && (
+        existing().ownerId == request.auth.uid
+        || existing().userId == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || resource.data.userId == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(shotId)
+        && isValidEmployeeScreenshot(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(shotId) && (
+        existing().ownerId == request.auth.uid
+        || isPrimaryAdmin()
+        || isWorkforceAdmin()
+      );
     }
   }
 }

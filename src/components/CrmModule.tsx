@@ -427,7 +427,7 @@ export function CrmModule({
           <p className="mt-1 text-sm text-[#687080] tabular-nums">
             {section === 'leads'
               ? `${rawLeads.length} active lead${rawLeads.length === 1 ? '' : 's'} · Assign owners, create custom timed activities & convert to Opportunity`
-              : `${summary.openDeals} open · ${formatCurrency(summary.totalPipelineValue, 'USD')} total · ${formatCurrency(summary.weightedForecast, 'USD')} weighted forecast`}
+              : `${summary.openDeals} open · ${formatCurrency(summary.totalPipelineValue, 'INR')} total · ${formatCurrency(summary.weightedForecast, 'INR')} weighted forecast`}
           </p>
         </div>
         <div className="flex items-center gap-2 self-start md:self-auto">
@@ -717,7 +717,7 @@ export function CrmModule({
                           )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
-                          {formatCurrency(lead.expectedRevenue, 'USD')}
+                          {formatCurrency(lead.expectedRevenue, 'INR')}
                         </td>
                         <td className="py-3 px-4">
                           <button
@@ -828,7 +828,7 @@ export function CrmModule({
                     <div>
                       <h2 className={`text-sm font-semibold ${stage.accentClass}`}>{stage.label}</h2>
                       <p className="text-xs font-mono text-[#687080] tabular-nums mt-0.5">
-                        {formatCurrency(stageTotal, 'USD')} · {stageLeads.length}
+                        {formatCurrency(stageTotal, 'INR')} · {stageLeads.length}
                       </p>
                     </div>
                     <button
@@ -876,7 +876,7 @@ export function CrmModule({
                               </h3>
                               <p className="mt-0.5 text-xs text-[#525866] truncate">{lead.company}</p>
                               <p className="mt-2 font-mono text-sm font-semibold text-[#0A0A0A] tabular-nums">
-                                {formatCurrency(lead.expectedRevenue, 'USD')}
+                                {formatCurrency(lead.expectedRevenue, 'INR')}
                               </p>
                               <p className="mt-1 text-xs text-[#687080] truncate tabular-nums">
                                 {lead.probability}% · {lead.serviceType}
@@ -1006,7 +1006,7 @@ export function CrmModule({
                       </button>
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
-                      {formatCurrency(lead.expectedRevenue, 'USD')}
+                      {formatCurrency(lead.expectedRevenue, 'INR')}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
@@ -1053,14 +1053,14 @@ export function CrmModule({
       {section === 'opportunities' && opportunities.length > 0 && (
         <section className="bg-white border border-[#E5E5E2] rounded-lg p-6">
           <h2 className="text-sm font-semibold text-[#0A0A0A]">Pipeline value by stage</h2>
-          <p className="text-xs text-[#687080] mt-0.5">Active and won opportunity totals (USD)</p>
+          <p className="text-xs text-[#687080] mt-0.5">Active and won opportunity totals (INR ₹)</p>
           <div className="mt-4 h-52 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                 <XAxis dataKey="stage" tick={{ fill: '#525866', fontSize: 12 }} axisLine={{ stroke: '#E4E6EB' }} tickLine={false} />
                 <YAxis tick={{ fill: '#687080', fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
                 <Tooltip
-                  formatter={(val) => [formatCurrency(Number(val), 'USD'), 'Total']}
+                  formatter={(val) => [formatCurrency(Number(val), 'INR'), 'Total']}
                   contentStyle={{ borderColor: '#E4E6EB', borderRadius: 6, fontSize: 12 }}
                 />
                 <Bar dataKey="value" fill="#FECD04" radius={[4, 4, 0, 0]} maxBarSize={48} />
@@ -1077,28 +1077,58 @@ export function CrmModule({
             role="dialog"
             aria-modal="true"
             aria-label={`Details for ${activeSelected.company}`}
-            className="w-full max-w-xl bg-white h-full border-l border-[#E5E5E2] overflow-y-auto p-6 flex flex-col"
+            className="w-full max-w-xl bg-white h-full border-l border-[#E5E5E2] overflow-y-auto px-4 pb-6 pt-0 sm:px-6 flex flex-col"
           >
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#E5E5E2]">
-              <div className="min-w-0">
-                <p className="text-xs text-[#687080] font-mono">
+            <div className="sticky top-0 z-10 bg-white pt-4 sm:pt-5 pb-4 border-b border-[#E5E5E2] flex items-start justify-between gap-2 sm:gap-4">
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] sm:text-xs text-[#687080] font-mono truncate">
                   {activeSelected.leadCode ? `${activeSelected.leadCode} · ` : ''}
                   {getLeadRecordType(activeSelected) === 'lead' ? 'LEAD' : 'OPPORTUNITY'} ·{' '}
                   {STAGE_LABELS[activeSelected.stage]}
                 </p>
-                <h2 className="mt-1 font-display text-lg font-semibold text-[#0A0A0A] truncate">
+                <h2 className="mt-0.5 font-display text-base sm:text-lg font-semibold text-[#0A0A0A] truncate">
                   {activeSelected.company}
                 </h2>
-                <p className="text-sm text-[#525866] truncate">{activeSelected.title}</p>
+                <p className="text-xs sm:text-sm text-[#525866] truncate">{activeSelected.title}</p>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedLead(null)}
-                aria-label="Close detail panel"
-                className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    openEditModal(activeSelected);
+                    setSelectedLead(null);
+                  }}
+                  aria-label="Edit record"
+                  title="Edit"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Edit</span>
+                </button>
+                {(activeSelected.ownerId === currentUserUid || isCrmAdmin) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteLead(activeSelected);
+                      setSelectedLead(null);
+                    }}
+                    aria-label="Delete record"
+                    title="Delete"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#DC2626] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded-md transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Delete</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedLead(null)}
+                  aria-label="Close detail panel"
+                  className="p-1.5 text-[#687080] hover:text-[#0A0A0A] hover:bg-[#F7F7F5] rounded-md shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Drawer Tabs */}
@@ -1171,7 +1201,7 @@ export function CrmModule({
                     <div>
                       <p className="text-xs text-[#687080]">Estimated value</p>
                       <p className="mt-1 font-mono text-lg font-semibold text-[#0A0A0A] tabular-nums">
-                        {formatCurrency(activeSelected.expectedRevenue, 'USD')}
+                        {formatCurrency(activeSelected.expectedRevenue, 'INR')}
                       </p>
                     </div>
                     <div>
@@ -1296,32 +1326,11 @@ export function CrmModule({
               )}
             </div>
 
-            <div className="pt-4 border-t border-[#E5E5E2] flex items-center justify-between gap-3">
-              {(activeSelected.ownerId === currentUserUid || isCrmAdmin) ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDeleteLead(activeSelected);
-                    setSelectedLead(null);
-                  }}
-                  className="text-sm font-medium text-[#DC2626] hover:text-[#B91C1C]"
-                >
-                  Delete
-                </button>
-              ) : (
-                <span className="text-xs text-[#687080]">Assigned to you (managed by creator)</span>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  openEditModal(activeSelected);
-                  setSelectedLead(null);
-                }}
-                className="px-4 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md"
-              >
-                Edit fields
-              </button>
-            </div>
+            {!(activeSelected.ownerId === currentUserUid || isCrmAdmin) && (
+              <div className="pt-4 border-t border-[#E5E5E2] text-xs text-[#687080]">
+                Assigned to you (deletion managed by creator or admin).
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1573,7 +1582,7 @@ export function CrmModule({
                   </div>
                   <div>
                     <label htmlFor="lead-revenue" className="block text-xs font-medium text-[#525866] mb-1">
-                      Estimated Value (USD)
+                      Estimated Value (INR ₹)
                     </label>
                     <input
                       id="lead-revenue"

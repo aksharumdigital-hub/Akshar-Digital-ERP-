@@ -30,6 +30,7 @@ import {
 import {
   ATTENDANCE_STATUSES,
   buildAttendanceCsv,
+  buildDailyTeamAttendanceRoster,
   buildPayslipText,
   buildSafeMailtoUrl,
   buildTimesheetsCsv,
@@ -60,6 +61,7 @@ import {
   resolveUserPermissions,
   sanitizeTeamMemberWritePayload,
   toggleMemberTeam,
+  type DailyRosterStatus,
   type ResolvedPermissions,
 } from '../lib/domain';
 import {
@@ -71,11 +73,14 @@ import {
   teamMemberInputSchema,
   timesheetInputSchema,
 } from '../lib/validation';
+import { EmployeeScreenshotsPanel } from './EmployeeScreenshotsPanel';
+import type { ScreenCaptureStatus } from '../hooks/useWorkActivityMonitor';
 import type {
   AttendanceRecord,
   AttendanceStatus,
   BusinessUnit,
   CurrencyCode,
+  EmployeeScreenshot,
   EmploymentType,
   FunctionalTeam,
   HrDocument,
@@ -101,6 +106,7 @@ type HrmsTab =
   | 'employees'
   | 'attendance'
   | 'timesheets'
+  | 'screenshots'
   | 'leave'
   | 'payroll'
   | 'holidays'
@@ -176,6 +182,17 @@ interface HrmsModuleProps {
     data: Omit<HrDocument, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
   onDeleteDocument: (doc: HrDocument) => void;
+  screenshots?: EmployeeScreenshot[];
+  screenStatus?: ScreenCaptureStatus;
+  screenError?: string | null;
+  activityPercent?: number;
+  idleSeconds?: number;
+  nextCaptureInSec?: number;
+  capturingNow?: boolean;
+  onStartScreenCapture?: () => Promise<boolean>;
+  onStopScreenCapture?: () => void;
+  onCaptureNow?: () => Promise<boolean>;
+  onDeleteScreenshot?: (shot: EmployeeScreenshot) => void;
 }
 
 const DOC_TYPES: { id: HrDocumentType; label: string }[] = [
@@ -209,6 +226,17 @@ export function HrmsModule(props: HrmsModuleProps) {
     selectedUnit,
     onCheckIn,
     onCheckOut,
+    screenshots = [],
+    screenStatus = 'idle',
+    screenError = null,
+    activityPercent = 100,
+    idleSeconds = 0,
+    nextCaptureInSec = 0,
+    capturingNow = false,
+    onStartScreenCapture,
+    onStopScreenCapture,
+    onCaptureNow,
+    onDeleteScreenshot,
   } = props;
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -402,6 +430,34 @@ export function HrmsModule(props: HrmsModuleProps) {
       ),
     [attendance, attendanceDate, selectedUnit]
   );
+
+  const dailyRoster = useMemo(() => {
+    const unitMembers =
+      selectedUnit === 'ALL'
+        ? members
+        : members.filter((m) => getFunctionalTeamMeta(m.department).businessUnit === selectedUnit);
+    return buildDailyTeamAttendanceRoster({
+      members: unitMembers,
+      attendance,
+      timesheets,
+      leaveRequests,
+      dateIso: attendanceDate,
+    });
+  }, [members, attendance, timesheets, leaveRequests, attendanceDate, selectedUnit]);
+
+  const rosterSummary = useMemo(() => {
+    let checkedIn = 0;
+    let presentOrRemote = 0;
+    let onLeave = 0;
+    let missing = 0;
+    for (const row of dailyRoster) {
+      if (row.status === 'checked_in') checkedIn += 1;
+      else if (row.status === 'present' || row.status === 'remote' || row.status === 'half_day' || row.status === 'late') presentOrRemote += 1;
+      else if (row.status === 'on_leave') onLeave += 1;
+      else if (row.status === 'not_checked_in' || row.status === 'absent') missing += 1;
+    }
+    return { checkedIn, presentOrRemote, onLeave, missing, total: dailyRoster.length };
+  }, [dailyRoster]);
 
   const filteredTimesheets = useMemo(
     () =>
@@ -878,6 +934,7 @@ export function HrmsModule(props: HrmsModuleProps) {
     { id: 'employees', label: 'Employees', count: scopedMembers.length },
     { id: 'attendance', label: 'Attendance' },
     { id: 'timesheets', label: 'Timesheets', count: filteredTimesheets.length },
+    { id: 'screenshots', label: 'Screenshots', count: screenshots.length },
     { id: 'leave', label: 'Leave', count: summary.pendingLeaves },
     { id: 'payroll', label: 'Payroll', count: monthPayroll.length },
     { id: 'holidays', label: 'Holidays & Docs' },
@@ -945,23 +1002,20 @@ export function HrmsModule(props: HrmsModuleProps) {
           {/* Daily Working Hours & Multi Check-In/Out Card */}
           <div className="bg-[#0A0A0A] text-white rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#FECD04]">
-                  Daily Working Hours · Multiple Check-Ins
-                </p>
+              <p className="text-xs font-mono font-medium uppercase tracking-wider text-[#FECD04]">
+                Daily Working Hours ·{' '}
                 {openShift ? (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded bg-[#14532D] text-[#86EFAC]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80] animate-pulse" />
-                    Active Session #{Math.max(1, myTodayShiftCount)} · {formatDurationSeconds(shiftElapsedSec)}
+                  <span className="text-[#86EFAC] tabular-nums">
+                    Session #{Math.max(1, myTodayShiftCount)} live · {formatDurationSeconds(shiftElapsedSec)}
                   </span>
                 ) : (
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#1F1F1F] text-[#D4D4D4]">
+                  <span className="text-[#C4C4C4]">
                     {myTodayShiftCount > 0
                       ? `${myTodayShiftCount} session${myTodayShiftCount === 1 ? '' : 's'} today`
                       : 'Not checked in'}
                   </span>
                 )}
-              </div>
+              </p>
               <h2 className="mt-1.5 font-display text-xl font-semibold">
                 {formatHoursCompact(
                   Math.round((myHoursLoggedToday + (openShift ? shiftElapsedSec / 3600 : 0)) * 100) / 100
@@ -1530,8 +1584,169 @@ export function HrmsModule(props: HrmsModuleProps) {
             </div>
           </div>
 
+          {isCrmAdmin && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-3.5">
+                  <p className="text-[11px] font-medium text-[#687080]">Checked In Now</p>
+                  <p className="mt-1 font-mono text-xl font-semibold text-[#15803D] tabular-nums">
+                    {rosterSummary.checkedIn}
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-3.5">
+                  <p className="text-[11px] font-medium text-[#687080]">Completed / Present</p>
+                  <p className="mt-1 font-mono text-xl font-semibold text-[#0A0A0A] tabular-nums">
+                    {rosterSummary.presentOrRemote}
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-3.5">
+                  <p className="text-[11px] font-medium text-[#687080]">On Approved Leave</p>
+                  <p className="mt-1 font-mono text-xl font-semibold text-[#1D4ED8] tabular-nums">
+                    {rosterSummary.onLeave}
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E5E5E2] rounded-lg p-3.5">
+                  <p className="text-[11px] font-medium text-[#687080]">Not Checked In</p>
+                  <p
+                    className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
+                      rosterSummary.missing > 0 ? 'text-[#DC2626]' : 'text-[#0A0A0A]'
+                    }`}
+                  >
+                    {rosterSummary.missing}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#E5E5E2] bg-[#FAF9F6] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#0A0A0A]">
+                      All Employees Attendance ({attendanceDate})
+                    </h3>
+                    <p className="text-xs text-[#687080]">
+                      Live admin roster combining check-in/out shifts, manual logs, and approved leave for all {rosterSummary.total} active employees.
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[760px]">
+                    <thead>
+                      <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080]">
+                        <th className="py-2.5 px-4">Employee</th>
+                        <th className="py-2.5 px-4">Teams</th>
+                        <th className="py-2.5 px-4">Check In / Out</th>
+                        <th className="py-2.5 px-4">Sessions</th>
+                        <th className="py-2.5 px-4">Hours vs Target</th>
+                        <th className="py-2.5 px-4">Status</th>
+                        <th className="py-2.5 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E5E2] text-sm">
+                      {dailyRoster.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-10 text-center text-[#687080] text-xs">
+                            No active employees match this business unit filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        dailyRoster.map((row) => {
+                          const badgeMap: Record<DailyRosterStatus, { label: string; cls: string }> = {
+                            checked_in: { label: 'Checked In', cls: 'bg-[#DCFCE7] text-[#15803D]' },
+                            present: { label: 'Present', cls: 'bg-[#F0FDF4] text-[#166534]' },
+                            remote: { label: 'Remote', cls: 'bg-[#EFF6FF] text-[#1D4ED8]' },
+                            half_day: { label: 'Half Day', cls: 'bg-[#FFF8D6] text-[#8A6D00]' },
+                            late: { label: 'Late', cls: 'bg-[#FEF3C7] text-[#92400E]' },
+                            on_leave: { label: 'On Leave', cls: 'bg-[#E0E7FF] text-[#3730A3]' },
+                            absent: { label: 'Absent', cls: 'bg-[#FEE2E2] text-[#B91C1C]' },
+                            not_checked_in: { label: 'Not Checked In', cls: 'bg-[#FEF2F2] text-[#DC2626]' },
+                          };
+                          const badge = badgeMap[row.status];
+                          const pct =
+                            row.dailyTargetHours > 0
+                              ? Math.min(100, Math.round((row.hoursWorked / row.dailyTargetHours) * 100))
+                              : 0;
+                          const teamsLabel = getMemberTeams(row.member)
+                            .map((t) => getFunctionalTeamMeta(t).shortLabel)
+                            .join(', ');
+                          return (
+                            <tr key={row.member.id} className="hover:bg-[#F7F7F5]">
+                              <td className="py-2.5 px-4">
+                                <p className="font-medium text-[#0A0A0A]">{row.member.name}</p>
+                                <p className="text-[11px] text-[#687080] truncate">{row.member.role}</p>
+                              </td>
+                              <td className="py-2.5 px-4 text-xs text-[#525866] max-w-[160px] truncate" title={teamsLabel}>
+                                {teamsLabel}
+                              </td>
+                              <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[#0A0A0A]">
+                                {row.checkIn
+                                  ? `${row.checkIn} → ${row.isOpenShift ? 'Active' : row.checkOut || '—'}`
+                                  : '—'}
+                              </td>
+                              <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[#525866]">
+                                {row.sessionCount}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-xs tabular-nums text-[#0A0A0A] whitespace-nowrap">
+                                    {formatHoursCompact(row.hoursWorked)} / {formatHoursCompact(row.dailyTargetHours)}
+                                  </span>
+                                  <div className="w-16 h-1.5 bg-[#E5E5E2] rounded-full overflow-hidden shrink-0">
+                                    <div
+                                      className={`h-full rounded-full ${
+                                        pct >= 100 ? 'bg-[#15803D]' : 'bg-[#FECD04]'
+                                      }`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <span className={`px-2 py-0.5 text-[11px] font-semibold rounded whitespace-nowrap ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFormError(null);
+                                    setAttForm({
+                                      memberId: row.member.id,
+                                      date: attendanceDate,
+                                      workMode: row.member.workMode || 'office',
+                                      checkIn: row.checkIn || '09:30',
+                                      checkOut: row.checkOut || '18:00',
+                                      status:
+                                        row.attendanceRecord?.status ||
+                                        (row.member.workMode === 'remote' ? 'remote' : 'present'),
+                                      autoCalculate: true,
+                                      notes: '',
+                                    });
+                                    setAttendanceModal(true);
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#FFF8D6] rounded-md"
+                                >
+                                  {row.attendanceRecord ? 'Adjust' : 'Log'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[820px]">
+            <div className="px-4 py-2.5 border-b border-[#E5E5E2] bg-[#FAF9F6]">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#687080]">
+                Attendance Log Entries ({dateAttendance.length})
+              </h3>
+            </div>
+            <table className="w-full text-left border-collapse min-w-[780px]">
               <thead>
                 <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080]">
                   <th className="py-3 px-4">Employee</th>
@@ -1546,7 +1761,7 @@ export function HrmsModule(props: HrmsModuleProps) {
               <tbody className="divide-y divide-[#E5E5E2] text-sm">
                 {dateAttendance.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-[#687080]">
+                    <td colSpan={7} className="py-10 text-center text-[#687080]">
                       No attendance logged for {attendanceDate}. Use Check-In/Out or click &quot;Log / calculate&quot;.
                     </td>
                   </tr>
@@ -1577,10 +1792,11 @@ export function HrmsModule(props: HrmsModuleProps) {
                           {r.calculatedFromShift ? 'Auto (Check-In/Out)' : 'Manual'}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          {r.ownerId === currentUserUid && (
+                          {(r.ownerId === currentUserUid || isCrmAdmin) && (
                             <button
                               type="button"
                               onClick={() => props.onDeleteAttendance(r)}
+                              aria-label={`Delete attendance for ${r.memberName}`}
                               className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -2159,6 +2375,27 @@ export function HrmsModule(props: HrmsModuleProps) {
         </div>
       )}
 
+      {/* 7.5 EMPLOYEE SCREENSHOTS */}
+      {tab === 'screenshots' && (
+        <EmployeeScreenshotsPanel
+          screenshots={screenshots}
+          members={members}
+          currentUserUid={currentUserUid}
+          isAdmin={isPrimaryAdmin || isCrmAdmin || linkedMember?.permissions?.workforce === 'admin'}
+          isCheckedIn={Boolean(openShift)}
+          screenStatus={screenStatus}
+          screenError={screenError}
+          activePercent={activityPercent}
+          idleSeconds={idleSeconds}
+          nextCaptureInSec={nextCaptureInSec}
+          capturingNow={capturingNow}
+          onStartScreenCapture={onStartScreenCapture ?? (async () => false)}
+          onStopScreenCapture={onStopScreenCapture ?? (() => {})}
+          onCaptureNow={onCaptureNow ?? (async () => false)}
+          onDeleteScreenshot={onDeleteScreenshot ?? (() => {})}
+        />
+      )}
+
       {/* 8. TEAMS & CAPACITY */}
       {tab === 'capacity' && (
         <div className="space-y-6">
@@ -2607,8 +2844,7 @@ export function HrmsModule(props: HrmsModuleProps) {
               <div>
                 <label className="block text-xs font-medium text-[#525866] mb-1">Currency</label>
                 <select value={payForm.currency} onChange={(e) => setPayForm({ ...payForm, currency: e.target.value as CurrencyCode })} className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md">
-                  <option value="INR">INR</option>
-                  <option value="USD">USD</option>
+                  <option value="INR">INR (₹)</option>
                 </select>
               </div>
               <div>

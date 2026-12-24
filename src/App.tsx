@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
-  Bell,
   Briefcase,
   Building2,
   CheckSquare,
+  ChevronRight,
   ClipboardCheck,
   Download,
+  Flame,
   Kanban,
   ListTodo,
   LogIn,
@@ -17,6 +18,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
+  Sparkles,
   Sun,
   Trophy,
   UserCog,
@@ -34,17 +36,30 @@ import { MyDayView, type MyDayShortcutOption } from './components/MyDayView';
 import { BiDashboardsModule } from './components/BiDashboardsModule';
 import { CrmModule, type AssignableUserOption } from './components/CrmModule';
 import { CrmActivitiesView } from './components/CrmActivitiesView';
-import { NotificationsModule } from './components/NotificationsModule';
 import { LiveNotificationStack, NotificationBellPopover } from './components/NotificationPopout';
 import { ErpAssistantBot } from './components/ErpAssistantBot';
 import { HrmsModule } from './components/HrmsModule';
 import { ProjectsModule } from './components/ProjectsModule';
 import { DiscussionsModule } from './components/DiscussionsModule';
 import { GamificationModule } from './components/GamificationModule';
+import {
+  LevelUpOverlay,
+  XpGainBanner,
+  type LevelUpCelebration,
+  type XpGainBurst,
+} from './components/GamificationEffects';
 import { ClientsModule } from './components/ClientsModule';
 import { FinanceModule } from './components/FinanceModule';
 import { ApprovalsModule } from './components/ApprovalsModule';
 import { TasksModule } from './components/TasksModule';
+import { ProfileModule } from './components/ProfileModule';
+import {
+  AutoCheckOutNotice,
+  IdleWarningModal,
+  ScreenSharePrompt,
+} from './components/IdleStatusBanner';
+import { useWorkActivityMonitor } from './hooks/useWorkActivityMonitor';
+import { LanguageSelector, useLanguage } from './lib/i18n';
 import {
   emailSignIn,
   emailSignUp,
@@ -61,6 +76,7 @@ import {
   createClient,
   createCrmHistoryEntry,
   createDirectMessage,
+  createEmployeeScreenshot,
   createExpense,
   createHrDocument,
   createHrHoliday,
@@ -79,6 +95,7 @@ import {
   deleteAttendanceRecord,
   deleteClient,
   deleteDirectMessage,
+  deleteEmployeeScreenshot,
   deleteExpense,
   deleteHrDocument,
   deleteHrHoliday,
@@ -128,6 +145,7 @@ import {
   updateTask,
   updateTaskStatus,
   updateTeamMember,
+  updateTeamMemberDepartments,
   updateTimesheetEntry,
   updateTimesheetStatus,
 } from './lib/firestoreService';
@@ -135,19 +153,26 @@ import {
   ADMIN_ALERT_RECIPIENT_UID,
   buildErpAssistantContext,
   buildLeadsCsv,
+  buildTaskPayloadFromActivity,
+  calculateAgencyLeaderboard,
   calculateTaskCheckOutPayload,
   calculateUserGamificationStats,
   DEFAULT_MY_DAY_SHORTCUTS,
   detectIncomingNotifications,
+  findEmployeesMissingCheckIn,
+  findUnsyncedActivitiesForTasks,
   formatDurationSeconds,
   formatHoursCompact,
   getActivityElapsedSeconds,
+  getDailyTargetHours,
   getFunctionalTeamMeta,
   getLeadRecordType,
   getTaskElapsedSeconds,
   hasModuleAccess,
   isCrmAdminSyncedForCaller,
   isTaskCheckedIn,
+  mapActivityStatusToTaskStatus,
+  mapTaskStatusToActivityStatus,
   normalizeFunctionalTeam,
   normalizeMyDayShortcuts,
   PRIMARY_ADMIN_EMAIL,
@@ -155,6 +180,7 @@ import {
   selectBestTeamMemberForUser,
   STAGE_LABELS,
   summarizeDailyShiftSessions,
+  summarizeEmployeeScreenshots,
 } from './lib/domain';
 import type {
   AgencyMessage,
@@ -169,9 +195,11 @@ import type {
   CrmHistoryEntry,
   CustomActivityStatus,
   DirectMessage,
+  EmployeeScreenshot,
   ErpPermissionModule,
   Expense,
   ExpenseStatus,
+  FunctionalTeam,
   HrDocument,
   HrHoliday,
   Invoice,
@@ -181,6 +209,7 @@ import type {
   LeadStage,
   LeaveRequest,
   LeaveStatus,
+  MessageChannel,
   MyDayShortcutId,
   PayrollRecord,
   PayrollStatus,
@@ -205,23 +234,25 @@ type AppSection =
   | 'discussions'
   | 'finance'
   | 'notifications'
-  | 'workforce';
+  | 'workforce'
+  | 'profile';
 
-const SECTION_TITLES: Record<AppSection, string> = {
-  overview: 'My Day',
-  bi: 'BI Dashboards',
-  rewards: 'Rewards & XP',
-  leads: 'Leads',
-  opportunities: 'Opportunities',
-  activities: 'Activities & Timers',
-  clients: 'Clients & Retainers',
-  tasks: 'Task Management',
-  projects: 'Project Management',
-  approvals: 'Creative Approvals',
-  discussions: 'Team Discussions',
-  finance: 'Finance',
-  notifications: 'Inbox & Alerts',
-  workforce: 'Workforce & HRMS',
+const SECTION_TITLE_KEYS: Record<AppSection, string> = {
+  overview: 'section.overview',
+  bi: 'section.bi',
+  rewards: 'section.rewards',
+  leads: 'section.leads',
+  opportunities: 'section.opportunities',
+  activities: 'section.activities',
+  clients: 'section.clients',
+  tasks: 'section.tasksFull',
+  projects: 'section.projects',
+  approvals: 'section.approvals',
+  discussions: 'section.discussionsFull',
+  finance: 'section.finance',
+  notifications: 'section.discussionsFull',
+  workforce: 'section.workforce',
+  profile: 'section.profile',
 };
 
 const SECTION_PERMISSION_MAP: Record<AppSection, ErpPermissionModule> = {
@@ -239,6 +270,7 @@ const SECTION_PERMISSION_MAP: Record<AppSection, ErpPermissionModule> = {
   finance: 'finance',
   notifications: 'notifications',
   workforce: 'workforce',
+  profile: 'my_day',
 };
 
 function formatTimeHHMM(date: Date): string {
@@ -246,6 +278,7 @@ function formatTimeHHMM(date: Date): string {
 }
 
 function CrmApp() {
+  const { t } = useLanguage();
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [needsAuth, setNeedsAuth] = useState(true);
   const [user, setUser] = useState<User | null>(null);
@@ -254,10 +287,18 @@ function CrmApp() {
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
 
   const [activeSection, setActiveSection] = useState<AppSection>('overview');
+  const [discussionsInitialTab, setDiscussionsInitialTab] = useState<'chats' | 'alerts'>('chats');
+  const [discussionsTabToken, setDiscussionsTabToken] = useState(0);
   const [selectedUnit, setSelectedUnit] = useState<'ALL' | BusinessUnit>('ALL');
   const [autoOpenCreate, setAutoOpenCreate] = useState<'lead' | 'opportunity' | null>(null);
   const [focusLeadId, setFocusLeadId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const openDiscussionsTab = useCallback((tab: 'chats' | 'alerts') => {
+    setDiscussionsInitialTab(tab);
+    setDiscussionsTabToken((n) => n + 1);
+    setActiveSection('discussions');
+  }, []);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('akshar_sidebar_open') !== 'false';
@@ -269,6 +310,12 @@ function CrmApp() {
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
   const [livePopouts, setLivePopouts] = useState<AppNotification[]>([]);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantHidden, setAssistantHidden] = useState(false);
+  const [xpBurst, setXpBurst] = useState<XpGainBurst | null>(null);
+  const [levelUpCelebration, setLevelUpCelebration] = useState<LevelUpCelebration | null>(null);
+  const xpHydratedRef = useRef(false);
+  const prevXpRef = useRef(0);
+  const prevLevelRef = useRef(1);
   const personalSeenIdsRef = useRef<Set<string>>(new Set());
   const personalInitRef = useRef(false);
   const adminSeenIdsRef = useRef<Set<string>>(new Set());
@@ -353,6 +400,12 @@ function CrmApp() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  const [employeeScreenshots, setEmployeeScreenshots] = useState<EmployeeScreenshot[]>([]);
+  const [screenPromptOpen, setScreenPromptOpen] = useState(false);
+  const [autoCheckOutNotice, setAutoCheckOutNotice] = useState<{
+    checkOutTime: string;
+    durationLabel: string;
+  } | null>(null);
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -408,30 +461,6 @@ function CrmApp() {
         onSubError,
         80
       ),
-      subscribeOwnerOrShared<TimesheetEntry>(
-        'timesheets',
-        uid,
-        'userId',
-        setTimesheets,
-        onSubError,
-        80
-      ),
-      subscribeOwnerOrShared<AttendanceRecord>(
-        'attendance',
-        uid,
-        'memberUserId',
-        setAttendance,
-        onSubError,
-        80
-      ),
-      subscribeOwnerOrShared<LeaveRequest>(
-        'leaveRequests',
-        uid,
-        'memberUserId',
-        setLeaveRequests,
-        onSubError,
-        80
-      ),
       subscribeOwnerOrShared<PayrollRecord>(
         'payrollRecords',
         uid,
@@ -449,7 +478,7 @@ function CrmApp() {
         80
       ),
       subscribeDirectory<WorkspaceUser>('users', setUsers, onSubError, 80),
-      subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 80),
+      subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 200),
       subscribeDirectory<HrHoliday>('hrHolidays', setHrHolidays, onSubError, 80),
       subscribeCollection<Client>('clients', uid, setClients, onSubError, 80),
       subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 80),
@@ -559,6 +588,15 @@ function CrmApp() {
           subscribeDirectory<Lead>('leads', setLeads, onSubError, 150),
           subscribeDirectory<LeadActivityItem>('leadActivities', setLeadActivities, onSubError, 150),
           subscribeDirectory<CrmHistoryEntry>('crmHistory', setCrmHistory, onSubError, 150),
+          subscribeDirectory<TimesheetEntry>('timesheets', setTimesheets, onSubError, 200),
+          subscribeDirectory<AttendanceRecord>('attendance', setAttendance, onSubError, 200),
+          subscribeDirectory<LeaveRequest>('leaveRequests', setLeaveRequests, onSubError, 200),
+          subscribeDirectory<EmployeeScreenshot>(
+            'employeeScreenshots',
+            setEmployeeScreenshots,
+            onSubError,
+            120
+          ),
           subscribeAdminNotifications(
             (items) => {
               setAdminNotifications(items);
@@ -573,7 +611,7 @@ function CrmApp() {
               enqueuePopouts(incoming);
             },
             onSubError,
-            120
+            200
           ),
         ]
       : [
@@ -593,6 +631,38 @@ function CrmApp() {
             setCrmHistory,
             onSubError,
             100
+          ),
+          subscribeOwnerOrShared<TimesheetEntry>(
+            'timesheets',
+            uid,
+            'userId',
+            setTimesheets,
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<AttendanceRecord>(
+            'attendance',
+            uid,
+            'memberUserId',
+            setAttendance,
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<LeaveRequest>(
+            'leaveRequests',
+            uid,
+            'memberUserId',
+            setLeaveRequests,
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<EmployeeScreenshot>(
+            'employeeScreenshots',
+            uid,
+            'userId',
+            setEmployeeScreenshots,
+            onSubError,
+            60
           ),
         ];
 
@@ -618,7 +688,14 @@ function CrmApp() {
 
   const userGamification = useMemo(() => {
     if (!user?.uid) {
-      return { totalXp: 0, level: 1, levelTitle: 'Rookie Creator', levelProgressPercent: 0 };
+      return {
+        totalXp: 0,
+        level: 1,
+        levelTitle: 'Rookie Creator',
+        levelProgressPercent: 0,
+        attendanceStreak: 0,
+        badges: [],
+      };
     }
     return calculateUserGamificationStats({
       userUid: user.uid,
@@ -642,6 +719,96 @@ function CrmApp() {
     approvals,
     agencyMessages,
   ]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      xpHydratedRef.current = false;
+      prevXpRef.current = 0;
+      prevLevelRef.current = 1;
+      return;
+    }
+    if (!xpHydratedRef.current) {
+      if (
+        leads.length > 0 ||
+        leadActivities.length > 0 ||
+        attendance.length > 0 ||
+        projects.length > 0 ||
+        approvals.length > 0 ||
+        agencyMessages.length > 0
+      ) {
+        xpHydratedRef.current = true;
+        prevXpRef.current = userGamification.totalXp;
+        prevLevelRef.current = userGamification.level;
+      }
+      return;
+    }
+
+    const delta = userGamification.totalXp - prevXpRef.current;
+    if (delta > 0) {
+      setXpBurst({
+        id: Date.now(),
+        amount: delta,
+        label: userGamification.level > prevLevelRef.current ? 'Level up bonus!' : 'Great momentum',
+      });
+    }
+    if (userGamification.level > prevLevelRef.current) {
+      setLevelUpCelebration({
+        id: Date.now() + 1,
+        level: userGamification.level,
+        levelTitle: userGamification.levelTitle,
+      });
+    }
+    prevXpRef.current = userGamification.totalXp;
+    prevLevelRef.current = userGamification.level;
+  }, [
+    user?.uid,
+    userGamification.totalXp,
+    userGamification.level,
+    userGamification.levelTitle,
+    leads.length,
+    leadActivities.length,
+    attendance.length,
+    projects.length,
+    approvals.length,
+    agencyMessages.length,
+  ]);
+
+  const agencyLeaderboardTop = useMemo(() => {
+    if (!assistantOpen) return [];
+    return calculateAgencyLeaderboard({
+      members: teamMembers,
+      leads,
+      activities: leadActivities,
+      attendance,
+      projects,
+      approvals,
+      messages: agencyMessages,
+    })
+      .slice(0, 8)
+      .map((row) => ({
+        name: row.name,
+        role: row.role,
+        teamLabel: row.teamLabel,
+        level: row.level,
+        totalXp: row.totalXp,
+        wonDeals: row.wonDeals,
+        completedActivities: row.completedActivities,
+      }));
+  }, [
+    assistantOpen,
+    teamMembers,
+    leads,
+    leadActivities,
+    attendance,
+    projects,
+    approvals,
+    agencyMessages,
+  ]);
+
+  const screenshotsSummaryForAi = useMemo(() => {
+    if (!assistantOpen) return undefined;
+    return summarizeEmployeeScreenshots(employeeScreenshots, new Date().toISOString().slice(0, 10));
+  }, [assistantOpen, employeeScreenshots]);
 
   const assignableUsers = useMemo<AssignableUserOption[]>(() => {
     const map = new Map<string, AssignableUserOption>();
@@ -780,6 +947,49 @@ function CrmApp() {
       : 0;
     return personalUnread + adminUnread;
   }, [personalNotifications, adminNotifications, isCrmAdmin, user?.uid]);
+  const todayIsoForAttendance = new Date().toISOString().slice(0, 10);
+  const dailyTargetHours = getDailyTargetHours(linkedMember?.weeklyCapacityHours);
+  const todayCheckInStatus = useMemo(() => {
+    if (!user?.uid) {
+      return { hasCheckedInToday: false, workedHours: 0 };
+    }
+    const myShifts = timesheets.filter(
+      (t) =>
+        t.date === todayIsoForAttendance &&
+        t.source === 'shift' &&
+        (t.userId === user.uid || (linkedMember && t.memberId === linkedMember.id))
+    );
+    const myAtt = attendance.filter(
+      (a) =>
+        a.date === todayIsoForAttendance &&
+        a.status !== 'absent' &&
+        a.status !== 'on_leave' &&
+        (a.memberUserId === user.uid || (linkedMember && a.memberId === linkedMember.id))
+    );
+    const shiftSummary =
+      myShifts.length > 0
+        ? summarizeDailyShiftSessions(myShifts, linkedMember?.workMode || 'office')
+        : null;
+    const completedHours = Math.max(
+      shiftSummary?.totalShiftHours ?? 0,
+      myAtt[0]?.hoursWorked ?? 0
+    );
+    const liveHours = openShift ? shiftElapsedSeconds / 3600 : 0;
+    return {
+      hasCheckedInToday: myShifts.length > 0 || myAtt.length > 0,
+      workedHours: Math.round((completedHours + liveHours) * 100) / 100,
+    };
+  }, [user?.uid, linkedMember, timesheets, attendance, todayIsoForAttendance, openShift, shiftElapsedSeconds]);
+  const notCheckedInMembers = useMemo(() => {
+    if (!isCrmAdmin) return [];
+    return findEmployeesMissingCheckIn({
+      members: teamMembers,
+      attendance,
+      timesheets,
+      leaveRequests,
+      dateIso: todayIsoForAttendance,
+    });
+  }, [isCrmAdmin, teamMembers, attendance, timesheets, leaveRequests, todayIsoForAttendance]);
   const activeMemberCount = useMemo(
     () => teamMembers.filter((m) => m.active).length,
     [teamMembers]
@@ -928,7 +1138,7 @@ function CrmApp() {
       linkedActivityId?: string;
     }) => {
       if (!user?.uid) return;
-      const actor = linkedMember?.name || currentUserName;
+      const actor = (linkedMember?.name || currentUserName || 'Team Member').trim().slice(0, 100);
       try {
         await createNotification(user.uid, {
           channel: 'notification',
@@ -946,7 +1156,7 @@ function CrmApp() {
           read: false,
         });
       } catch (err) {
-        console.warn('Admin notification dispatch skipped:', err);
+        console.error('Admin notification dispatch failed:', err);
       }
     },
     [user?.uid, linkedMember?.name, currentUserName, currentUserEmail]
@@ -1022,31 +1232,37 @@ function CrmApp() {
           (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
     );
 
-    if (existingAttendance) {
-      await updateAttendanceRecord(existingAttendance.id, {
-        status: summary.attendanceStatus,
-        checkIn: summary.firstCheckInTime || checkInTime,
-        hoursWorked: summary.totalShiftHours,
-        workMode,
-        calculatedFromShift: true,
-        notes: `${summary.sessionCount} shift session${summary.sessionCount === 1 ? '' : 's'} · active session #${sessionNumber} started at ${checkInTime}.`,
-      });
-    } else {
-      await createAttendanceRecord(user.uid, {
-        memberId,
-        memberName,
-        memberUserId: user.uid,
-        date: todayIso,
-        status: summary.attendanceStatus,
-        checkIn: checkInTime,
-        checkOut: '',
-        hoursWorked: 0,
-        workMode,
-        calculatedFromShift: true,
-        businessUnit: teamMeta.businessUnit,
-        functionalTeam: teamMeta.id,
-        notes: `Shift session #${sessionNumber} started at ${checkInTime}.`,
-      });
+    let attendanceSynced = true;
+    try {
+      if (existingAttendance) {
+        await updateAttendanceRecord(existingAttendance.id, {
+          status: summary.attendanceStatus,
+          checkIn: summary.firstCheckInTime || checkInTime,
+          hoursWorked: summary.totalShiftHours,
+          workMode,
+          calculatedFromShift: true,
+          notes: `${summary.sessionCount} shift session${summary.sessionCount === 1 ? '' : 's'} · active session #${sessionNumber} started at ${checkInTime}.`.slice(0, 500),
+        });
+      } else {
+        await createAttendanceRecord(user.uid, {
+          memberId,
+          memberName,
+          memberUserId: user.uid,
+          date: todayIso,
+          status: summary.attendanceStatus,
+          checkIn: checkInTime,
+          checkOut: '',
+          hoursWorked: 0,
+          workMode,
+          calculatedFromShift: true,
+          businessUnit: teamMeta.businessUnit,
+          functionalTeam: teamMeta.id,
+          notes: `Shift session #${sessionNumber} started at ${checkInTime}.`.slice(0, 500),
+        });
+      }
+    } catch (err) {
+      attendanceSynced = false;
+      console.error('Attendance summary sync failed during check-in:', err);
     }
 
     void notifyAdmins({
@@ -1054,10 +1270,19 @@ function CrmApp() {
       title: `${memberName} checked in (Session #${sessionNumber})`,
       body: `Checked in at ${checkInTime} (${workMode}). ${priorTodayShifts.length > 0 ? `Prior hours today: ${formatHoursCompact(summary.totalShiftHours)}.` : 'First session of the day.'}`,
     });
-    showToast(`Checked in (Session #${sessionNumber}) at ${checkInTime} (${workMode}).`);
+    setScreenPromptOpen(true);
+    setAutoCheckOutNotice(null);
+    showToast(
+      attendanceSynced
+        ? `Checked in (Session #${sessionNumber}) at ${checkInTime} (${workMode}).`
+        : `Checked in (Session #${sessionNumber}) at ${checkInTime}; daily attendance summary will refresh shortly.`
+    );
   };
 
-  const handleCheckOut = async (shift: TimesheetEntry) => {
+  const handleCheckOut = async (
+    shift: TimesheetEntry,
+    options?: { autoIdleReason?: string }
+  ) => {
     if (!user?.uid) return;
     const now = new Date();
     const todayIso = shift.date || now.toISOString().slice(0, 10);
@@ -1071,6 +1296,10 @@ function CrmApp() {
     const memberId = shift.memberId || linkedMember?.id || user.uid;
     const memberName = shift.memberName || linkedMember?.name || currentUserName;
     const teamMeta = getFunctionalTeamMeta(shift.functionalTeam || linkedMember?.department || 'operation');
+    const autoReason = options?.autoIdleReason?.trim() || '';
+    const updatedNotes = autoReason
+      ? `${shift.notes ? `${shift.notes} · ` : ''}${autoReason}`.slice(0, 600)
+      : shift.notes;
 
     await updateTimesheetEntry(shift.id, {
       checkOutIso: now.toISOString(),
@@ -1078,6 +1307,7 @@ function CrmApp() {
       durationSeconds,
       hours: Math.min(24, hours),
       status: 'submitted',
+      ...(autoReason ? { notes: updatedNotes } : {}),
     });
 
     const todayShiftsAfter = timesheets
@@ -1109,45 +1339,102 @@ function CrmApp() {
           (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
     );
 
-    const sessionNote = `${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} · total ${formatHoursCompact(summary.totalShiftHours)} (${summary.firstCheckInTime || shift.checkInTime} → ${checkOutTime}).`;
+    const sessionNote = `${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} · total ${formatHoursCompact(summary.totalShiftHours)} (${summary.firstCheckInTime || shift.checkInTime} → ${checkOutTime})${autoReason ? ` · ${autoReason}` : ''}.`.slice(0, 500);
 
-    if (existingAttendance) {
-      await updateAttendanceRecord(existingAttendance.id, {
-        status: summary.attendanceStatus,
-        checkIn: summary.firstCheckInTime || shift.checkInTime,
-        checkOut: summary.lastCheckOutTime || checkOutTime,
-        hoursWorked: summary.totalShiftHours,
-        workMode: shift.workMode,
-        calculatedFromShift: true,
-        notes: sessionNote,
-      });
-    } else {
-      await createAttendanceRecord(user.uid, {
-        memberId,
-        memberName,
-        memberUserId: user.uid,
-        date: todayIso,
-        status: summary.attendanceStatus,
-        checkIn: summary.firstCheckInTime || shift.checkInTime,
-        checkOut: summary.lastCheckOutTime || checkOutTime,
-        hoursWorked: summary.totalShiftHours,
-        workMode: shift.workMode,
-        calculatedFromShift: true,
-        businessUnit: teamMeta.businessUnit,
-        functionalTeam: teamMeta.id,
-        notes: sessionNote,
-      });
+    try {
+      if (existingAttendance) {
+        await updateAttendanceRecord(existingAttendance.id, {
+          status: summary.attendanceStatus,
+          checkIn: summary.firstCheckInTime || shift.checkInTime,
+          checkOut: summary.lastCheckOutTime || checkOutTime,
+          hoursWorked: summary.totalShiftHours,
+          workMode: shift.workMode,
+          calculatedFromShift: true,
+          notes: sessionNote,
+        });
+      } else {
+        await createAttendanceRecord(user.uid, {
+          memberId,
+          memberName,
+          memberUserId: user.uid,
+          date: todayIso,
+          status: summary.attendanceStatus,
+          checkIn: summary.firstCheckInTime || shift.checkInTime,
+          checkOut: summary.lastCheckOutTime || checkOutTime,
+          hoursWorked: summary.totalShiftHours,
+          workMode: shift.workMode,
+          calculatedFromShift: true,
+          businessUnit: teamMeta.businessUnit,
+          functionalTeam: teamMeta.id,
+          notes: sessionNote,
+        });
+      }
+    } catch (err) {
+      console.error('Attendance summary sync failed during check-out:', err);
     }
 
+    setScreenPromptOpen(false);
     void notifyAdmins({
       module: 'Attendance',
-      title: `${memberName} checked out (${formatHoursCompact(hours)})`,
-      body: `Checked out at ${checkOutTime} (${shift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} today: ${formatHoursCompact(summary.totalShiftHours)}.`,
+      title: autoReason
+        ? `${memberName} auto checked out (idle 10m)`
+        : `${memberName} checked out (${formatHoursCompact(hours)})`,
+      body: `Checked out at ${checkOutTime} (${shift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} today: ${formatHoursCompact(summary.totalShiftHours)}.${autoReason ? ` Reason: ${autoReason}.` : ''}`,
     });
-    showToast(
-      `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total today: ${formatHoursCompact(summary.totalShiftHours)}.`
-    );
+    if (autoReason) {
+      setAutoCheckOutNotice({
+        checkOutTime,
+        durationLabel: formatDurationSeconds(durationSeconds),
+      });
+    } else {
+      showToast(
+        `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total today: ${formatHoursCompact(summary.totalShiftHours)}.`
+      );
+    }
   };
+
+  const workMonitor = useWorkActivityMonitor({
+    isCheckedIn: Boolean(openShift),
+    shiftId: openShift?.id ?? null,
+    onSaveScreenshot: async (payload) => {
+      if (!user?.uid) return;
+      const memberId = linkedMember?.id || user.uid;
+      const memberName = linkedMember?.name || currentUserName;
+      const teamMeta = getFunctionalTeamMeta(
+        openShift?.functionalTeam || linkedMember?.department || 'operation'
+      );
+      await createEmployeeScreenshot(user.uid, {
+        userId: user.uid,
+        memberId,
+        memberName,
+        timesheetId: openShift?.id || '',
+        date: openShift?.date || payload.capturedAtIso.slice(0, 10),
+        capturedAtIso: payload.capturedAtIso,
+        capturedAtMs: payload.capturedAtMs,
+        imageDataUrl: payload.imageDataUrl,
+        activityPercent: payload.activityPercent,
+        idleSecondsAtCapture: payload.idleSecondsAtCapture,
+        captureSource: payload.captureSource,
+        businessUnit: teamMeta.businessUnit,
+        functionalTeam: teamMeta.id,
+      });
+    },
+    onAutoCheckOut: async () => {
+      if (!openShift) return;
+      await handleCheckOut(openShift, {
+        autoIdleReason: 'Auto check-out after 10 min of mouse/keyboard inactivity',
+      });
+    },
+  });
+
+  const handleStartScreenCapture = useCallback(async () => {
+    const ok = await workMonitor.startScreenCapture();
+    if (ok) {
+      setScreenPromptOpen(false);
+      showToast('Screen capture active. Snapshots will save every 5 minutes.');
+    }
+    return ok;
+  }, [workMonitor, showToast]);
 
   // --- CRM Lead & Opportunity Handlers ---
 
@@ -1189,6 +1476,12 @@ function CrmApp() {
       assignedToUid: data.assignedToUid || '',
       businessUnit: data.businessUnit || 'ADCA',
     });
+    void notifyAdmins({
+      module: entityType === 'opportunity' ? 'Opportunities' : 'Leads',
+      title: `Created ${entityType}: ${data.company}`,
+      body: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage]})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
+      linkedLeadId: newId,
+    });
     if (data.assignedToUid && data.assignedToUid !== user.uid) {
       await sendSystemNotification({
         recipientUid: data.assignedToUid,
@@ -1200,12 +1493,6 @@ function CrmApp() {
         linkedLeadId: newId,
       });
     }
-    void notifyAdmins({
-      module: entityType === 'opportunity' ? 'Opportunities' : 'Leads',
-      title: `Created ${entityType}: ${data.company}`,
-      body: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage]})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
-      linkedLeadId: newId,
-    });
     showToast(data.recordType === 'lead' ? 'Lead saved.' : 'Opportunity added to pipeline.');
   };
 
@@ -1391,6 +1678,29 @@ function CrmApp() {
   ) => {
     if (!user) return;
     const activityId = await createLeadActivity(user.uid, data);
+    // Automatically mirror the new activity as a synced task in Task Management & My Day
+    try {
+      const taskPayload = buildTaskPayloadFromActivity(
+        {
+          id: activityId,
+          leadId: data.leadId,
+          company: data.company,
+          title: data.title,
+          activityType: data.activityType,
+          status: data.status,
+          assignedToUid: data.assignedToUid || '',
+          assignedToName: data.assignedToName || '',
+          assignedToEmail: data.assignedToEmail || '',
+          dueDate: data.dueDate || '',
+          notes: data.notes || '',
+          businessUnit: data.businessUnit || 'ADCA',
+        },
+        linkedMember?.department || 'sales'
+      );
+      await createTask(user.uid, taskPayload);
+    } catch (err) {
+      console.error('Failed to auto-sync new activity to tasks:', err);
+    }
     void logCrmHistory({
       entityType: 'activity',
       entityId: activityId,
@@ -1420,7 +1730,7 @@ function CrmApp() {
       linkedLeadId: data.leadId,
       linkedActivityId: activityId,
     });
-    showToast('Activity created.');
+    showToast('Activity created & synced to Tasks.');
   };
 
   const handleUpdateActivity = async (
@@ -1428,6 +1738,24 @@ function CrmApp() {
     data: Partial<Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => {
     await updateLeadActivity(item.id, data);
+    const linkedTask = tasks.find((tk) => tk.linkedActivityId === item.id);
+    if (linkedTask) {
+      try {
+        const taskPatch: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
+        if (data.title !== undefined) taskPatch.title = data.title.trim().slice(0, 180);
+        if (data.dueDate !== undefined) taskPatch.dueDate = data.dueDate;
+        if (data.status !== undefined) taskPatch.status = mapActivityStatusToTaskStatus(data.status);
+        if (data.assignedToUid !== undefined) taskPatch.assignedToUid = data.assignedToUid;
+        if (data.assignedToName !== undefined) taskPatch.assignedToName = data.assignedToName;
+        if (data.assignedToEmail !== undefined) taskPatch.assignedToEmail = data.assignedToEmail;
+        if (data.businessUnit !== undefined) taskPatch.businessUnit = data.businessUnit;
+        if (Object.keys(taskPatch).length > 0) {
+          await updateTask(linkedTask.id, taskPatch);
+        }
+      } catch (err) {
+        console.error('Failed to sync activity update to linked task:', err);
+      }
+    }
     const changes: string[] = [];
     if (data.title && data.title !== item.title) changes.push(`title ("${data.title}")`);
     if (data.activityType && data.activityType !== item.activityType) changes.push('type');
@@ -1483,6 +1811,14 @@ function CrmApp() {
     status: CustomActivityStatus
   ) => {
     await updateLeadActivity(item.id, { status });
+    const linkedTask = tasks.find((tk) => tk.linkedActivityId === item.id);
+    if (linkedTask) {
+      try {
+        await updateTaskStatus(linkedTask.id, mapActivityStatusToTaskStatus(status));
+      } catch (err) {
+        console.error('Failed to sync activity status to linked task:', err);
+      }
+    }
     void logCrmHistory({
       entityType: 'activity',
       entityId: item.id,
@@ -1512,6 +1848,18 @@ function CrmApp() {
       assignedToName: assignee.name,
       assignedToEmail: assignee.email,
     });
+    const linkedTask = tasks.find((tk) => tk.linkedActivityId === item.id);
+    if (linkedTask) {
+      try {
+        await updateTask(linkedTask.id, {
+          assignedToUid: assignee.uid,
+          assignedToName: assignee.name,
+          assignedToEmail: assignee.email,
+        });
+      } catch (err) {
+        console.error('Failed to sync activity assignee to linked task:', err);
+      }
+    }
     void logCrmHistory({
       entityType: 'activity',
       entityId: item.id,
@@ -1652,6 +2000,16 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteLeadActivity(item.id);
+          const linkedTask = tasks.find(
+            (tk) => tk.linkedActivityId === item.id && (tk.ownerId === user.uid || isPrimaryAdmin)
+          );
+          if (linkedTask) {
+            try {
+              await deleteTask(linkedTask.id);
+            } catch (err) {
+              console.error('Failed to delete linked synced task:', err);
+            }
+          }
           void logCrmHistory({
             entityType: 'activity',
             entityId: item.id,
@@ -1806,13 +2164,23 @@ function CrmApp() {
   };
 
   const handleToggleMemberActive = async (member: TeamMember) => {
-    await toggleTeamMemberActive(member.id, !member.active);
-    void notifyAdmins({
-      module: 'Workforce',
-      title: member.active ? `Deactivated employee: ${member.name}` : `Reactivated employee: ${member.name}`,
-      body: `Marked ${member.name} as ${member.active ? 'inactive' : 'active'}.`,
-    });
-    showToast(member.active ? `${member.name} marked inactive.` : `${member.name} reactivated.`);
+    try {
+      await toggleTeamMemberActive(member.id, !member.active);
+      void notifyAdmins({
+        module: 'Workforce',
+        title: member.active ? `Deactivated employee: ${member.name}` : `Reactivated employee: ${member.name}`,
+        body: `Marked ${member.name} as ${member.active ? 'inactive' : 'active'}.`,
+      });
+      showToast(member.active ? `${member.name} marked inactive.` : `${member.name} reactivated.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(
+        msg.includes('Missing or insufficient permissions')
+          ? 'You do not have permission to change this employee status. Ask an admin to sync your account link.'
+          : 'Could not update employee status.',
+        'error'
+      );
+    }
   };
 
   const handleDeleteMemberRequest = (member: TeamMember) => {
@@ -1933,6 +2301,20 @@ function CrmApp() {
             body: `Removed ${entry.hours}h log on ${entry.date}.`,
           });
           showToast('Timesheet entry deleted.');
+        }),
+    });
+  };
+
+  const handleDeleteScreenshotRequest = (shot: EmployeeScreenshot) => {
+    setConfirmDialog({
+      title: 'Delete screenshot?',
+      description: `Removes ${shot.memberName}'s captured screen from ${shot.date}.`,
+      confirmLabel: 'Delete screenshot',
+      destructive: true,
+      onConfirm: () =>
+        runConfirmAction(async () => {
+          await deleteEmployeeScreenshot(shot.id);
+          showToast('Screenshot deleted.');
         }),
     });
   };
@@ -2232,6 +2614,19 @@ function CrmApp() {
   const handleUpdateTaskStatus = async (taskId: string, status: TaskStatus) => {
     const existing = tasks.find((t) => t.id === taskId);
     await updateTaskStatus(taskId, status);
+    if (existing?.linkedActivityId) {
+      const linkedAct = leadActivities.find((a) => a.id === existing.linkedActivityId);
+      if (linkedAct) {
+        const nextActStatus = mapTaskStatusToActivityStatus(status);
+        if (linkedAct.status !== nextActStatus) {
+          try {
+            await updateLeadActivity(linkedAct.id, { status: nextActStatus });
+          } catch (err) {
+            console.error('Failed to sync task status back to linked activity:', err);
+          }
+        }
+      }
+    }
     void notifyAdmins({
       module: 'Tasks',
       title: `Task ${status.replace('_', ' ')}: ${existing?.title || 'Task'}`,
@@ -2239,6 +2634,36 @@ function CrmApp() {
       linkedLeadId: existing?.linkedLeadId || '',
     });
     showToast(`Task marked ${status.replace('_', ' ')}.`);
+  };
+
+  const handleSyncActivitiesToTasks = async () => {
+    if (!user?.uid) return;
+    const unsynced = findUnsyncedActivitiesForTasks(leadActivities, tasks);
+    if (unsynced.length === 0) {
+      showToast('All activities are already synced with Tasks.');
+      return;
+    }
+    let created = 0;
+    let failed = 0;
+    for (const act of unsynced) {
+      try {
+        await createTask(
+          user.uid,
+          buildTaskPayloadFromActivity(act, linkedMember?.department || 'sales')
+        );
+        created += 1;
+      } catch (err) {
+        failed += 1;
+        console.error(`Failed to sync activity ${act.id} to task:`, err);
+      }
+    }
+    if (created > 0) {
+      showToast(
+        `Synced ${created} activit${created === 1 ? 'y' : 'ies'} to Tasks${failed > 0 ? ` (${failed} failed)` : ''}.`
+      );
+    } else if (failed > 0) {
+      showToast('Unable to sync activities to Tasks. Check permissions.', 'error');
+    }
   };
 
   const handleCheckInTask = async (task: AgencyTask) => {
@@ -2353,6 +2778,62 @@ function CrmApp() {
       title: `Posted in #${data.channel || 'general'}`,
       body: (data.body || '').slice(0, 180) || 'Posted a new discussion message.',
     });
+  };
+
+  const handleUpdateMemberTeams = async (
+    memberId: string,
+    nextDepartments: FunctionalTeam[],
+    nextPrimary?: FunctionalTeam
+  ) => {
+    if (!user?.uid || !isCrmAdmin) {
+      showToast('Only admins can add or remove group members.', 'error');
+      return;
+    }
+    const targetMember = teamMembers.find((m) => m.id === memberId);
+    await updateTeamMemberDepartments(memberId, nextDepartments, nextPrimary);
+    showToast(
+      `Updated team groups for ${targetMember?.name || 'employee'}.`
+    );
+  };
+
+  const handleSendCheckInReminder = async (
+    channel: MessageChannel,
+    missingMembers: TeamMember[]
+  ) => {
+    if (!user?.uid || !isCrmAdmin || missingMembers.length === 0) return;
+    const names = missingMembers.map((m) => `@${m.name.split(' ')[0]}`).join(' ');
+    await createAgencyMessage(user.uid, {
+      channel,
+      authorName: linkedMember?.name || currentUserName,
+      authorEmail: currentUserEmail,
+      body: `*Check-In Reminder* — Please remember to check in for today (${todayIsoForAttendance}). Pending: ${names}`,
+      linkedLeadId: '',
+      linkedOrderId: '',
+      messageType: 'text',
+    });
+    const notifyTargets = missingMembers.filter(
+      (m) => m.linkedUserId && m.linkedUserId !== user.uid
+    );
+    await Promise.allSettled(
+      notifyTargets.map((m) =>
+        createNotification(user.uid, {
+          channel: 'notification',
+          recipientUid: m.linkedUserId!,
+          recipientName: m.name,
+          recipientEmail: m.email || '',
+          senderUid: user.uid,
+          senderName: linkedMember?.name || currentUserName,
+          senderEmail: currentUserEmail,
+          category: 'system',
+          title: 'Daily Check-In Reminder',
+          body: `Friendly reminder from ${linkedMember?.name || currentUserName}: please check in for ${todayIsoForAttendance}.`,
+          linkedLeadId: '',
+          linkedActivityId: '',
+          read: false,
+        })
+      )
+    );
+    showToast(`Sent check-in reminder alert to ${missingMembers.length} employee${missingMembers.length === 1 ? '' : 's'}.`);
   };
 
   const handleDeleteMessageRequest = (message: AgencyMessage) => {
@@ -2678,7 +3159,7 @@ function CrmApp() {
     return (
       <div className="min-h-screen bg-[#F7F7F5] flex flex-col items-center justify-center gap-3">
         <AksharLogo variant="mark-light" className="w-10 h-10" />
-        <p className="text-sm text-[#525252]">Loading Akshar Digital CRM...</p>
+        <p className="text-sm text-[#525252]">{t('auth.loading')}</p>
       </div>
     );
   }
@@ -2700,62 +3181,68 @@ function CrmApp() {
     );
   }
 
+  const unsyncedActivityCount = findUnsyncedActivitiesForTasks(leadActivities, tasks).length;
+
   const allNavGroups: {
     heading: string;
     items: { id: AppSection; label: string; icon: typeof Sun; count?: number }[];
   }[] = [
     {
-      heading: 'Workspace',
+      heading: t('nav.group.workspace'),
       items: [
-        { id: 'overview', label: 'My Day', icon: Sun },
-        { id: 'bi', label: 'BI Dashboards', icon: BarChart3 },
-        { id: 'rewards', label: 'Rewards & XP', icon: Trophy },
+        { id: 'overview', label: t('section.overview'), icon: Sun },
+        { id: 'bi', label: t('section.bi'), icon: BarChart3 },
+        { id: 'rewards', label: t('section.rewards'), icon: Trophy },
       ],
     },
     {
-      heading: 'Sales & Clients',
+      heading: t('nav.group.sales'),
       items: [
-        { id: 'leads', label: 'Leads', icon: Users, count: leadCount },
-        { id: 'opportunities', label: 'Opportunities', icon: Kanban, count: oppCount },
-        { id: 'activities', label: 'Activities', icon: CheckSquare, count: openActivityCount },
-        { id: 'clients', label: 'Clients', icon: Building2, count: clients.length },
+        { id: 'leads', label: t('section.leads'), icon: Users, count: leadCount },
+        { id: 'opportunities', label: t('section.opportunities'), icon: Kanban, count: oppCount },
+        { id: 'activities', label: t('section.activitiesShort'), icon: CheckSquare, count: openActivityCount },
+        { id: 'clients', label: t('section.clients'), icon: Building2, count: clients.length },
       ],
     },
     {
-      heading: 'Agency Delivery',
+      heading: t('nav.group.delivery'),
       items: [
         {
           id: 'tasks',
-          label: 'Tasks',
+          label: t('section.tasks'),
           icon: ListTodo,
-          count: tasks.filter((t) => t.status !== 'done').length,
+          count: tasks.filter((tk) => tk.status !== 'done').length,
         },
         {
           id: 'projects',
-          label: 'Projects',
+          label: t('section.projects'),
           icon: Briefcase,
           count: projects.filter((p) => p.status !== 'completed' && p.status !== 'on_hold').length,
         },
         {
           id: 'approvals',
-          label: 'Approvals',
+          label: t('section.approvals'),
           icon: ClipboardCheck,
           count: approvals.filter((a) => a.status === 'pending').length,
         },
       ],
     },
     {
-      heading: 'Collaboration',
+      heading: t('nav.group.collab'),
       items: [
-        { id: 'discussions', label: 'Discussions', icon: MessageSquare, count: agencyMessages.length },
-        { id: 'notifications', label: 'Inbox & Alerts', icon: Bell, count: unreadCount },
+        {
+          id: 'discussions',
+          label: t('section.discussions'),
+          icon: MessageSquare,
+          count: unreadCount > 0 ? unreadCount : undefined,
+        },
       ],
     },
     {
-      heading: 'Operations',
+      heading: t('nav.group.ops'),
       items: [
-        { id: 'finance', label: 'Finance', icon: Wallet },
-        { id: 'workforce', label: 'Workforce & HRMS', icon: UserCog, count: activeMemberCount },
+        { id: 'finance', label: t('section.finance'), icon: Wallet },
+        { id: 'workforce', label: t('section.workforce'), icon: UserCog, count: activeMemberCount },
       ],
     },
   ];
@@ -2770,9 +3257,10 @@ function CrmApp() {
     .filter((group) => group.items.length > 0);
 
   const visibleSections = navGroups.flatMap((g) => g.items.map((i) => i.id));
-  const resolvedActiveSection: AppSection = visibleSections.includes(activeSection)
-    ? activeSection
-    : visibleSections[0] ?? 'overview';
+  const resolvedActiveSection: AppSection =
+    activeSection === 'profile' || visibleSections.includes(activeSection)
+      ? activeSection
+      : visibleSections[0] ?? 'overview';
 
   const todayIsoForAi = new Date().toISOString().slice(0, 10);
   const erpAssistantContext = assistantOpen
@@ -2809,7 +3297,11 @@ function CrmApp() {
           totalXp: userGamification.totalXp,
           level: userGamification.level,
           levelTitle: userGamification.levelTitle,
+          attendanceStreak: userGamification.attendanceStreak,
+          badgesEarned: userGamification.badges.filter((b) => b.earned).length,
+          leaderboardTop: agencyLeaderboardTop,
         },
+        screenshotsSummary: screenshotsSummaryForAi,
         nowMs,
       })
     : {};
@@ -2818,6 +3310,7 @@ function CrmApp() {
   const shortcutDescriptions: Record<MyDayShortcutId, string> = {
     bi: 'Pipeline, sales & workforce insights',
     rewards: 'XP levels, badges & leaderboard',
+    profile: 'Your employee details & language',
     leads: 'Prospect directory & outreach',
     opportunities: 'Deal board & stage progress',
     activities: 'Calls, follow-ups & live timers',
@@ -2825,8 +3318,8 @@ function CrmApp() {
     tasks: 'Daily tasks & check-in timers',
     projects: 'Delivery tracker & progress',
     approvals: 'Creative sign-offs & reviews',
-    discussions: 'Internal team chat channels',
-    notifications: 'Alerts & internal in-mail',
+    discussions: 'Chats, check-in reminders & alerts',
+    notifications: 'View alerts inside Discussions',
     finance: 'Invoices, expenses & margins',
     workforce: 'Attendance, leave & HRMS',
   };
@@ -2886,20 +3379,27 @@ function CrmApp() {
                     setMobileNavOpen(false);
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm rounded-md transition-colors whitespace-nowrap ${
+                  className={`group w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm rounded-md transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-[#FECD04] text-[#0A0A0A] font-semibold'
                       : 'text-[#C4C4C4] hover:bg-[#171717] hover:text-white font-medium'
                   }`}
                 >
                   <span className="inline-flex items-center gap-3">
-                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <Icon
+                      className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:scale-110"
+                      aria-hidden="true"
+                    />
                     <span>{item.label}</span>
                   </span>
-                  {typeof item.count === 'number' && (item.id !== 'notifications' || item.count > 0) && (
+                  {typeof item.count === 'number' && item.count > 0 && (
                     <span
                       className={`font-mono text-[11px] tabular-nums ${
-                        active ? 'text-[#0A0A0A]/80' : item.id === 'notifications' ? 'text-[#FECD04]' : 'text-[#8C8C8C]'
+                        active
+                          ? 'text-[#0A0A0A]/80'
+                          : item.id === 'discussions'
+                            ? 'text-[#FECD04]'
+                            : 'text-[#8C8C8C]'
                       }`}
                     >
                       {item.count}
@@ -2926,39 +3426,68 @@ function CrmApp() {
               <span className="inline-flex items-center gap-1 font-semibold text-[#FECD04]">
                 <Zap className="w-3 h-3" />
                 Level {userGamification.level}
+                {userGamification.attendanceStreak > 0 && (
+                  <span className="inline-flex items-center gap-0.5 text-[#FB923C] ml-1 tabular-nums">
+                    <Flame className="w-3 h-3 animate-streak-flicker" />
+                    {userGamification.attendanceStreak}d
+                  </span>
+                )}
               </span>
               <span className="font-mono text-[#D4D4D4] tabular-nums">
                 {userGamification.totalXp.toLocaleString()} XP
               </span>
             </div>
-            <div className="h-1 bg-[#262626] rounded-full overflow-hidden">
+            <div className="h-1.5 bg-[#262626] rounded-full overflow-hidden">
               <div
-                className="h-full bg-[#FECD04] rounded-full"
+                className="h-full bg-[#FECD04] rounded-full transition-all duration-500 xp-bar-shimmer"
                 style={{ width: `${userGamification.levelProgressPercent}%` }}
               />
             </div>
           </button>
         )}
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-full bg-[#FECD04] text-[#0A0A0A] text-xs font-bold flex items-center justify-center shrink-0">
-            {(linkedMember?.name || currentUserName || 'A').slice(0, 1).toUpperCase()}
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-white truncate">
-              {linkedMember?.name || currentUserName}
-            </p>
-            <p className="text-[11px] text-[#9A9A9A] truncate">
-              {linkedMember?.role || currentUserEmail}
-            </p>
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveSection('profile');
+            setMobileNavOpen(false);
+          }}
+          aria-current={resolvedActiveSection === 'profile' ? 'page' : undefined}
+          className={`w-full flex items-center justify-between gap-2 min-w-0 p-2 -mx-1 rounded-lg border transition-colors text-left ${
+            resolvedActiveSection === 'profile'
+              ? 'bg-[#1A1A1A] border-[#FECD04]/70'
+              : 'border-transparent hover:bg-[#171717] hover:border-[#262626]'
+          }`}
+          title="Open My Profile"
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-full bg-[#FECD04] text-[#0A0A0A] text-xs font-bold flex items-center justify-center shrink-0">
+              {(linkedMember?.name || currentUserName || 'A').slice(0, 1).toUpperCase()}
+            </span>
+            <span className="min-w-0 block">
+              <span className="block text-xs font-semibold text-white truncate">
+                {linkedMember?.name || currentUserName}
+              </span>
+              <span className="block text-[11px] text-[#9A9A9A] truncate">
+                {resolvedActiveSection === 'profile'
+                  ? 'Viewing profile'
+                  : linkedMember?.role || 'View profile'}
+              </span>
+            </span>
+          </span>
+          <ChevronRight
+            className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+              resolvedActiveSection === 'profile' ? 'text-[#FECD04]' : 'text-[#666666]'
+            }`}
+            aria-hidden="true"
+          />
+        </button>
         <button
           type="button"
           onClick={() => void handleLogout()}
           className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#D4D4D4] hover:text-white bg-[#111111] border border-[#2A2A2A] hover:bg-[#1C1C1C] rounded-md transition-colors"
         >
           <LogOut className="w-3.5 h-3.5" />
-          Sign out
+          {t('action.signOut')}
         </button>
       </div>
     </div>
@@ -2992,7 +3521,7 @@ function CrmApp() {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-white border-b border-[#E5E5E2] px-4 lg:px-8 flex items-center justify-between gap-3 sticky top-0 z-30">
+        <header className="h-16 bg-white/95 backdrop-blur-md border-b border-[#E5E5E2] px-4 lg:px-8 flex items-center justify-between gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -3018,7 +3547,7 @@ function CrmApp() {
             <AksharLogo variant="mark-light" className="lg:hidden w-6 h-6" />
             <p className="text-sm text-[#666666] truncate">
               <span className="hidden sm:inline">Akshar Digital / </span>
-              <span className="font-semibold text-[#0A0A0A]">{SECTION_TITLES[resolvedActiveSection]}</span>
+              <span className="font-semibold text-[#0A0A0A]">{t(SECTION_TITLE_KEYS[resolvedActiveSection])}</span>
             </p>
           </div>
 
@@ -3033,7 +3562,7 @@ function CrmApp() {
                   ? `Check out of active shift (started ${openShift.checkInTime})`
                   : 'Check in to start a shift session'
               }
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 openShift
                   ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
                   : 'bg-[#0A0A0A] text-[#FECD04] hover:bg-[#222222]'
@@ -3042,13 +3571,13 @@ function CrmApp() {
               {openShift ? (
                 <>
                   <LogOut className="w-3.5 h-3.5 shrink-0" />
-                  <span>Check Out</span>
-                  <span className="font-mono tabular-nums">{formatDurationSeconds(shiftElapsedSeconds)}</span>
+                  <span className="hidden sm:inline">{t('action.checkOut')}</span>
+                  <span className="font-mono tabular-nums text-[11px] sm:text-xs">{formatDurationSeconds(shiftElapsedSeconds)}</span>
                 </>
               ) : (
                 <>
                   <LogIn className="w-3.5 h-3.5 shrink-0" />
-                  <span>Check In</span>
+                  <span className="hidden sm:inline">{t('action.checkIn')}</span>
                 </>
               )}
             </button>
@@ -3079,6 +3608,44 @@ function CrmApp() {
               </button>
             )}
 
+            {hasModuleAccess(userPermissions, 'rewards', 'view') && (
+              <button
+                type="button"
+                onClick={() => setActiveSection('rewards')}
+                title={`Level ${userGamification.level} · ${userGamification.levelTitle} (${userGamification.totalXp.toLocaleString()} XP)`}
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#FAF9F6] border border-[#E5E5E2] hover:border-[#FECD04] hover:bg-[#FFFBEB] text-xs font-semibold text-[#0A0A0A] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Zap className="w-3.5 h-3.5 text-[#8A6D00]" aria-hidden="true" />
+                <span className="font-mono tabular-nums">Lv.{userGamification.level}</span>
+                <span className="hidden lg:inline text-[#687080] font-mono tabular-nums">
+                  {userGamification.totalXp.toLocaleString()} XP
+                </span>
+                {userGamification.attendanceStreak > 0 && (
+                  <span className="inline-flex items-center gap-0.5 text-[#C2410C] font-mono tabular-nums">
+                    <Flame className="w-3 h-3 animate-streak-flicker" aria-hidden="true" />
+                    {userGamification.attendanceStreak}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setAssistantHidden(false);
+                setAssistantOpen((prev) => !prev);
+              }}
+              aria-label={assistantOpen ? 'Close Akshar AI' : 'Open Akshar AI'}
+              title={assistantOpen ? 'Close Akshar AI' : 'Open Akshar AI'}
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-md border transition-colors shrink-0 ${
+                assistantOpen
+                  ? 'bg-[#0A0A0A] text-[#FECD04] border-[#0A0A0A]'
+                  : 'bg-[#F7F7F5] text-[#0A0A0A] border-[#E5E5E2] hover:border-[#FECD04] hover:bg-[#FFFBEB]'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
+            </button>
+
             <NotificationBellPopover
               currentUserUid={user.uid}
               isCrmAdmin={isCrmAdmin}
@@ -3087,8 +3654,12 @@ function CrmApp() {
               onMarkRead={handleMarkNotificationRead}
               onMarkAllRead={handleMarkAllNotificationsRead}
               onOpenLead={handleOpenLeadFromNotification}
-              onOpenInbox={() => setActiveSection('notifications')}
+              onOpenInbox={() => openDiscussionsTab('alerts')}
             />
+
+            <div className="hidden sm:block">
+              <LanguageSelector compact />
+            </div>
 
             <label htmlFor="header-unit-select" className="sr-only">
               Filter business unit
@@ -3099,7 +3670,7 @@ function CrmApp() {
               onChange={(e) => setSelectedUnit(e.target.value as 'ALL' | BusinessUnit)}
               className="hidden sm:block px-2.5 py-1.5 text-xs font-mono font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
             >
-              <option value="ALL">All Units</option>
+              <option value="ALL">{t('action.allUnits')}</option>
               <option value="ADCA">ADCA</option>
               <option value="SB">SB</option>
               <option value="SBS">SBS</option>
@@ -3112,7 +3683,7 @@ function CrmApp() {
               className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              Export CSV
+              {t('action.exportCsv')}
             </button>
           </div>
         </header>
@@ -3126,6 +3697,8 @@ function CrmApp() {
               selectedUnit={selectedUnit}
               leads={scopedLeads}
               activities={scopedActivities}
+              tasks={tasks}
+              unsyncedActivityCount={unsyncedActivityCount}
               attendance={attendance}
               timesheets={timesheets}
               openShift={openShift}
@@ -3137,9 +3710,40 @@ function CrmApp() {
               onStartTimer={handleStartTimer}
               onStopTimer={handleStopTimer}
               onUpdateActivityStatus={handleUpdateActivityStatus}
+              onUpdateTaskStatus={handleUpdateTaskStatus}
+              onCheckInTask={handleCheckInTask}
+              onCheckOutTask={handleCheckOutTask}
+              onSyncActivitiesToTasks={handleSyncActivitiesToTasks}
               onOpenLead={handleOpenLeadFromNotification}
               onQuickCreate={handleQuickCreate}
-              onNavigate={(section) => setActiveSection(section)}
+              onNavigate={(section) =>
+                section === 'notifications' ? openDiscussionsTab('alerts') : setActiveSection(section)
+              }
+              isCapturingScreen={workMonitor.isCapturingScreen}
+              activityPercent={workMonitor.activePercent}
+              nextCaptureInSec={workMonitor.nextCaptureInSec}
+              onStartScreenCapture={handleStartScreenCapture}
+              onStopScreenCapture={() => workMonitor.stopScreenCapture('stopped')}
+              level={userGamification.level}
+              levelTitle={userGamification.levelTitle}
+              totalXp={userGamification.totalXp}
+              attendanceStreak={userGamification.attendanceStreak}
+            />
+          )}
+
+          {resolvedActiveSection === 'profile' && (
+            <ProfileModule
+              currentUserUid={user.uid}
+              currentUserName={currentUserName}
+              currentUserEmail={currentUserEmail}
+              linkedMember={linkedMember}
+              isPrimaryAdmin={isPrimaryAdmin}
+              isCrmAdmin={isCrmAdmin}
+              userPermissions={userPermissions}
+              onCreateMember={handleCreateMember}
+              onUpdateMember={handleUpdateMember}
+              onDeleteMember={handleDeleteMemberRequest}
+              onSyncMyLink={handleSyncMyLink}
             />
           )}
 
@@ -3169,6 +3773,13 @@ function CrmApp() {
               projects={projects}
               approvals={approvals}
               messages={agencyMessages}
+              onCelebrate={() =>
+                setLevelUpCelebration({
+                  id: Date.now(),
+                  level: userGamification.level,
+                  levelTitle: userGamification.levelTitle,
+                })
+              }
             />
           )}
 
@@ -3253,6 +3864,8 @@ function CrmApp() {
               onCheckOutTask={handleCheckOutTask}
               onDeleteTask={handleDeleteTaskRequest}
               onOpenLead={handleOpenLeadFromNotification}
+              unsyncedActivityCount={unsyncedActivityCount}
+              onSyncActivitiesToTasks={handleSyncActivitiesToTasks}
             />
           )}
 
@@ -3296,6 +3909,24 @@ function CrmApp() {
               currentUserName={linkedMember?.name || currentUserName}
               currentUserEmail={currentUserEmail}
               accessLevel={userPermissions.discussions}
+              isAdmin={isCrmAdmin}
+              onUpdateMemberTeams={handleUpdateMemberTeams}
+              hasCheckedInToday={todayCheckInStatus.hasCheckedInToday}
+              isCurrentlyCheckedIn={Boolean(openShift)}
+              todayWorkedHours={todayCheckInStatus.workedHours}
+              dailyTargetHours={dailyTargetHours}
+              notCheckedInMembers={notCheckedInMembers}
+              onQuickCheckIn={() => handleCheckIn(linkedMember?.workMode || 'office')}
+              onSendCheckInReminder={handleSendCheckInReminder}
+              notifications={notifications}
+              unreadNotificationsCount={unreadCount}
+              assignableUsers={assignableUsers}
+              onSendInMail={handleSendInMail}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+              onDeleteNotification={handleDeleteNotificationRequest}
+              initialTab={discussionsInitialTab}
+              initialTabToken={discussionsTabToken}
               onPostMessage={handlePostMessage}
               onUpdateMessageBody={handleUpdateMessageBody}
               onUpdateMessageReactions={handleUpdateMessageReactions}
@@ -3327,22 +3958,6 @@ function CrmApp() {
               onCreateExpense={handleCreateExpense}
               onUpdateExpenseStatus={handleUpdateExpenseStatus}
               onDeleteExpense={handleDeleteExpenseRequest}
-            />
-          )}
-
-          {resolvedActiveSection === 'notifications' && (
-            <NotificationsModule
-              notifications={notifications}
-              assignableUsers={assignableUsers}
-              currentUserUid={user.uid}
-              currentUserName={linkedMember?.name || currentUserName}
-              currentUserEmail={currentUserEmail}
-              isCrmAdmin={isCrmAdmin}
-              onSendMessage={handleSendInMail}
-              onMarkRead={handleMarkNotificationRead}
-              onMarkAllRead={handleMarkAllNotificationsRead}
-              onDeleteNotification={handleDeleteNotificationRequest}
-              onOpenLead={handleOpenLeadFromNotification}
             />
           )}
 
@@ -3392,6 +4007,17 @@ function CrmApp() {
               onDeleteHoliday={handleDeleteHolidayRequest}
               onCreateDocument={handleCreateDocument}
               onDeleteDocument={handleDeleteDocumentRequest}
+              screenshots={employeeScreenshots}
+              screenStatus={workMonitor.screenStatus}
+              screenError={workMonitor.screenError}
+              activityPercent={workMonitor.activePercent}
+              idleSeconds={workMonitor.idleSeconds}
+              nextCaptureInSec={workMonitor.nextCaptureInSec}
+              capturingNow={workMonitor.capturingNow}
+              onStartScreenCapture={handleStartScreenCapture}
+              onStopScreenCapture={() => workMonitor.stopScreenCapture('stopped')}
+              onCaptureNow={workMonitor.captureNow}
+              onDeleteScreenshot={handleDeleteScreenshotRequest}
             />
           )}
         </main>
@@ -3419,18 +4045,58 @@ function CrmApp() {
           if (item.linkedLeadId) {
             handleOpenLeadFromNotification(item.linkedLeadId);
           } else {
-            setActiveSection('notifications');
+            openDiscussionsTab('alerts');
           }
         }}
+      />
+
+      {/* Idle 5-Min Warning, 10-Min Auto Check-Out Notice & Screen Capture Prompt */}
+      <IdleWarningModal
+        idleState={workMonitor.idleState}
+        onStayActive={workMonitor.markActive}
+        onCheckOutNow={() => {
+          if (openShift) {
+            void handleCheckOut(openShift);
+          }
+        }}
+      />
+
+      <AutoCheckOutNotice
+        notice={autoCheckOutNotice}
+        onDismiss={() => setAutoCheckOutNotice(null)}
+        onStartNewShift={() => {
+          setAutoCheckOutNotice(null);
+          void handleCheckIn(linkedMember?.workMode || 'office');
+        }}
+      />
+
+      <ScreenSharePrompt
+        open={Boolean(openShift) && screenPromptOpen}
+        screenStatus={workMonitor.screenStatus}
+        screenError={workMonitor.screenError}
+        onEnable={handleStartScreenCapture}
+        onDismiss={() => setScreenPromptOpen(false)}
+      />
+
+      {/* Gamification XP Gain & Level-Up Celebration Overlays */}
+      <XpGainBanner burst={xpBurst} onDismiss={() => setXpBurst(null)} />
+      <LevelUpOverlay
+        celebration={levelUpCelebration}
+        onDismiss={() => setLevelUpCelebration(null)}
       />
 
       {/* Akshar AI ERP Guide & Live BI Chatbot */}
       <ErpAssistantBot
         open={assistantOpen}
-        onOpenChange={setAssistantOpen}
+        onOpenChange={(next) => {
+          if (next) setAssistantHidden(false);
+          setAssistantOpen(next);
+        }}
+        launcherHidden={assistantHidden}
+        onHideLauncher={() => setAssistantHidden(true)}
         currentUserUid={user.uid}
         userName={linkedMember?.name || currentUserName}
-        activeModule={SECTION_TITLES[resolvedActiveSection]}
+        activeModule={t(SECTION_TITLE_KEYS[resolvedActiveSection])}
         erpContext={erpAssistantContext}
         contextSummaryLabel={assistantSummaryLabel}
       />

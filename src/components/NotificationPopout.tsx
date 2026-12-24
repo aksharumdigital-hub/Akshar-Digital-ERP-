@@ -265,7 +265,7 @@ export function NotificationBellPopover({
             }}
             className="w-full px-4 py-2.5 bg-[#F7F7F5] hover:bg-[#EFEFEB] border-t border-[#E5E5E2] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#0A0A0A] transition-colors"
           >
-            View all in Inbox &amp; Alerts
+            View all in Discussions
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
