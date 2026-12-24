@@ -1826,6 +1826,7 @@ export function getMyDaySnapshot(params: {
   linkedMemberId?: string | null;
   weeklyCapacityHours?: number | null;
   todayIso: string;
+  scopeMode?: 'user' | 'all';
 }): MyDaySnapshot {
   const {
     leads,
@@ -1836,21 +1837,36 @@ export function getMyDaySnapshot(params: {
     linkedMemberId,
     weeklyCapacityHours,
     todayIso,
+    scopeMode = 'user',
   } = params;
 
-  const matchedAttendance =
-    attendance.find(
-      (a) =>
-        a.date === todayIso &&
-        (a.memberUserId === currentUserUid ||
-          (Boolean(linkedMemberId) && a.memberId === linkedMemberId))
-    ) ?? null;
+  const isAllMode = scopeMode === 'all';
+
+  const matchesMemberIdOrUid = (uidVal?: string | null, memberVal?: string | null) =>
+    (Boolean(currentUserUid) && uidVal === currentUserUid) ||
+    (Boolean(linkedMemberId) && (memberVal === linkedMemberId || uidVal === linkedMemberId));
+
+  const isLeadAssignedToTarget = (l: Lead) =>
+    isAllMode ||
+    isLeadForMyDayUser(l, currentUserUid, linkedMemberId, 'assigned');
+
+  const isLeadCreatedOrAssignedToTarget = (l: Lead) =>
+    isAllMode ||
+    isLeadForMyDayUser(l, currentUserUid, linkedMemberId, 'created_or_assigned');
+
+  const isTargetActivity = (a: (typeof activities)[number]) =>
+    isAllMode || isActivityForMyDayUser(a, currentUserUid, linkedMemberId);
+
+  const matchedAttendance = isAllMode
+    ? null
+    : attendance.find(
+        (a) => a.date === todayIso && matchesMemberIdOrUid(a.memberUserId, a.memberId)
+      ) ?? null;
 
   const myTodayTimesheets = timesheets.filter(
     (t) =>
       t.date === todayIso &&
-      (t.userId === currentUserUid ||
-        (Boolean(linkedMemberId) && t.memberId === linkedMemberId))
+      (isAllMode || matchesMemberIdOrUid(t.userId, t.memberId))
   );
 
   const todayShifts = myTodayTimesheets
@@ -1899,11 +1915,20 @@ export function getMyDaySnapshot(params: {
 
   const timerHoursToday = round2(activityTimerHoursToday + taskTimerHoursToday);
 
-  const attendanceHoursToday = round2(
-    matchedAttendance && Number.isFinite(matchedAttendance.hoursWorked)
-      ? Math.max(0, matchedAttendance.hoursWorked)
-      : 0
-  );
+  const attendanceHoursToday = isAllMode
+    ? round2(
+        attendance
+          .filter((a) => a.date === todayIso)
+          .reduce(
+            (sum, a) => sum + (Number.isFinite(a.hoursWorked) ? Math.max(0, a.hoursWorked) : 0),
+            0
+          )
+      )
+    : round2(
+        matchedAttendance && Number.isFinite(matchedAttendance.hoursWorked)
+          ? Math.max(0, matchedAttendance.hoursWorked)
+          : 0
+      );
 
   // Avoid double-counting historical shift rows already mirrored into attendance.hoursWorked
   const totalWorkedHoursToday = round2(
@@ -1924,16 +1949,14 @@ export function getMyDaySnapshot(params: {
       ? Math.min(100, Math.round((totalWorkedHoursToday / dailyTargetHours) * 100))
       : 0;
 
-  const isMyActivity = (a: (typeof activities)[number]) =>
-    a.assignedToUid === currentUserUid || (!a.assignedToUid && a.ownerId === currentUserUid);
-
   const todayTasks = activities
     .filter((a) => {
       if (a.status === 'cancelled') return false;
+      if (!isTargetActivity(a)) return false;
       const isRunning = typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0;
       const dueToday = a.dueDate === todayIso;
       const duePastOpen = Boolean(a.dueDate && a.dueDate < todayIso && a.status !== 'done');
-      return isRunning || dueToday || (isMyActivity(a) && duePastOpen);
+      return isRunning || dueToday || duePastOpen;
     })
     .map((a) => ({
       id: a.id,
@@ -1960,6 +1983,7 @@ export function getMyDaySnapshot(params: {
   const completedTasksToday = todayTasks.filter((t) => t.status === 'done').length;
 
   const todayLeadsCreated = leads.filter((l) => {
+    if (!isLeadCreatedOrAssignedToTarget(l)) return false;
     const createdByField = l.dateCreated ? l.dateCreated.slice(0, 10) : '';
     const createdByTs = toDateIso(l.createdAt);
     return createdByField === todayIso || createdByTs === todayIso;
@@ -1978,6 +2002,7 @@ export function getMyDaySnapshot(params: {
 
   for (const lead of leads) {
     if (lead.stage === 'won' || lead.stage === 'lost') continue;
+    if (!isLeadAssignedToTarget(lead)) continue;
     const due = (lead.expectedCloseDate || '').slice(0, 10);
     if (!due) continue;
     const item: MyDayDeadlineItem = {
@@ -1997,6 +2022,7 @@ export function getMyDaySnapshot(params: {
 
   for (const act of activities) {
     if (act.status === 'done' || act.status === 'cancelled') continue;
+    if (!isTargetActivity(act)) continue;
     const due = (act.dueDate || '').slice(0, 10);
     if (!due) continue;
     const item: MyDayDeadlineItem = {
@@ -4740,6 +4766,54 @@ export interface UnifiedMyDayItem {
   taskId?: string;
 }
 
+export function isLeadForMyDayUser(
+  lead: Pick<Lead, 'ownerId' | 'assignedToUid'>,
+  targetUserUid: string,
+  targetMemberId?: string | null,
+  mode: 'assigned' | 'created_or_assigned' = 'assigned'
+): boolean {
+  const assignedUid = (lead.assignedToUid || '').trim();
+  const isAssignedToTarget =
+    (Boolean(targetUserUid) && assignedUid === targetUserUid) ||
+    (Boolean(targetMemberId) && assignedUid === targetMemberId);
+  if (isAssignedToTarget) return true;
+  if (mode === 'created_or_assigned') {
+    return Boolean(targetUserUid) && lead.ownerId === targetUserUid;
+  }
+  return !assignedUid && Boolean(targetUserUid) && lead.ownerId === targetUserUid;
+}
+
+export function isActivityForMyDayUser(
+  activity: { ownerId?: string | null; assignedToUid?: string | null },
+  targetUserUid: string,
+  targetMemberId?: string | null
+): boolean {
+  const assignedUid = (activity.assignedToUid || '').trim();
+  if (
+    (Boolean(targetUserUid) && assignedUid === targetUserUid) ||
+    (Boolean(targetMemberId) && assignedUid === targetMemberId)
+  ) {
+    return true;
+  }
+  return !assignedUid && Boolean(targetUserUid) && activity.ownerId === targetUserUid;
+}
+
+export function isTaskForMyDayUser(
+  task: Pick<AgencyTask, 'ownerId' | 'assignedToUid' | 'checkedInByUid'>,
+  targetUserUid: string,
+  targetMemberId?: string | null
+): boolean {
+  const assignedUid = (task.assignedToUid || '').trim();
+  if (
+    (Boolean(targetUserUid) && assignedUid === targetUserUid) ||
+    (Boolean(targetMemberId) && assignedUid === targetMemberId)
+  ) {
+    return true;
+  }
+  if (Boolean(targetUserUid) && task.checkedInByUid === targetUserUid) return true;
+  return !assignedUid && Boolean(targetUserUid) && task.ownerId === targetUserUid;
+}
+
 export function buildUnifiedMyDayItems(params: {
   activities: {
     id: string;
@@ -4757,6 +4831,8 @@ export function buildUnifiedMyDayItems(params: {
   tasks: AgencyTask[];
   leads: Pick<Lead, 'id' | 'company'>[];
   currentUserUid: string;
+  linkedMemberId?: string | null;
+  scopeMode?: 'user' | 'all';
   todayIso: string;
   nowMs: number;
 }): {
@@ -4765,7 +4841,17 @@ export function buildUnifiedMyDayItems(params: {
   completedCount: number;
   openCount: number;
 } {
-  const { activities, tasks, leads, currentUserUid, todayIso, nowMs } = params;
+  const {
+    activities,
+    tasks,
+    leads,
+    currentUserUid,
+    linkedMemberId,
+    scopeMode = 'user',
+    todayIso,
+    nowMs,
+  } = params;
+  const isAllMode = scopeMode === 'all';
   const leadMap = new Map(leads.map((l) => [l.id, l.company]));
   const taskByActivityId = new Map<string, AgencyTask>();
   for (const t of tasks) {
@@ -4777,15 +4863,20 @@ export function buildUnifiedMyDayItems(params: {
 
   for (const a of activities) {
     if (a.status === 'cancelled') continue;
-    const isMine = a.assignedToUid === currentUserUid || (!a.assignedToUid && a.ownerId === currentUserUid);
-    const isRunning = typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0;
     const linkedTask = taskByActivityId.get(a.id);
+    const isMine =
+      isAllMode ||
+      isActivityForMyDayUser(a, currentUserUid, linkedMemberId) ||
+      Boolean(linkedTask && isTaskForMyDayUser(linkedTask, currentUserUid, linkedMemberId));
+    if (!isMine) continue;
+
+    const isRunning = typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0;
     const taskCheckedIn = linkedTask ? isTaskCheckedIn(linkedTask) : false;
     const dueToday = a.dueDate === todayIso || linkedTask?.dueDate === todayIso;
     const effectiveDue = a.dueDate || linkedTask?.dueDate || '';
     const duePastOpen = Boolean(effectiveDue && effectiveDue < todayIso && a.status !== 'done');
 
-    if (!(isRunning || taskCheckedIn || dueToday || (isMine && duePastOpen))) continue;
+    if (!(isRunning || taskCheckedIn || dueToday || duePastOpen)) continue;
     if (linkedTask) matchedTaskIds.add(linkedTask.id);
 
     const status: 'todo' | 'in_progress' | 'done' =
@@ -4815,13 +4906,13 @@ export function buildUnifiedMyDayItems(params: {
 
   for (const t of tasks) {
     if (matchedTaskIds.has(t.id)) continue;
-    const isMine =
-      t.assignedToUid === currentUserUid || (!t.assignedToUid && t.ownerId === currentUserUid);
+    const isMine = isAllMode || isTaskForMyDayUser(t, currentUserUid, linkedMemberId);
+    if (!isMine) continue;
     const checkedIn = isTaskCheckedIn(t);
     const dueToday = t.dueDate === todayIso;
     const duePastOpen = Boolean(t.dueDate && t.dueDate < todayIso && t.status !== 'done');
 
-    if (!(checkedIn || dueToday || (isMine && duePastOpen))) continue;
+    if (!(checkedIn || dueToday || duePastOpen)) continue;
 
     const leadCompany = t.linkedLeadId ? leadMap.get(t.linkedLeadId) || '' : '';
     const subtitleParts = [
@@ -5575,3 +5666,81 @@ export function sortTasks<T extends AgencyTask>(
     return compareStrings(a.title, b.title, 'asc');
   });
 }
+
+// --- Per-User Data Isolation & Admin Visibility Helpers ---
+
+export function isWorkforceAdminSyncedForCaller(params: {
+  userEmail: string | null | undefined;
+  userUid: string;
+  userMemberId?: string;
+  members: Pick<TeamMember, 'id' | 'active' | 'linkedUserId' | 'permissions'>[];
+}): boolean {
+  const email = (params.userEmail || '').trim().toLowerCase();
+  if (email === PRIMARY_ADMIN_EMAIL) return true;
+  if (!params.userUid || !params.userMemberId) return false;
+  const linked = params.members.find((m) => m.id === params.userMemberId);
+  return Boolean(
+    linked &&
+      linked.active &&
+      linked.linkedUserId === params.userUid &&
+      linked.permissions?.workforce === 'admin'
+  );
+}
+
+export function isTeamMemberVisibleToCaller(
+  member: Pick<TeamMember, 'ownerId' | 'linkedUserId' | 'email'>,
+  caller: {
+    uid: string;
+    email: string | null | undefined;
+    isAdmin: boolean;
+  }
+): boolean {
+  if (caller.isAdmin) return true;
+  if (!caller.uid) return false;
+  if (member.ownerId === caller.uid) return true;
+  if (member.linkedUserId && member.linkedUserId === caller.uid) return true;
+  const callerEmail = (caller.email || '').trim().toLowerCase();
+  const memberEmail = (member.email || '').trim().toLowerCase();
+  return Boolean(callerEmail && memberEmail && memberEmail === callerEmail);
+}
+
+export function filterOwnedOrSharedRecords<T extends { ownerId: string }>(
+  records: T[],
+  caller: {
+    uid: string;
+    isAdmin: boolean;
+  },
+  extraMatch?: (record: T, uid: string) => boolean
+): T[] {
+  if (caller.isAdmin) return records;
+  if (!caller.uid) return [];
+  return records.filter(
+    (record) => record.ownerId === caller.uid || Boolean(extraMatch?.(record, caller.uid))
+  );
+}
+
+export function getTaskPermissionsForCaller(
+  task: Pick<AgencyTask, 'ownerId' | 'assignedToUid' | 'checkedInByUid'>,
+  caller: {
+    uid: string;
+    isCrmAdmin?: boolean;
+    accessLevel?: import('../types/crm').PermissionLevel;
+  }
+): { canView: boolean; canEdit: boolean; canDelete: boolean } {
+  const isAdmin = Boolean(caller.isCrmAdmin);
+  const accessLevel = caller.accessLevel ?? 'edit';
+  if (accessLevel === 'none' && !isAdmin) {
+    return { canView: false, canEdit: false, canDelete: false };
+  }
+  const hasUid = Boolean(caller.uid);
+  const isOwner = hasUid && task.ownerId === caller.uid;
+  const isAssignee = hasUid && Boolean(task.assignedToUid) && task.assignedToUid === caller.uid;
+  const isCheckedInUser =
+    hasUid && Boolean(task.checkedInByUid) && task.checkedInByUid === caller.uid;
+  const canView = isAdmin || isOwner || isAssignee || isCheckedInUser;
+  const canEdit = isAdmin || (accessLevel !== 'view' && (isOwner || isAssignee || isCheckedInUser));
+  const canDelete = isAdmin || (accessLevel !== 'view' && isOwner);
+  return { canView, canEdit, canDelete };
+}
+
+

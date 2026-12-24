@@ -10,18 +10,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Eye,
   Flame,
   ImagePlus,
   LogIn,
   LogOut,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Target,
+  Trash2,
   UserPlus,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -29,12 +33,16 @@ import {
   ATTENDANCE_STATUSES,
   buildDailyQuests,
   buildUnifiedMyDayItems,
+  calculateUserGamificationStats,
   DEFAULT_MY_DAY_SHORTCUTS,
+  findUnsyncedActivitiesForTasks,
   formatCurrency,
   formatDurationSeconds,
   formatHoursCompact,
   getLeadRecordType,
   getMyDaySnapshot,
+  getTaskPermissionsForCaller,
+  isActivityForMyDayUser,
   isTaskCheckedIn,
   normalizeMyDayShortcuts,
   reorderMyDayShortcuts,
@@ -43,12 +51,14 @@ import {
 import { useLanguage } from '../lib/i18n';
 import type {
   AgencyTask,
+  ApprovalItem,
   AttendanceRecord,
   BusinessUnit,
   CustomActivityStatus,
   Lead,
   LeadActivityItem,
   MyDayShortcutId,
+  Project,
   TaskStatus,
   TeamMember,
   TimesheetEntry,
@@ -89,6 +99,10 @@ interface MyDayViewProps {
   onSyncActivitiesToTasks?: () => Promise<void>;
   onOpenLead: (leadId: string) => void;
   onQuickCreate: (type: 'lead' | 'opportunity') => void;
+  onCreateTaskQuick?: () => void;
+  onOpenTask?: (taskId: string, mode: 'view' | 'edit') => void;
+  onDeleteTask?: (task: AgencyTask) => void;
+  taskAccessLevel?: import('../types/crm').PermissionLevel;
   onNavigate: (section: MyDayShortcutId) => void;
   isCapturingScreen?: boolean;
   activityPercent?: number;
@@ -105,6 +119,12 @@ interface MyDayViewProps {
   levelTitle?: string;
   totalXp?: number;
   attendanceStreak?: number;
+  isCrmAdmin?: boolean;
+  teamMembers?: TeamMember[];
+  assignableUsers?: { uid: string; name: string; email: string; role?: string }[];
+  projects?: Project[];
+  approvals?: ApprovalItem[];
+  messages?: { ownerId: string }[];
 }
 
 function getGreetingKey(hour: number): string {
@@ -139,6 +159,10 @@ export function MyDayView({
   onSyncActivitiesToTasks,
   onOpenLead,
   onQuickCreate,
+  onCreateTaskQuick,
+  onOpenTask,
+  onDeleteTask,
+  taskAccessLevel = 'edit',
   onNavigate,
   isCapturingScreen = false,
   activityPercent = 100,
@@ -155,15 +179,85 @@ export function MyDayView({
   levelTitle = 'Rookie Creator',
   totalXp = 0,
   attendanceStreak = 0,
+  isCrmAdmin = false,
+  teamMembers = [],
+  assignableUsers = [],
+  projects = [],
+  approvals = [],
+  messages = [],
 }: MyDayViewProps) {
   const { t, locale } = useLanguage();
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [selectedScope, setSelectedScope] = useState<string>(currentUserUid);
   const [shiftWorkMode, setShiftWorkMode] = useState<WorkMode>(linkedMember?.workMode || 'office');
   const [shiftBusy, setShiftBusy] = useState(false);
   const [syncingActivities, setSyncingActivities] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const galleryRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
+
+  // Always default back to the logged-in user's own My Day when signing in / switching account
+  useEffect(() => {
+    setSelectedScope(currentUserUid);
+  }, [currentUserUid]);
+
+  const effectiveScope = isCrmAdmin ? selectedScope : currentUserUid;
+  const isAllMode = isCrmAdmin && effectiveScope === 'all';
+  const isSelfView = !isAllMode && effectiveScope === currentUserUid;
+
+  const adminUserOptions = useMemo(() => {
+    if (!isCrmAdmin) return [];
+    const map = new Map<string, { uid: string; memberId?: string; name: string; role?: string }>();
+    for (const m of teamMembers) {
+      if (!m.active) continue;
+      const uid = m.linkedUserId || m.id;
+      if (!uid || uid === currentUserUid) continue;
+      if (!map.has(uid)) {
+        map.set(uid, { uid, memberId: m.id, name: m.name, role: m.role });
+      }
+    }
+    for (const u of assignableUsers) {
+      if (!u.uid || u.uid === currentUserUid) continue;
+      if (!map.has(u.uid)) {
+        map.set(u.uid, { uid: u.uid, name: u.name || u.email, role: u.role });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    );
+  }, [isCrmAdmin, teamMembers, assignableUsers, currentUserUid]);
+
+  const targetMember = useMemo(() => {
+    if (isSelfView) return linkedMember;
+    if (isAllMode) return null;
+    return (
+      teamMembers.find(
+        (m) => m.linkedUserId === effectiveScope || m.id === effectiveScope
+      ) ?? null
+    );
+  }, [isSelfView, isAllMode, linkedMember, teamMembers, effectiveScope]);
+
+  const targetUserName = useMemo(() => {
+    if (isSelfView) return currentUserName;
+    if (isAllMode) return 'All Users';
+    return (
+      targetMember?.name ||
+      adminUserOptions.find((u) => u.uid === effectiveScope)?.name ||
+      'Team Member'
+    );
+  }, [isSelfView, isAllMode, currentUserName, targetMember?.name, adminUserOptions, effectiveScope]);
+
+  const targetWeeklyCapacityHours = useMemo(() => {
+    if (isAllMode) {
+      const activeMembers = teamMembers.filter((m) => m.active);
+      if (activeMembers.length === 0) return 40;
+      return activeMembers.reduce(
+        (sum, m) => sum + (Number.isFinite(m.weeklyCapacityHours) && m.weeklyCapacityHours > 0 ? m.weeklyCapacityHours : 40),
+        0
+      );
+    }
+    return targetMember?.weeklyCapacityHours ?? 40;
+  }, [isAllMode, teamMembers, targetMember?.weeklyCapacityHours]);
 
   const handleMobileCapturePick = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -228,22 +322,39 @@ export function MyDayView({
     [activities, tasks]
   );
 
+  const viewingOpenShift = useMemo(() => {
+    if (isSelfView) return openShift;
+    if (isAllMode) return null;
+    const matched = timesheets.filter(
+      (ts) =>
+        ts.date === todayIso &&
+        ts.source === 'shift' &&
+        ts.status === 'open' &&
+        (ts.userId === effectiveScope ||
+          (Boolean(targetMember?.id) &&
+            (ts.memberId === targetMember?.id || ts.userId === targetMember?.id)))
+    );
+    if (matched.length === 0) return null;
+    return matched.sort((a, b) => (b.checkInIso || '').localeCompare(a.checkInIso || ''))[0];
+  }, [isSelfView, isAllMode, openShift, timesheets, todayIso, effectiveScope, targetMember?.id]);
+
   useEffect(() => {
-    if (!hasRunningActivity && !openShift) return;
+    if (!hasRunningActivity && !viewingOpenShift) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [hasRunningActivity, openShift]);
+  }, [hasRunningActivity, viewingOpenShift]);
 
   const shiftElapsedSec = useMemo(() => {
-    if (!openShift?.checkInIso) return 0;
-    const startedMs = new Date(openShift.checkInIso).getTime();
+    if (!viewingOpenShift?.checkInIso) return 0;
+    const startedMs = new Date(viewingOpenShift.checkInIso).getTime();
     if (Number.isNaN(startedMs)) return 0;
     return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-  }, [openShift?.checkInIso, nowMs]);
+  }, [viewingOpenShift?.checkInIso, nowMs]);
 
-  const runningShiftHours = openShift ? Math.round((shiftElapsedSec / 3600) * 100) / 100 : 0;
+  const runningShiftHours = viewingOpenShift ? Math.round((shiftElapsedSec / 3600) * 100) / 100 : 0;
 
   const handleShiftAction = async () => {
+    if (!isSelfView) return;
     setShiftBusy(true);
     try {
       if (openShift) {
@@ -263,19 +374,21 @@ export function MyDayView({
         activities,
         attendance,
         timesheets,
-        currentUserUid,
-        linkedMemberId: linkedMember?.id,
-        weeklyCapacityHours: linkedMember?.weeklyCapacityHours,
+        currentUserUid: isAllMode ? '' : effectiveScope,
+        linkedMemberId: isAllMode ? null : targetMember?.id,
+        weeklyCapacityHours: targetWeeklyCapacityHours,
         todayIso,
+        scopeMode: isAllMode ? 'all' : 'user',
       }),
     [
       leads,
       activities,
       attendance,
       timesheets,
-      currentUserUid,
-      linkedMember?.id,
-      linkedMember?.weeklyCapacityHours,
+      isAllMode,
+      effectiveScope,
+      targetMember?.id,
+      targetWeeklyCapacityHours,
       todayIso,
     ]
   );
@@ -284,15 +397,15 @@ export function MyDayView({
     let sec = 0;
     for (const a of activities) {
       if (typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0) {
-        const isMine =
-          a.assignedToUid === currentUserUid || (!a.assignedToUid && a.ownerId === currentUserUid);
-        if (isMine) {
+        const matches =
+          isAllMode || isActivityForMyDayUser(a, effectiveScope, targetMember?.id);
+        if (matches) {
           sec += Math.max(0, Math.floor((nowMs - a.timerStartedAtMs) / 1000));
         }
       }
     }
     return Math.round((sec / 3600) * 100) / 100;
-  }, [activities, currentUserUid, nowMs]);
+  }, [activities, isAllMode, effectiveScope, targetMember?.id, nowMs]);
 
   const totalWorkedToday =
     Math.round((snapshot.totalWorkedHoursToday + runningActivityHours + runningShiftHours) * 100) / 100;
@@ -319,17 +432,66 @@ export function MyDayView({
         activities,
         tasks,
         leads,
-        currentUserUid,
+        currentUserUid: isAllMode ? '' : effectiveScope,
+        linkedMemberId: isAllMode ? null : targetMember?.id,
+        scopeMode: isAllMode ? 'all' : 'user',
         todayIso,
         nowMs,
       }),
-    [activities, tasks, leads, currentUserUid, todayIso, nowMs]
+    [activities, tasks, leads, isAllMode, effectiveScope, targetMember?.id, todayIso, nowMs]
   );
+
+  const displayGamification = useMemo(() => {
+    if (isSelfView) {
+      return { level, levelTitle, totalXp, attendanceStreak };
+    }
+    if (isAllMode) {
+      return { level: 0, levelTitle: 'All Team', totalXp: 0, attendanceStreak: 0 };
+    }
+    const computed = calculateUserGamificationStats({
+      userUid: effectiveScope,
+      userName: targetUserName,
+      memberId: targetMember?.id,
+      leads,
+      activities,
+      attendance,
+      projects,
+      approvals,
+      messages,
+      todayIso,
+      nowMs,
+    });
+    return {
+      level: computed.level,
+      levelTitle: computed.levelTitle,
+      totalXp: computed.totalXp,
+      attendanceStreak: computed.attendanceStreak,
+    };
+  }, [
+    isSelfView,
+    isAllMode,
+    level,
+    levelTitle,
+    totalXp,
+    attendanceStreak,
+    effectiveScope,
+    targetUserName,
+    targetMember?.id,
+    leads,
+    activities,
+    attendance,
+    projects,
+    approvals,
+    messages,
+    todayIso,
+    nowMs,
+  ]);
 
   const dailyQuestBoard = useMemo(
     () =>
       buildDailyQuests({
-        hasCheckedInToday: snapshot.todayShifts.length > 0 || Boolean(openShift) || Boolean(snapshot.todayAttendance),
+        hasCheckedInToday:
+          snapshot.todayShifts.length > 0 || Boolean(viewingOpenShift) || Boolean(snapshot.todayAttendance),
         activitiesCompletedToday: unifiedToday.completedCount,
         leadsCreatedToday: snapshot.todayLeadsCreated.length,
         workedHoursToday: totalWorkedToday,
@@ -340,15 +502,23 @@ export function MyDayView({
       snapshot.todayAttendance,
       snapshot.todayLeadsCreated.length,
       snapshot.dailyTargetHours,
-      openShift,
+      viewingOpenShift,
       unifiedToday.completedCount,
       totalWorkedToday,
     ]
   );
 
+  const visibleUnsyncedCount = useMemo(() => {
+    if (isAllMode) return unsyncedActivityCount;
+    const myActs = activities.filter((a) =>
+      isActivityForMyDayUser(a, effectiveScope, targetMember?.id)
+    );
+    return findUnsyncedActivitiesForTasks(myActs, tasks).length;
+  }, [isAllMode, unsyncedActivityCount, activities, effectiveScope, targetMember?.id, tasks]);
+
   const handleQuestClick = (questId: 'check_in' | 'activity' | 'lead' | 'focus_hours') => {
     if (questId === 'check_in') {
-      if (!openShift) void handleShiftAction();
+      if (isSelfView && !openShift) void handleShiftAction();
       return;
     }
     if (questId === 'activity') {
@@ -385,14 +555,49 @@ export function MyDayView({
             {selectedUnit !== 'ALL' ? ` · ${selectedUnit}` : ''}
           </p>
           <h1 className="mt-1 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#0A0A0A]">
-            {greeting}, {firstName}
+            {isSelfView
+              ? `${greeting}, ${firstName}`
+              : isAllMode
+                ? 'My Day · All Users'
+                : `${targetUserName}'s My Day`}
           </h1>
           <p className="mt-1 text-sm text-[#687080]">
-            Your daily workspace — total worked hours, daily target, tasks, leads created, and deadlines.
+            {isSelfView
+              ? 'Your daily workspace — total worked hours, daily target, tasks, leads created, and deadlines.'
+              : isAllMode
+                ? 'Team-wide daily overview — combined worked hours, tasks, activities, leads, and deadlines across all users.'
+                : `Viewing ${targetUserName}'s assigned tasks, activities, leads created, deadlines, and worked hours.`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isCrmAdmin && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white border border-[#D0D5DD] rounded-md">
+              <Users className="w-3.5 h-3.5 text-[#525866] shrink-0" aria-hidden="true" />
+              <label htmlFor="myday-admin-scope" className="sr-only">
+                View My Day for user
+              </label>
+              <select
+                id="myday-admin-scope"
+                value={effectiveScope}
+                onChange={(e) => setSelectedScope(e.target.value)}
+                className="text-xs font-semibold text-[#0A0A0A] bg-transparent focus:outline-none max-w-[210px]"
+              >
+                <option value={currentUserUid}>My Day (Me)</option>
+                <option value="all">All Users (Team Overview)</option>
+                {adminUserOptions.length > 0 && (
+                  <optgroup label="Team Members">
+                    {adminUserOptions.map((u) => (
+                      <option key={u.uid} value={u.uid}>
+                        {u.name}
+                        {u.role ? ` — ${u.role}` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('bi')}
@@ -420,29 +625,63 @@ export function MyDayView({
         </div>
       </div>
 
+      {/* Admin Viewing Indicator Banner */}
+      {isCrmAdmin && !isSelfView && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-[#FFF8D6] border border-[#FECD04]/70 rounded-lg text-xs text-[#0A0A0A]">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#8A6D00] shrink-0" aria-hidden="true" />
+            <span>
+              {isAllMode ? (
+                <>
+                  Showing <strong>All Users&apos; My Day</strong> data combined across your team.
+                </>
+              ) : (
+                <>
+                  Inspecting <strong>{targetUserName}&apos;s My Day</strong>. Personal check-in and screen capture controls are hidden.
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedScope(currentUserUid)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#0A0A0A] text-[#FECD04] hover:bg-[#222222] rounded transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Back to my My Day
+          </button>
+        </div>
+      )}
+
       {/* Total Worked Hours, Multi Check-In/Out & Daily Target Banner */}
       <section className="animate-card-rise bg-[#0A0A0A] text-white rounded-2xl p-6 sm:p-7 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono uppercase tracking-wider">
               <Clock className="w-3.5 h-3.5 text-[#FECD04]" aria-hidden="true" />
-              <span className="text-[#A3A3A3]">Today&apos;s Shift</span>
-              <span className="text-[#404040]">·</span>
-              <span className="inline-flex items-center gap-1 text-[#FECD04]">
-                <Zap className="w-3 h-3" aria-hidden="true" />
-                Lv.{level} {levelTitle}
+              <span className="text-[#A3A3A3]">
+                {isAllMode ? "Team's Shift Today" : isSelfView ? "Today's Shift" : `${targetUserName}'s Shift`}
               </span>
-              {attendanceStreak > 0 && (
+              {!isAllMode && (
+                <>
+                  <span className="text-[#404040]">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#FECD04]">
+                    <Zap className="w-3 h-3" aria-hidden="true" />
+                    Lv.{displayGamification.level} {displayGamification.levelTitle}
+                  </span>
+                </>
+              )}
+              {!isAllMode && displayGamification.attendanceStreak > 0 && (
                 <>
                   <span className="text-[#404040]">·</span>
                   <span className="inline-flex items-center gap-1 text-[#FB923C] tabular-nums">
                     <Flame className="w-3 h-3 animate-streak-flicker" aria-hidden="true" />
-                    {attendanceStreak}d streak
+                    {displayGamification.attendanceStreak}d streak
                   </span>
                 </>
               )}
               <span className="text-[#404040]">·</span>
-              {openShift ? (
+              {viewingOpenShift ? (
                 <span className="text-[#86EFAC] tabular-nums">
                   Session #{Math.max(1, snapshot.todayShifts.length)} ({formatDurationSeconds(shiftElapsedSec)})
                 </span>
@@ -450,7 +689,9 @@ export function MyDayView({
                 <span className="text-[#D4D4D4]">
                   {snapshot.todayShifts.length > 0
                     ? `${snapshot.todayShifts.length} session${snapshot.todayShifts.length === 1 ? '' : 's'} today`
-                    : 'Not checked in'}
+                    : isAllMode
+                      ? 'No shifts logged today'
+                      : 'Not checked in'}
                 </span>
               )}
               {attendanceMeta && (
@@ -482,27 +723,33 @@ export function MyDayView({
               </p>
             </div>
             <p className="text-xs text-[#A3A3A3] leading-relaxed tabular-nums">
-              {openShift
-                ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · ${
-                    isCapturingScreen ? 'System activity' : 'Activity'
-                  } ${activityPercent}% · ${
-                    isCapturingScreen
-                      ? `Entire-system tracking on (next in ${formatDurationSeconds(nextCaptureInSec)})`
-                      : isMobileDevice || !supportsDisplayMedia
-                        ? `Mobile capture mode (reminder in ${formatDurationSeconds(nextCaptureInSec)})`
-                        : 'Screen capture paused'
-                  }${
-                    tabSwitchCount > 0
-                      ? ` · ${tabSwitchCount} app switch${tabSwitchCount === 1 ? '' : 'es'} (${formatDurationSeconds(tabAwaySeconds)} away)`
-                      : ''
-                  } · Idle auto check-out at 10m`
-                : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · Multiple check-ins supported · Idle auto check-out at 10m`}
+              {isSelfView
+                ? openShift
+                  ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · ${
+                      isCapturingScreen ? 'System activity' : 'Activity'
+                    } ${activityPercent}% · ${
+                      isCapturingScreen
+                        ? `Entire-system tracking on (next in ${formatDurationSeconds(nextCaptureInSec)})`
+                        : isMobileDevice || !supportsDisplayMedia
+                          ? `Mobile capture mode (reminder in ${formatDurationSeconds(nextCaptureInSec)})`
+                          : 'Screen capture paused'
+                    }${
+                      tabSwitchCount > 0
+                        ? ` · ${tabSwitchCount} app switch${tabSwitchCount === 1 ? '' : 'es'} (${formatDurationSeconds(tabAwaySeconds)} away)`
+                        : ''
+                    } · Idle auto check-out at 10m`
+                  : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · Multiple check-ins supported · Idle auto check-out at 10m`
+                : viewingOpenShift
+                  ? `${targetUserName} is currently checked in since ${viewingOpenShift.checkInTime} (${viewingOpenShift.workMode})`
+                  : isAllMode
+                    ? `Combined daily target across active team members (${formatHoursCompact(snapshot.weeklyTargetHours)}/week)`
+                    : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · ${snapshot.todayShifts.length} shift session${snapshot.todayShifts.length === 1 ? '' : 's'} today`}
               {runningActivityHours > 0 ? ' · Includes live activity timer' : ''}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {!openShift && (
+            {isSelfView && !openShift && (
               <select
                 value={shiftWorkMode}
                 onChange={(e) => setShiftWorkMode(e.target.value as WorkMode)}
@@ -514,26 +761,28 @@ export function MyDayView({
                 <option value="hybrid">Hybrid</option>
               </select>
             )}
-            <button
-              type="button"
-              disabled={shiftBusy}
-              onClick={() => void handleShiftAction()}
-              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg transition-colors disabled:opacity-60 ${
-                openShift
-                  ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
-                  : 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
-              }`}
-            >
-              {openShift ? <LogOut className="w-3.5 h-3.5" /> : <LogIn className="w-3.5 h-3.5" />}
-              {shiftBusy
-                ? 'Saving...'
-                : openShift
-                  ? `Check Out (${formatDurationSeconds(shiftElapsedSec)})`
-                  : snapshot.todayShifts.length > 0
-                    ? 'Check In Again'
-                    : 'Check In'}
-            </button>
-            {openShift && onUploadScreenshotFile && (
+            {isSelfView && (
+              <button
+                type="button"
+                disabled={shiftBusy}
+                onClick={() => void handleShiftAction()}
+                className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg transition-colors disabled:opacity-60 ${
+                  openShift
+                    ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
+                    : 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
+                }`}
+              >
+                {openShift ? <LogOut className="w-3.5 h-3.5" /> : <LogIn className="w-3.5 h-3.5" />}
+                {shiftBusy
+                  ? 'Saving...'
+                  : openShift
+                    ? `Check Out (${formatDurationSeconds(shiftElapsedSec)})`
+                    : snapshot.todayShifts.length > 0
+                      ? 'Check In Again'
+                      : 'Check In'}
+              </button>
+            )}
+            {isSelfView && openShift && onUploadScreenshotFile && (
               <>
                 <input
                   ref={galleryRef}
@@ -552,7 +801,7 @@ export function MyDayView({
                 />
               </>
             )}
-            {openShift && isCapturingScreen && onStopScreenCapture && (
+            {isSelfView && openShift && isCapturingScreen && onStopScreenCapture && (
               <button
                 type="button"
                 onClick={onStopScreenCapture}
@@ -561,7 +810,7 @@ export function MyDayView({
                 Stop capture
               </button>
             )}
-            {openShift && !isCapturingScreen && !isMobileDevice && supportsDisplayMedia && onStartScreenCapture && (
+            {isSelfView && openShift && !isCapturingScreen && !isMobileDevice && supportsDisplayMedia && onStartScreenCapture && (
               <button
                 type="button"
                 onClick={() => void onStartScreenCapture()}
@@ -570,7 +819,7 @@ export function MyDayView({
                 Share entire screen
               </button>
             )}
-            {openShift && !isCapturingScreen && (isMobileDevice || !supportsDisplayMedia) && onUploadScreenshotFile && (
+            {isSelfView && openShift && !isCapturingScreen && (isMobileDevice || !supportsDisplayMedia) && onUploadScreenshotFile && (
               <>
                 <button
                   type="button"
@@ -613,7 +862,8 @@ export function MyDayView({
           <div className="flex items-center justify-between text-[11px] font-mono text-[#A3A3A3] tabular-nums">
             <span>{targetProgressPercent}% of daily target</span>
             <span>
-              {totalXp.toLocaleString()} XP · {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
+              {!isAllMode ? `${displayGamification.totalXp.toLocaleString()} XP · ` : ''}
+              {formatHoursCompact(snapshot.dailyTargetHours)}/day ·{' '}
               {formatHoursCompact(snapshot.weeklyTargetHours)}/wk
             </span>
           </div>
@@ -729,14 +979,16 @@ export function MyDayView({
               {shortcutCatalog.length} modules pinned)
             </p>
           </div>
-          <button
-            type="button"
-            onClick={openCustomizer}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#FECD04]/30 hover:border-[#FECD04] rounded-md transition-colors"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            {t('action.customize')}
-          </button>
+          {isSelfView && (
+            <button
+              type="button"
+              onClick={openCustomizer}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#D0D5DD] hover:bg-[#FECD04]/30 hover:border-[#FECD04] rounded-md transition-colors"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              {t('action.customize')}
+            </button>
+          )}
         </div>
 
         {visibleShortcuts.length === 0 ? (
@@ -869,7 +1121,17 @@ export function MyDayView({
               </p>
             </div>
             <div className="flex items-center gap-2">
-              {onSyncActivitiesToTasks && unsyncedActivityCount > 0 && (
+              {onCreateTaskQuick && (
+                <button
+                  type="button"
+                  onClick={onCreateTaskQuick}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#0A0A0A] hover:bg-[#222222] text-[#FECD04] rounded transition-colors"
+                >
+                  <Plus className="w-3 h-3" />
+                  Task
+                </button>
+              )}
+              {onSyncActivitiesToTasks && visibleUnsyncedCount > 0 && (
                 <button
                   type="button"
                   disabled={syncingActivities}
@@ -877,7 +1139,7 @@ export function MyDayView({
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#FECD04] hover:bg-[#E5B800] text-[#0A0A0A] rounded transition-colors disabled:opacity-60"
                 >
                   <RefreshCw className={`w-3 h-3 ${syncingActivities ? 'animate-spin' : ''}`} />
-                  {t('action.sync')} ({unsyncedActivityCount})
+                  {t('action.sync')} ({visibleUnsyncedCount})
                 </button>
               )}
               <button
@@ -992,8 +1254,8 @@ export function MyDayView({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono text-[11px] text-[#525866] tabular-nums">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[11px] text-[#525866] tabular-nums mr-0.5">
                           {formatDurationSeconds(item.elapsedSeconds)}
                         </span>
                         {!isDone && fullActivity ? (
@@ -1033,6 +1295,50 @@ export function MyDayView({
                             {taskLive ? t('action.checkOut') : t('action.checkIn')}
                           </button>
                         ) : null}
+                        {fullTask && (() => {
+                          const taskPerms = getTaskPermissionsForCaller(fullTask, {
+                            uid: currentUserUid,
+                            isCrmAdmin,
+                            accessLevel: taskAccessLevel,
+                          });
+                          return (
+                            <div className="inline-flex items-center gap-0.5">
+                              {onOpenTask && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTask(fullTask.id, 'view')}
+                                  title="View task details"
+                                  aria-label={`View ${fullTask.title}`}
+                                  className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE]"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {onOpenTask && taskPerms.canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTask(fullTask.id, 'edit')}
+                                  title="Edit task"
+                                  aria-label={`Edit ${fullTask.title}`}
+                                  className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE]"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {onDeleteTask && taskPerms.canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteTask(fullTask)}
+                                  title="Delete task"
+                                  aria-label={`Delete ${fullTask.title}`}
+                                  className="p-1 text-[#687080] hover:text-[#B91C1C] rounded hover:bg-[#FEF2F2]"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </li>
                   );
@@ -1263,7 +1569,7 @@ export function MyDayView({
                       </p>
                     </div>
                     <span className="font-mono text-xs font-semibold text-[#0A0A0A] tabular-nums shrink-0">
-                      {s.status === 'open' && openShift?.id === s.id
+                      {s.status === 'open' && viewingOpenShift?.id === s.id
                         ? formatDurationSeconds(shiftElapsedSec)
                         : formatHoursCompact(s.hours)}
                     </span>

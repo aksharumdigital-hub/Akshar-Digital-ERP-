@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Eye,
   History,
   Kanban,
   List,
@@ -30,6 +31,7 @@ import {
   FUNCTIONAL_TEAMS,
   getFunctionalTeamMeta,
   getTaskElapsedSeconds,
+  getTaskPermissionsForCaller,
   isTaskCheckedIn,
   matchesDueDateBucket,
   sortTasks,
@@ -82,6 +84,11 @@ interface TasksModuleProps {
   onOpenLead?: (leadId: string) => void;
   unsyncedActivityCount?: number;
   onSyncActivitiesToTasks?: () => Promise<void>;
+  isCrmAdmin?: boolean;
+  autoOpenCreateTask?: boolean;
+  onClearAutoOpenCreateTask?: () => void;
+  focusTaskRequest?: { taskId: string; mode: 'view' | 'edit' } | null;
+  onClearFocusTaskRequest?: () => void;
 }
 
 const PRIORITY_BADGE: Record<TaskPriority, string> = {
@@ -122,10 +129,14 @@ export function TasksModule({
   onOpenLead,
   unsyncedActivityCount = 0,
   onSyncActivitiesToTasks,
+  isCrmAdmin = false,
+  autoOpenCreateTask = false,
+  onClearAutoOpenCreateTask,
+  focusTaskRequest = null,
+  onClearFocusTaskRequest,
 }: TasksModuleProps) {
   const { t } = useLanguage();
-  const canEdit = accessLevel === 'edit' || accessLevel === 'admin';
-  const canAdmin = accessLevel === 'admin';
+  const canEdit = isCrmAdmin || accessLevel === 'edit' || accessLevel === 'admin';
   const [syncingActivities, setSyncingActivities] = useState(false);
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -145,6 +156,7 @@ export function TasksModule({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AgencyTask | null>(null);
+  const [viewingTask, setViewingTask] = useState<AgencyTask | null>(null);
   const [historyTask, setHistoryTask] = useState<AgencyTask | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -388,6 +400,47 @@ export function TasksModule({
     });
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (!autoOpenCreateTask || !canEdit) return;
+    openCreate('todo');
+    onClearAutoOpenCreateTask?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpenCreateTask, canEdit]);
+
+  useEffect(() => {
+    if (!focusTaskRequest) return;
+    const match = tasks.find((tk) => tk.id === focusTaskRequest.taskId);
+    if (!match) return;
+    if (focusTaskRequest.mode === 'edit') {
+      const perms = getTaskPermissionsForCaller(match, {
+        uid: currentUserUid,
+        isCrmAdmin,
+        accessLevel,
+      });
+      if (perms.canEdit) {
+        openEdit(match);
+      } else {
+        setViewingTask(match);
+      }
+    } else {
+      setViewingTask(match);
+    }
+    onClearFocusTaskRequest?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTaskRequest, tasks]);
+
+  useEffect(() => {
+    if (!viewingTask) return;
+    const updated = tasks.find((tk) => tk.id === viewingTask.id);
+    if (!updated) {
+      setViewingTask(null);
+      return;
+    }
+    if (updated !== viewingTask) {
+      setViewingTask(updated);
+    }
+  }, [tasks, viewingTask]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -947,7 +1000,11 @@ export function TasksModule({
                         ? projectMap.get(task.linkedProjectId)
                         : undefined;
                       const lead = task.linkedLeadId ? leadMap.get(task.linkedLeadId) : undefined;
-                      const isCreator = task.ownerId === currentUserUid;
+                      const perms = getTaskPermissionsForCaller(task, {
+                        uid: currentUserUid,
+                        isCrmAdmin,
+                        accessLevel,
+                      });
 
                       return (
                         <article
@@ -980,12 +1037,25 @@ export function TasksModule({
                                   </span>
                                 )}
                               </div>
-                              <h3 className="text-sm font-semibold text-[#0A0A0A] leading-snug">
+                              <button
+                                type="button"
+                                onClick={() => setViewingTask(task)}
+                                className="text-sm font-semibold text-[#0A0A0A] leading-snug text-left hover:underline block max-w-full"
+                              >
                                 {task.title}
-                              </h3>
+                              </button>
                             </div>
 
                             <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setViewingTask(task)}
+                                title="View task details"
+                                aria-label={`View ${task.title}`}
+                                className="p-1 text-[#666666] hover:text-[#0A0A0A] rounded hover:bg-[#F7F7F5]"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => setHistoryTask(task)}
@@ -994,21 +1064,23 @@ export function TasksModule({
                               >
                                 <History className="w-3.5 h-3.5" />
                               </button>
-                              {canEdit && (
+                              {perms.canEdit && (
                                 <button
                                   type="button"
                                   onClick={() => openEdit(task)}
                                   title="Edit task"
+                                  aria-label={`Edit ${task.title}`}
                                   className="p-1 text-[#666666] hover:text-[#0A0A0A] rounded hover:bg-[#F7F7F5]"
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              {canAdmin && isCreator && (
+                              {perms.canDelete && (
                                 <button
                                   type="button"
                                   onClick={() => onDeleteTask(task)}
                                   title="Delete task"
+                                  aria-label={`Delete ${task.title}`}
                                   className="p-1 text-[#666666] hover:text-[#B91C1C] rounded hover:bg-[#FEF2F2]"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -1094,7 +1166,7 @@ export function TasksModule({
                           <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F0F1F4]">
                             {renderCheckInButton(task, true)}
 
-                            {canEdit ? (
+                            {perms.canEdit ? (
                               <select
                                 aria-label={`Change status for ${task.title}`}
                                 value={task.status}
@@ -1153,7 +1225,11 @@ export function TasksModule({
                   const project = task.linkedProjectId
                     ? projectMap.get(task.linkedProjectId)
                     : undefined;
-                  const isCreator = task.ownerId === currentUserUid;
+                  const perms = getTaskPermissionsForCaller(task, {
+                    uid: currentUserUid,
+                    isCrmAdmin,
+                    accessLevel,
+                  });
 
                   return (
                     <tr
@@ -1176,7 +1252,13 @@ export function TasksModule({
                             </span>
                           )}
                         </div>
-                        <p className="font-semibold text-[#0A0A0A]">{task.title}</p>
+                        <button
+                          type="button"
+                          onClick={() => setViewingTask(task)}
+                          className="font-semibold text-[#0A0A0A] text-left hover:underline"
+                        >
+                          {task.title}
+                        </button>
                         {project && (
                           <p className="text-[11px] text-[#666666] mt-0.5">{project.name}</p>
                         )}
@@ -1195,7 +1277,7 @@ export function TasksModule({
                       </td>
 
                       <td className="py-3 px-3 whitespace-nowrap">
-                        {canEdit ? (
+                        {perms.canEdit ? (
                           <select
                             aria-label={`Status for ${task.title}`}
                             value={task.status}
@@ -1247,27 +1329,38 @@ export function TasksModule({
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => setViewingTask(task)}
+                            title="View task details"
+                            aria-label={`View ${task.title}`}
+                            className="p-1.5 text-[#525866] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE]"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setHistoryTask(task)}
                             title="Session history"
                             className="p-1.5 text-[#525866] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE]"
                           >
                             <History className="w-3.5 h-3.5" />
                           </button>
-                          {canEdit && (
+                          {perms.canEdit && (
                             <button
                               type="button"
                               onClick={() => openEdit(task)}
                               title="Edit task"
+                              aria-label={`Edit ${task.title}`}
                               className="p-1.5 text-[#525866] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE]"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {canAdmin && isCreator && (
+                          {perms.canDelete && (
                             <button
                               type="button"
                               onClick={() => onDeleteTask(task)}
                               title="Delete task"
+                              aria-label={`Delete ${task.title}`}
                               className="p-1.5 text-[#525866] hover:text-[#B91C1C] rounded hover:bg-[#FEF2F2]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1528,26 +1621,286 @@ export function TasksModule({
                 </label>
               )}
 
-              <div className="pt-3 border-t border-[#E5E5E2] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md disabled:opacity-50"
-                >
-                  {saving ? 'Saving...' : editing ? 'Save changes' : 'Create task'}
-                </button>
+              <div className="pt-3 border-t border-[#E5E5E2] flex items-center justify-between gap-2">
+                <div>
+                  {editing &&
+                    getTaskPermissionsForCaller(editing, {
+                      uid: currentUserUid,
+                      isCrmAdmin,
+                      accessLevel,
+                    }).canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = editing;
+                          setModalOpen(false);
+                          onDeleteTask(target);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#B91C1C] bg-[#FEF2F2] hover:bg-[#FEE2E2] rounded-md"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete task
+                      </button>
+                    )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-4 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md disabled:opacity-50"
+                  >
+                    {saving ? 'Saving...' : editing ? 'Save changes' : 'Create task'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* TASK DETAIL (READ) MODAL */}
+      {viewingTask && (() => {
+        const perms = getTaskPermissionsForCaller(viewingTask, {
+          uid: currentUserUid,
+          isCrmAdmin,
+          accessLevel,
+        });
+        const live = isTaskCheckedIn(viewingTask);
+        const elapsed = getTaskElapsedSeconds(viewingTask, nowMs);
+        const overdue =
+          viewingTask.status !== 'done' &&
+          Boolean(viewingTask.dueDate && viewingTask.dueDate < todayIso);
+        const project = viewingTask.linkedProjectId
+          ? projectMap.get(viewingTask.linkedProjectId)
+          : undefined;
+        const lead = viewingTask.linkedLeadId ? leadMap.get(viewingTask.linkedLeadId) : undefined;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0A]/55 p-4">
+            <div className="bg-white border border-[#E5E5E2] rounded-lg shadow-xl w-full max-w-xl max-h-[90vh] flex flex-col">
+              <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide rounded ${
+                        PRIORITY_BADGE[viewingTask.priority]
+                      }`}
+                    >
+                      {viewingTask.priority}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide rounded ${
+                        STATUS_BADGE[viewingTask.status]
+                      }`}
+                    >
+                      {TASK_STATUS_META.find((s) => s.id === viewingTask.status)?.label ?? viewingTask.status}
+                    </span>
+                    <span className="text-[10px] font-medium text-[#525866] bg-[#F2F2EE] px-2 py-0.5 rounded">
+                      {viewingTask.category}
+                    </span>
+                    {viewingTask.businessUnit && (
+                      <span className="text-[10px] font-mono font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] px-2 py-0.5 rounded">
+                        {viewingTask.businessUnit}
+                      </span>
+                    )}
+                    {viewingTask.linkedActivityId && (
+                      <span className="text-[10px] font-semibold text-[#15803D] bg-[#DCFCE7] px-2 py-0.5 rounded">
+                        {t('myday.badge.activity')}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="text-base font-semibold text-[#0A0A0A] leading-snug">
+                    {viewingTask.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingTask(null)}
+                  className="p-1 text-[#666666] hover:text-[#0A0A0A] rounded hover:bg-[#F2F2EE] shrink-0"
+                  aria-label="Close task details"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-[#666666] mb-1">
+                    Description
+                  </p>
+                  <p className="text-xs text-[#344054] whitespace-pre-wrap leading-relaxed bg-[#F7F7F5] border border-[#E5E5E2] rounded-md p-3">
+                    {viewingTask.description?.trim() || 'No description added yet.'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="bg-[#F7F7F5] rounded-md p-3">
+                    <p className="text-[10px] font-semibold uppercase text-[#666666]">Assignee</p>
+                    <p className="font-semibold text-[#0A0A0A] mt-1 truncate">
+                      {viewingTask.assignedToName || 'Unassigned'}
+                    </p>
+                    {viewingTask.assignedToEmail && (
+                      <p className="text-[10px] text-[#666666] truncate">
+                        {viewingTask.assignedToEmail}
+                      </p>
+                    )}
+                  </div>
+                  <div className="bg-[#F7F7F5] rounded-md p-3">
+                    <p className="text-[10px] font-semibold uppercase text-[#666666]">Due Date</p>
+                    <p
+                      className={`font-mono font-semibold mt-1 tabular-nums ${
+                        overdue ? 'text-[#B91C1C]' : 'text-[#0A0A0A]'
+                      }`}
+                    >
+                      {viewingTask.dueDate || '—'}
+                    </p>
+                    {overdue && (
+                      <p className="text-[10px] font-semibold text-[#B91C1C]">Overdue</p>
+                    )}
+                  </div>
+                  <div className="bg-[#F7F7F5] rounded-md p-3">
+                    <p className="text-[10px] font-semibold uppercase text-[#666666]">Team</p>
+                    <p className="font-semibold text-[#0A0A0A] mt-1">
+                      {viewingTask.functionalTeam
+                        ? getFunctionalTeamMeta(viewingTask.functionalTeam).shortLabel
+                        : 'General'}
+                    </p>
+                  </div>
+                  <div className="bg-[#F7F7F5] rounded-md p-3">
+                    <p className="text-[10px] font-semibold uppercase text-[#666666]">
+                      Time Logged
+                    </p>
+                    <p className="font-mono font-bold text-[#0A0A0A] mt-1 tabular-nums">
+                      {formatDurationSeconds(elapsed)}
+                    </p>
+                  </div>
+                  <div className="bg-[#F7F7F5] rounded-md p-3">
+                    <p className="text-[10px] font-semibold uppercase text-[#666666]">Estimate</p>
+                    <p className="font-mono font-semibold text-[#0A0A0A] mt-1 tabular-nums">
+                      {viewingTask.estimatedHours
+                        ? formatHoursCompact(viewingTask.estimatedHours)
+                        : '—'}
+                    </p>
+                  </div>
+                  <div className="bg-[#F7F7F5] rounded-md p-3">
+                    <p className="text-[10px] font-semibold uppercase text-[#666666]">Sessions</p>
+                    <p className="font-mono font-semibold text-[#0A0A0A] mt-1 tabular-nums">
+                      {viewingTask.sessionCount ?? 0} {live ? '· Live' : ''}
+                    </p>
+                  </div>
+                </div>
+
+                {(project || lead) && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {project && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#F7F7F5] border border-[#E5E5E2] text-[#0A0A0A]">
+                        <Briefcase className="w-3.5 h-3.5 text-[#666666]" />
+                        {project.name}
+                      </span>
+                    )}
+                    {lead && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewingTask(null);
+                          onOpenLead?.(lead.id);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#FFF8D6] border border-[#FECD04]/60 text-[#0A0A0A] hover:bg-[#FECD04]/30"
+                      >
+                        {lead.company} — {lead.title}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F1F4]">
+                  {renderCheckInButton(viewingTask, false)}
+                  {perms.canEdit && (
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="detail-task-status" className="text-[11px] text-[#666666]">
+                        Status
+                      </label>
+                      <select
+                        id="detail-task-status"
+                        value={viewingTask.status}
+                        onChange={(e) =>
+                          void onUpdateStatus(viewingTask.id, e.target.value as TaskStatus)
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-[#F7F7F5] border border-[#E5E5E2] rounded text-[#0A0A0A]"
+                      >
+                        <option value="todo">To Do</option>
+                        <option value="in_progress">In Progress</option>
+                        <option value="done">Done</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-[#E5E5E2] flex flex-wrap items-center justify-between gap-2 bg-[#FAFAFA] rounded-b-lg">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewingTask;
+                      setViewingTask(null);
+                      setHistoryTask(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#525866] bg-white border border-[#E5E5E2] hover:bg-[#F2F2EE] rounded-md"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    History
+                  </button>
+                  {perms.canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewingTask;
+                        setViewingTask(null);
+                        onDeleteTask(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#B91C1C] bg-[#FEF2F2] hover:bg-[#FEE2E2] rounded-md"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setViewingTask(null)}
+                    className="px-3 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A]"
+                  >
+                    Close
+                  </button>
+                  {perms.canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewingTask;
+                        setViewingTask(null);
+                        openEdit(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      Edit task
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* CHECK-IN / CHECK-OUT SESSION HISTORY MODAL */}
       {historyTask && (

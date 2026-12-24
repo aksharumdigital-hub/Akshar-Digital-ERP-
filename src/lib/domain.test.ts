@@ -69,7 +69,11 @@ import {
   isCrmAdminSyncedForCaller,
   isEntireScreenDisplaySurface,
   isTaskCheckedIn,
+  getTaskPermissionsForCaller,
+  isTeamMemberVisibleToCaller,
   isTerminalInvoiceStatus,
+  isWorkforceAdminSyncedForCaller,
+  filterOwnedOrSharedRecords,
   LEAD_ACTIVITIES,
   mapActivityStatusToTaskStatus,
   mapTaskStatusToActivityStatus,
@@ -102,6 +106,9 @@ import {
   summarizeEmployeeScreenshots,
   collectUniqueSortedOptions,
   compareDateStrings,
+  isActivityForMyDayUser,
+  isLeadForMyDayUser,
+  isTaskForMyDayUser,
   matchesDueDateBucket,
   sortActivities,
   sortLeads,
@@ -2755,4 +2762,321 @@ test('sortLeads, sortActivities, sortProjects, and sortTasks sort dynamically in
   assert.deepEqual(sortTasks(tasks, 'title', 'asc', 5000, false).map((t) => t.id), ['t2', 't1']);
   assert.deepEqual(sortTasks(tasks, 'loggedTime', 'desc', 5000, false).map((t) => t.id), ['t1', 't2']);
 });
+
+test('My Day strictly scopes leads, activities, tasks, deadlines, and hours to target user unless scopeMode is all', () => {
+  const leads: Lead[] = [
+    makeLead({ id: 'l-u1', ownerId: 'u1', assignedToUid: 'u1', dateCreated: '2026-12-24', expectedCloseDate: '2026-12-24', expectedRevenue: 10000, stage: 'proposal' }),
+    makeLead({ id: 'l-u2', ownerId: 'u2', assignedToUid: 'u2', dateCreated: '2026-12-24', expectedCloseDate: '2026-12-24', expectedRevenue: 25000, stage: 'negotiation' }),
+    makeLead({ id: 'l-created-by-u1-assigned-u2', ownerId: 'u1', assignedToUid: 'u2', dateCreated: '2026-12-24', expectedCloseDate: '2026-12-24', expectedRevenue: 5000, stage: 'new' }),
+  ];
+
+  assert.equal(isLeadForMyDayUser(leads[0], 'u1', 'm1', 'assigned'), true);
+  assert.equal(isLeadForMyDayUser(leads[1], 'u1', 'm1', 'assigned'), false);
+  // Lead created by u1 but assigned to u2 shows in u1's created_or_assigned, NOT u1's assigned deadlines
+  assert.equal(isLeadForMyDayUser(leads[2], 'u1', 'm1', 'created_or_assigned'), true);
+  assert.equal(isLeadForMyDayUser(leads[2], 'u1', 'm1', 'assigned'), false);
+
+  const activities = [
+    { id: 'a-u1', leadId: 'l-u1', company: 'C1', title: 'U1 Call', activityType: 'call', status: 'todo' as const, assignedToUid: 'u1', assignedToName: 'Akshar', ownerId: 'u1', dueDate: '2026-12-24', timerStartedAtMs: null, accumulatedSeconds: 0 },
+    { id: 'a-u2-run', leadId: 'l-u2', company: 'C2', title: 'U2 Live Call', activityType: 'call', status: 'in_progress' as const, assignedToUid: 'u2', assignedToName: 'Riddhi', ownerId: 'u2', dueDate: '2026-12-24', timerStartedAtMs: 1000, accumulatedSeconds: 60 },
+  ];
+  assert.equal(isActivityForMyDayUser(activities[0], 'u1', 'm1'), true);
+  assert.equal(isActivityForMyDayUser(activities[1], 'u1', 'm1'), false);
+
+  const tasks: AgencyTask[] = [
+    {
+      id: 't-u1',
+      title: 'U1 Design',
+      description: '',
+      dueDate: '2026-12-24',
+      priority: 'medium',
+      status: 'todo',
+      linkedLeadId: '',
+      linkedOrderId: '',
+      linkedProjectId: '',
+      assignedToUid: 'u1',
+      assignedToName: 'Akshar',
+      assignedToEmail: '',
+      estimatedHours: 2,
+      checkedInAtMs: null,
+      checkedInByUid: '',
+      checkedInByName: '',
+      accumulatedSeconds: 0,
+      sessionCount: 0,
+      lastCheckInTime: '',
+      lastCheckOutTime: '',
+      category: 'Design',
+      businessUnit: 'ADCA',
+      functionalTeam: 'design',
+      ownerId: 'u1',
+    },
+    {
+      id: 't-u2',
+      title: 'U2 Reel',
+      description: '',
+      dueDate: '2026-12-24',
+      priority: 'high',
+      status: 'in_progress',
+      linkedLeadId: '',
+      linkedOrderId: '',
+      linkedProjectId: '',
+      assignedToUid: 'u2',
+      assignedToName: 'Riddhi',
+      assignedToEmail: '',
+      estimatedHours: 3,
+      checkedInAtMs: 2000,
+      checkedInByUid: 'u2',
+      checkedInByName: 'Riddhi',
+      accumulatedSeconds: 120,
+      sessionCount: 1,
+      lastCheckInTime: '10:00',
+      lastCheckOutTime: '',
+      category: 'Video',
+      businessUnit: 'ADCA',
+      functionalTeam: 'video',
+      ownerId: 'u2',
+    },
+  ];
+  assert.equal(isTaskForMyDayUser(tasks[0], 'u1', 'm1'), true);
+  assert.equal(isTaskForMyDayUser(tasks[1], 'u1', 'm1'), false);
+
+  const attendance: AttendanceRecord[] = [
+    { id: 'at1', memberId: 'm1', memberUserId: 'u1', memberName: 'Akshar', functionalTeam: 'founding', businessUnit: 'ADCA', date: '2026-12-24', status: 'present', checkIn: '09:30', checkOut: '', hoursWorked: 4, notes: '', ownerId: 'u1' },
+    { id: 'at2', memberId: 'm2', memberUserId: 'u2', memberName: 'Riddhi', functionalTeam: 'sales', businessUnit: 'ADCA', date: '2026-12-24', status: 'present', checkIn: '10:00', checkOut: '', hoursWorked: 6, notes: '', ownerId: 'u2' },
+  ];
+  const timesheets = [
+    { id: 'ts1', userId: 'u1', memberId: 'm1', date: '2026-12-24', source: 'shift' as const, workMode: 'office' as const, checkInTime: '09:30', checkOutTime: '', hours: 4, status: 'open' as const },
+    { id: 'ts2', userId: 'u2', memberId: 'm2', date: '2026-12-24', source: 'shift' as const, workMode: 'remote' as const, checkInTime: '10:00', checkOutTime: '', hours: 6, status: 'open' as const },
+  ];
+
+  // Default user mode: u1 sees ONLY u1's data (u2's running activity & task excluded!)
+  const u1Snap = getMyDaySnapshot({
+    leads,
+    activities,
+    attendance,
+    timesheets,
+    currentUserUid: 'u1',
+    linkedMemberId: 'm1',
+    weeklyCapacityHours: 40,
+    todayIso: '2026-12-24',
+  });
+  assert.equal(u1Snap.totalWorkedHoursToday, 4);
+  assert.deepEqual(u1Snap.todayTasks.map((a) => a.id), ['a-u1']);
+  assert.deepEqual(u1Snap.todayLeadsCreated.map((l) => l.id).sort(), ['l-created-by-u1-assigned-u2', 'l-u1']);
+  assert.deepEqual(u1Snap.todayDeadlines.map((d) => d.id).sort(), ['act-a-u1', 'deal-l-u1']);
+
+  const u1Unified = buildUnifiedMyDayItems({
+    activities,
+    tasks,
+    leads,
+    currentUserUid: 'u1',
+    linkedMemberId: 'm1',
+    todayIso: '2026-12-24',
+    nowMs: 5000,
+  });
+  assert.deepEqual(u1Unified.items.map((i) => i.key).sort(), ['act:a-u1', 'task:t-u1']);
+
+  // Admin All Users mode: sees everyone combined
+  const allSnap = getMyDaySnapshot({
+    leads,
+    activities,
+    attendance,
+    timesheets,
+    currentUserUid: '',
+    weeklyCapacityHours: 80,
+    todayIso: '2026-12-24',
+    scopeMode: 'all',
+  });
+  assert.equal(allSnap.todayAttendance, null);
+  assert.equal(allSnap.totalWorkedHoursToday, 10);
+  assert.equal(allSnap.todayTasks.length, 2);
+  assert.equal(allSnap.todayLeadsCreated.length, 3);
+  assert.equal(allSnap.todayDeadlines.length, 5);
+
+  const allUnified = buildUnifiedMyDayItems({
+    activities,
+    tasks,
+    leads,
+    currentUserUid: '',
+    scopeMode: 'all',
+    todayIso: '2026-12-24',
+    nowMs: 5000,
+  });
+  assert.equal(allUnified.totalCount, 4);
+});
+
+test('isWorkforceAdminSyncedForCaller, isTeamMemberVisibleToCaller, and filterOwnedOrSharedRecords enforce strict isolation', () => {
+  const members = [
+    {
+      id: 'm1',
+      active: true,
+      linkedUserId: 'u-hr',
+      ownerId: 'admin-1',
+      email: 'hr@akshar.test',
+      permissions: { workforce: 'admin' as const, crm: 'edit' as const },
+    },
+    {
+      id: 'm2',
+      active: true,
+      linkedUserId: 'u-staff',
+      ownerId: 'admin-1',
+      email: 'staff@akshar.test',
+      permissions: { workforce: 'view' as const, crm: 'edit' as const },
+    },
+    {
+      id: 'm3',
+      active: false,
+      linkedUserId: 'u-inactive-hr',
+      ownerId: 'admin-1',
+      email: 'oldhr@akshar.test',
+      permissions: { workforce: 'admin' as const },
+    },
+  ];
+
+  // Primary admin always passes
+  assert.equal(
+    isWorkforceAdminSyncedForCaller({
+      userEmail: PRIMARY_ADMIN_EMAIL,
+      userUid: 'any-uid',
+      members,
+    }),
+    true
+  );
+  // Active linked workforce admin passes
+  assert.equal(
+    isWorkforceAdminSyncedForCaller({
+      userEmail: 'hr@akshar.test',
+      userUid: 'u-hr',
+      userMemberId: 'm1',
+      members,
+    }),
+    true
+  );
+  // Standard user and inactive workforce admin do not pass
+  assert.equal(
+    isWorkforceAdminSyncedForCaller({
+      userEmail: 'staff@akshar.test',
+      userUid: 'u-staff',
+      userMemberId: 'm2',
+      members,
+    }),
+    false
+  );
+  assert.equal(
+    isWorkforceAdminSyncedForCaller({
+      userEmail: 'oldhr@akshar.test',
+      userUid: 'u-inactive-hr',
+      userMemberId: 'm3',
+      members,
+    }),
+    false
+  );
+
+  // Team member visibility: staff sees only own linked/owned/matching-email profile
+  assert.equal(
+    isTeamMemberVisibleToCaller(members[1], {
+      uid: 'u-staff',
+      email: 'staff@akshar.test',
+      isAdmin: false,
+    }),
+    true
+  );
+  assert.equal(
+    isTeamMemberVisibleToCaller(members[0], {
+      uid: 'u-staff',
+      email: 'staff@akshar.test',
+      isAdmin: false,
+    }),
+    false
+  );
+  assert.equal(
+    isTeamMemberVisibleToCaller(
+      { ownerId: 'admin-1', linkedUserId: '', email: 'Staff@Akshar.test' },
+      { uid: 'u-staff', email: 'staff@akshar.test', isAdmin: false }
+    ),
+    true
+  );
+  assert.equal(
+    isTeamMemberVisibleToCaller(members[0], {
+      uid: 'u-staff',
+      email: 'staff@akshar.test',
+      isAdmin: true,
+    }),
+    true
+  );
+
+  // Generic owner/shared filtering
+  const records = [
+    { id: 'r1', ownerId: 'u1', assignedToUid: 'u1' },
+    { id: 'r2', ownerId: 'u2', assignedToUid: 'u1' },
+    { id: 'r3', ownerId: 'u2', assignedToUid: 'u2' },
+  ];
+  assert.deepEqual(
+    filterOwnedOrSharedRecords(
+      records,
+      { uid: 'u1', isAdmin: false },
+      (r, uid) => r.assignedToUid === uid
+    ).map((r) => r.id),
+    ['r1', 'r2']
+  );
+  assert.deepEqual(
+    filterOwnedOrSharedRecords(records, { uid: 'u1', isAdmin: false }).map((r) => r.id),
+    ['r1']
+  );
+  assert.deepEqual(
+    filterOwnedOrSharedRecords(records, { uid: 'u1', isAdmin: true }).map((r) => r.id),
+    ['r1', 'r2', 'r3']
+  );
+  assert.deepEqual(
+    filterOwnedOrSharedRecords(records, { uid: '', isAdmin: false }),
+    []
+  );
+});
+
+test('getTaskPermissionsForCaller mirrors Firestore task CRUD permissions across roles', () => {
+  const task = {
+    ownerId: 'u-creator',
+    assignedToUid: 'u-assignee',
+    checkedInByUid: 'u-checkedin',
+  };
+
+  // Standard edit-level creator can view, edit, and delete their own task
+  assert.deepEqual(
+    getTaskPermissionsForCaller(task, { uid: 'u-creator', accessLevel: 'edit' }),
+    { canView: true, canEdit: true, canDelete: true }
+  );
+
+  // View-only creator can view, not edit or delete
+  assert.deepEqual(
+    getTaskPermissionsForCaller(task, { uid: 'u-creator', accessLevel: 'view' }),
+    { canView: true, canEdit: false, canDelete: false }
+  );
+
+  // Assignee can view and edit, not delete someone else's task
+  assert.deepEqual(
+    getTaskPermissionsForCaller(task, { uid: 'u-assignee', accessLevel: 'edit' }),
+    { canView: true, canEdit: true, canDelete: false }
+  );
+
+  // Checked-in user can view and edit, not delete
+  assert.deepEqual(
+    getTaskPermissionsForCaller(task, { uid: 'u-checkedin', accessLevel: 'edit' }),
+    { canView: true, canEdit: true, canDelete: false }
+  );
+
+  // Unrelated non-admin has no access
+  assert.deepEqual(
+    getTaskPermissionsForCaller(task, { uid: 'u-other', accessLevel: 'edit' }),
+    { canView: false, canEdit: false, canDelete: false }
+  );
+
+  // CRM admin has full CRUD on any task regardless of owner or accessLevel
+  assert.deepEqual(
+    getTaskPermissionsForCaller(task, { uid: 'u-admin', isCrmAdmin: true, accessLevel: 'view' }),
+    { canView: true, canEdit: true, canDelete: true }
+  );
+});
+
+
+
 

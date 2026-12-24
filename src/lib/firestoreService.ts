@@ -172,6 +172,111 @@ export function subscribeOwnerOrShared<T extends { id: string }>(
 }
 
 /**
+ * Subscribe to records where user matches ownerId OR any secondary UID field.
+ * Merges simple single-field equality queries so no composite index is needed.
+ */
+export function subscribeOwnerOrSharedFields<T extends { id: string }>(
+  collectionName: string,
+  userId: string,
+  sharedFields: string[],
+  onData: (items: T[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 80
+): Unsubscribe {
+  const buckets = new Map<string, T[]>();
+  const fields = ['ownerId', ...sharedFields.filter((f) => f && f !== 'ownerId')];
+
+  const emitMerged = () => {
+    const map = new Map<string, T>();
+    for (const rows of buckets.values()) {
+      for (const r of rows) map.set(r.id, r);
+    }
+    onData(Array.from(map.values()));
+  };
+
+  const handleErr = (error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, collectionName);
+    } catch (wrapped) {
+      onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  };
+
+  const unsubs = fields.map((field) =>
+    onSnapshot(
+      query(collection(db, collectionName), where(field, '==', userId), limit(maxDocs)),
+      (snapshot) => {
+        buckets.set(
+          field,
+          snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T)
+        );
+        emitMerged();
+      },
+      handleErr
+    )
+  );
+
+  return () => {
+    for (const unsub of unsubs) unsub();
+  };
+}
+
+/**
+ * Subscribe only to teamMember records belonging to the caller (ownerId, linkedUserId, or matching lowercase email).
+ */
+export function subscribeOwnTeamMembers(
+  userId: string,
+  email: string,
+  onData: (items: TeamMember[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 40
+): Unsubscribe {
+  const emailLower = email.trim().toLowerCase();
+  const buckets = new Map<string, TeamMember[]>();
+  const filters: { key: string; field: string; value: string }[] = [
+    { key: 'ownerId', field: 'ownerId', value: userId },
+    { key: 'linkedUserId', field: 'linkedUserId', value: userId },
+  ];
+  if (emailLower) {
+    filters.push({ key: 'email', field: 'email', value: emailLower });
+  }
+
+  const emitMerged = () => {
+    const map = new Map<string, TeamMember>();
+    for (const rows of buckets.values()) {
+      for (const r of rows) map.set(r.id, r);
+    }
+    onData(Array.from(map.values()));
+  };
+
+  const handleErr = (error: unknown) => {
+    try {
+      handleFirestoreError(error, OperationType.LIST, 'teamMembers');
+    } catch (wrapped) {
+      onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  };
+
+  const unsubs = filters.map((f) =>
+    onSnapshot(
+      query(collection(db, 'teamMembers'), where(f.field, '==', f.value), limit(maxDocs)),
+      (snapshot) => {
+        buckets.set(
+          f.key,
+          snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeamMember, 'id'>) }) as TeamMember)
+        );
+        emitMerged();
+      },
+      handleErr
+    )
+  );
+
+  return () => {
+    for (const unsub of unsubs) unsub();
+  };
+}
+
+/**
  * Subscribe to workspace-wide admin_event notifications (admins only per firestore.rules).
  */
 export function subscribeAdminNotifications(
@@ -250,20 +355,40 @@ export async function syncUserToWorkforce(user: User): Promise<string> {
   let memberId = '';
 
   try {
-    // 1. Scan teamMembers for linkedUserId or case-insensitive email matches.
+    // 1. Query only teamMembers the caller is allowed to read (linkedUserId, ownerId, matching email).
     // Prefer an active CRM Admin record if duplicate profiles exist for the same person.
-    const dirSnap = await getDocs(query(collection(db, 'teamMembers'), limit(200)));
-    const candidateMembers = dirSnap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        email: typeof d?.email === 'string' ? d.email : '',
-        active: Boolean(d?.active),
-        linkedUserId: typeof d?.linkedUserId === 'string' ? d.linkedUserId : '',
-        permissions: d?.permissions,
-        ownerId: typeof d?.ownerId === 'string' ? d.ownerId : '',
-      };
-    });
+    const querySnaps = await Promise.all([
+      getDocs(query(collection(db, 'teamMembers'), where('linkedUserId', '==', user.uid), limit(25))),
+      getDocs(query(collection(db, 'teamMembers'), where('ownerId', '==', user.uid), limit(25))),
+      ...(email
+        ? [getDocs(query(collection(db, 'teamMembers'), where('email', '==', email), limit(25)))]
+        : []),
+    ]);
+    const memberMap = new Map<
+      string,
+      {
+        id: string;
+        email: string;
+        active: boolean;
+        linkedUserId: string;
+        permissions: TeamMember['permissions'];
+        ownerId: string;
+      }
+    >();
+    for (const snap of querySnaps) {
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data();
+        memberMap.set(docSnap.id, {
+          id: docSnap.id,
+          email: typeof d?.email === 'string' ? d.email : '',
+          active: Boolean(d?.active),
+          linkedUserId: typeof d?.linkedUserId === 'string' ? d.linkedUserId : '',
+          permissions: d?.permissions,
+          ownerId: typeof d?.ownerId === 'string' ? d.ownerId : '',
+        });
+      }
+    }
+    const candidateMembers = Array.from(memberMap.values());
     const matchedDoc = selectBestTeamMemberForUser(candidateMembers, user.uid, email);
     if (matchedDoc) {
       memberId = matchedDoc.id;
@@ -657,6 +782,7 @@ export async function createTeamMember(
     const { permissions, departments, ...rest } = data;
     const payload = {
       ...rest,
+      email: (data.email || '').trim().toLowerCase(),
       ...(departments !== undefined ? { departments } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
       linkedUserId: data.linkedUserId ?? '',
@@ -680,6 +806,7 @@ export async function updateTeamMember(
     const trimmedLinkedUid = (data.linkedUserId ?? '').trim();
     const payload = {
       ...rest,
+      email: (data.email || '').trim().toLowerCase(),
       ...(departments !== undefined ? { departments } : {}),
       ...(permissions !== undefined ? { permissions } : {}),
       linkedUserId: trimmedLinkedUid,

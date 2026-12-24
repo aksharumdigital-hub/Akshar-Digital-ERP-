@@ -193,7 +193,6 @@ service cloud.firestore {
         && data.driveFileId is string && data.driveFileId.size() <= 160
         && data.notes is string && data.notes.size() <= 2000
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -262,7 +261,6 @@ service cloud.firestore {
         && data.enabled is bool
         && data.runCount is number && data.runCount >= 0 && data.runCount <= 1000000
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -451,7 +449,6 @@ service cloud.firestore {
         && data.status is string && data.status in ['active', 'prospect', 'inactive']
         && data.notes is string && data.notes.size() <= 1500
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -513,7 +510,6 @@ service cloud.firestore {
         && isOptionalBusinessUnit(data)
         && data.notes is string && data.notes.size() <= 1500
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -539,7 +535,6 @@ service cloud.firestore {
         && isOptionalBusinessUnit(data)
         && data.notes is string && data.notes.size() <= 1000
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -626,7 +621,6 @@ service cloud.firestore {
         && data.status is string && data.status in ['pending', 'approved', 'rejected', 'revision_requested']
         && data.notes is string && data.notes.size() <= 1500
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1041,17 +1035,22 @@ service cloud.firestore {
     }
 
     match /salesOrders/{orderId} {
-      allow get: if isVerified() && isValidId(orderId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(orderId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(orderId)
         && isValidSalesOrder(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(orderId)
         && isValidSalesOrder(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1065,12 +1064,24 @@ service cloud.firestore {
             'validUntil', 'driveFileId', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(orderId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(orderId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /tasks/{taskId} {
-      allow get: if isVerified() && isValidId(taskId);
-      allow list: if isVerified();
+      allow get: if isVerified() && isValidId(taskId) && (
+        existing().ownerId == request.auth.uid
+        || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+        || ('checkedInByUid' in existing() && existing().checkedInByUid == request.auth.uid)
+        || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
+        || ('checkedInByUid' in resource.data && resource.data.checkedInByUid == request.auth.uid)
+        || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(taskId)
         && isValidTask(incoming())
@@ -1084,7 +1095,6 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid
           || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
           || ('checkedInByUid' in existing() && existing().checkedInByUid == request.auth.uid)
-          || (!('assignedToUid' in existing()) || existing().assignedToUid == '')
           || isCrmAdmin()
         )
         && incoming().ownerId == existing().ownerId
@@ -1111,17 +1121,22 @@ service cloud.firestore {
     }
 
     match /workflows/{workflowId} {
-      allow get: if isVerified() && isValidId(workflowId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(workflowId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(workflowId)
         && isValidWorkflowRule(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(workflowId)
         && isValidWorkflowRule(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1134,12 +1149,18 @@ service cloud.firestore {
             'enabled', 'runCount', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(workflowId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(workflowId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /workflowLogs/{logId} {
-      allow get: if isVerified() && isValidId(logId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(logId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(logId)
         && isValidWorkflowLog(incoming())
@@ -1147,7 +1168,9 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/workflows/$(incoming().workflowId))
         && get(/databases/$(database)/documents/workflows/$(incoming().workflowId)).data.ownerId == request.auth.uid;
       allow update: if false;
-      allow delete: if isVerified() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(logId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /messages/{messageId} {
@@ -1199,17 +1222,22 @@ service cloud.firestore {
     }
 
     match /clients/{clientId} {
-      allow get: if isVerified() && isValidId(clientId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(clientId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(clientId)
         && isValidClient(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(clientId)
         && isValidClient(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1217,12 +1245,22 @@ service cloud.firestore {
           'name', 'primaryContact', 'email', 'phone', 'industry',
           'retainerTier', 'taxId', 'billingAddress', 'status', 'notes', 'updatedAt'
         ]);
-      allow delete: if isVerified() && isValidId(clientId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(clientId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /projects/{projectId} {
-      allow get: if isVerified() && isValidId(projectId);
-      allow list: if isVerified();
+      allow get: if isVerified() && isValidId(projectId) && (
+        existing().ownerId == request.auth.uid
+        || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+        || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
+        || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(projectId)
         && isValidProject(incoming())
@@ -1232,7 +1270,11 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(projectId)
         && isValidProject(incoming())
-        && (existing().ownerId == request.auth.uid || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid))
+        && (
+          existing().ownerId == request.auth.uid
+          || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+          || isCrmAdmin()
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1245,21 +1287,28 @@ service cloud.firestore {
             'hoursLogged', 'progress', 'businessUnit', 'functionalTeam', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(projectId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /invoices/{invoiceId} {
-      allow get: if isVerified() && isValidId(invoiceId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(invoiceId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(invoiceId)
         && isValidInvoice(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(invoiceId)
         && isValidInvoice(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1273,21 +1322,28 @@ service cloud.firestore {
             'amount', 'amountPaid', 'issueDate', 'dueDate', 'driveFileId', 'businessUnit', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(invoiceId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(invoiceId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /expenses/{expenseId} {
-      allow get: if isVerified() && isValidId(expenseId) && existing().ownerId == request.auth.uid;
-      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow get: if isVerified() && isValidId(expenseId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(expenseId)
         && isValidExpense(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(expenseId)
         && isValidExpense(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1298,12 +1354,38 @@ service cloud.firestore {
             'status', 'billable', 'clientName', 'businessUnit', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(expenseId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(expenseId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /teamMembers/{memberId} {
-      allow get: if isVerified() && isValidId(memberId);
-      allow list: if isVerified();
+      allow get: if isVerified() && isValidId(memberId) && (
+        existing().ownerId == request.auth.uid
+        || ('linkedUserId' in existing() && existing().linkedUserId == request.auth.uid)
+        || (
+          request.auth.token.email is string
+          && request.auth.token.email != ''
+          && 'email' in existing()
+          && existing().email is string
+          && existing().email == request.auth.token.email.lower()
+        )
+        || isCrmAdmin()
+        || isWorkforceAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid
+        || ('linkedUserId' in resource.data && resource.data.linkedUserId == request.auth.uid)
+        || (
+          request.auth.token.email is string
+          && request.auth.token.email != ''
+          && 'email' in resource.data
+          && resource.data.email is string
+          && resource.data.email == request.auth.token.email.lower()
+        )
+        || isCrmAdmin()
+        || isWorkforceAdmin()
+      );
       allow create: if isVerified()
         && isValidId(memberId)
         && isValidTeamMember(incoming())
@@ -1361,17 +1443,22 @@ service cloud.firestore {
     }
 
     match /approvals/{approvalId} {
-      allow get: if isVerified() && isValidId(approvalId);
-      allow list: if isVerified();
+      allow get: if isVerified() && isValidId(approvalId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
       allow create: if isVerified()
         && isValidId(approvalId)
         && isValidApproval(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(approvalId)
         && isValidApproval(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -1382,7 +1469,9 @@ service cloud.firestore {
             'amount', 'currency', 'dueDate', 'status', 'notes', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(approvalId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(approvalId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
     }
 
     match /attendance/{recordId} {
@@ -1390,11 +1479,13 @@ service cloud.firestore {
         existing().ownerId == request.auth.uid
         || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
         || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow list: if isVerified() && (
         resource.data.ownerId == request.auth.uid
         || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
         || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow create: if isVerified()
         && isValidId(recordId)
@@ -1409,6 +1500,7 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid
           || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
           || isCrmAdmin()
+          || isWorkforceAdmin()
         )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
@@ -1417,7 +1509,7 @@ service cloud.firestore {
           'status', 'checkIn', 'checkOut', 'hoursWorked', 'workMode', 'calculatedFromShift', 'notes', 'updatedAt'
         ]);
       allow delete: if isVerified() && isValidId(recordId) && (
-        existing().ownerId == request.auth.uid || isCrmAdmin()
+        existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin()
       );
     }
 
@@ -1426,11 +1518,13 @@ service cloud.firestore {
         existing().ownerId == request.auth.uid
         || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
         || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow list: if isVerified() && (
         resource.data.ownerId == request.auth.uid
         || ('memberUserId' in resource.data && resource.data.memberUserId == request.auth.uid)
         || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow create: if isVerified()
         && isValidId(requestId)
@@ -1445,6 +1539,7 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid
           || ('memberUserId' in existing() && existing().memberUserId == request.auth.uid)
           || isCrmAdmin()
+          || isWorkforceAdmin()
         )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
@@ -1455,7 +1550,9 @@ service cloud.firestore {
             'leaveType', 'startDate', 'endDate', 'days', 'status', 'reason', 'updatedAt'
           ])
         );
-      allow delete: if isVerified() && isValidId(requestId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(requestId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin()
+      );
     }
 
     match /users/{uid} {
@@ -1602,10 +1699,16 @@ service cloud.firestore {
 
     match /timesheets/{entryId} {
       allow get: if isVerified() && isValidId(entryId) && (
-        existing().ownerId == request.auth.uid || existing().userId == request.auth.uid || isCrmAdmin()
+        existing().ownerId == request.auth.uid
+        || existing().userId == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || resource.data.userId == request.auth.uid || isCrmAdmin()
+        resource.data.ownerId == request.auth.uid
+        || resource.data.userId == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow create: if isVerified()
         && isValidId(entryId)
@@ -1616,19 +1719,32 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(entryId)
         && isValidTimesheetEntry(incoming())
-        && (existing().ownerId == request.auth.uid || existing().userId == request.auth.uid)
+        && (
+          existing().ownerId == request.auth.uid
+          || existing().userId == request.auth.uid
+          || isCrmAdmin()
+          || isWorkforceAdmin()
+        )
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isVerified() && isValidId(entryId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(entryId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin()
+      );
     }
 
     match /payrollRecords/{recordId} {
       allow get: if isVerified() && isValidId(recordId) && (
-        existing().ownerId == request.auth.uid || existing().employeeUid == request.auth.uid
+        existing().ownerId == request.auth.uid
+        || existing().employeeUid == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || resource.data.employeeUid == request.auth.uid
+        resource.data.ownerId == request.auth.uid
+        || resource.data.employeeUid == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow create: if isVerified()
         && isValidId(recordId)
@@ -1639,11 +1755,13 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(recordId)
         && isValidPayrollRecord(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isVerified() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(recordId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin()
+      );
     }
 
     match /hrHolidays/{holidayId} {
@@ -1658,19 +1776,27 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(holidayId)
         && isValidHrHoliday(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isVerified() && isValidId(holidayId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(holidayId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin()
+      );
     }
 
     match /hrDocuments/{docId} {
       allow get: if isVerified() && isValidId(docId) && (
-        existing().ownerId == request.auth.uid || existing().employeeUid == request.auth.uid
+        existing().ownerId == request.auth.uid
+        || existing().employeeUid == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid || resource.data.employeeUid == request.auth.uid
+        resource.data.ownerId == request.auth.uid
+        || resource.data.employeeUid == request.auth.uid
+        || isCrmAdmin()
+        || isWorkforceAdmin()
       );
       allow create: if isVerified()
         && isValidId(docId)
@@ -1681,11 +1807,13 @@ service cloud.firestore {
       allow update: if isVerified()
         && isValidId(docId)
         && isValidHrDocument(incoming())
-        && existing().ownerId == request.auth.uid
+        && (existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isVerified() && isValidId(docId) && existing().ownerId == request.auth.uid;
+      allow delete: if isVerified() && isValidId(docId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin()
+      );
     }
 
     match /userPreferences/{uid} {

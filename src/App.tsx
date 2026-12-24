@@ -121,6 +121,8 @@ import {
   subscribeCollection,
   subscribeDirectory,
   subscribeOwnerOrShared,
+  subscribeOwnerOrSharedFields,
+  subscribeOwnTeamMembers,
   subscribeUserPreferences,
   syncAllDirectoryLinks,
   syncSelfMemberLink,
@@ -172,6 +174,9 @@ import {
   hasModuleAccess,
   isCrmAdminSyncedForCaller,
   isTaskCheckedIn,
+  isTeamMemberVisibleToCaller,
+  isWorkforceAdminSyncedForCaller,
+  filterOwnedOrSharedRecords,
   mapActivityStatusToTaskStatus,
   mapTaskStatusToActivityStatus,
   normalizeFunctionalTeam,
@@ -293,6 +298,11 @@ function CrmApp() {
   const [selectedUnit, setSelectedUnit] = useState<'ALL' | BusinessUnit>('ALL');
   const [autoOpenCreate, setAutoOpenCreate] = useState<'lead' | 'opportunity' | null>(null);
   const [focusLeadId, setFocusLeadId] = useState<string | null>(null);
+  const [autoOpenCreateTask, setAutoOpenCreateTask] = useState(false);
+  const [focusTaskRequest, setFocusTaskRequest] = useState<{
+    taskId: string;
+    mode: 'view' | 'edit';
+  } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const openDiscussionsTab = useCallback((tab: 'chats' | 'alerts') => {
@@ -428,6 +438,28 @@ function CrmApp() {
         setUser(null);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
+        setUsers([]);
+        setTeamMembers([]);
+        setLeads([]);
+        setLeadActivities([]);
+        setCrmHistory([]);
+        setTimesheets([]);
+        setAttendance([]);
+        setLeaveRequests([]);
+        setPayrollRecords([]);
+        setHrHolidays([]);
+        setHrDocuments([]);
+        setClients([]);
+        setProjects([]);
+        setTasks([]);
+        setInvoices([]);
+        setExpenses([]);
+        setApprovals([]);
+        setAgencyMessages([]);
+        setDirectMessages([]);
+        setEmployeeScreenshots([]);
+        setPersonalNotifications([]);
+        setAdminNotifications([]);
       }
     );
     return unsubscribe;
@@ -462,28 +494,8 @@ function CrmApp() {
         onSubError,
         80
       ),
-      subscribeOwnerOrShared<PayrollRecord>(
-        'payrollRecords',
-        uid,
-        'employeeUid',
-        setPayrollRecords,
-        onSubError,
-        80
-      ),
-      subscribeOwnerOrShared<HrDocument>(
-        'hrDocuments',
-        uid,
-        'employeeUid',
-        setHrDocuments,
-        onSubError,
-        80
-      ),
       subscribeDirectory<WorkspaceUser>('users', setUsers, onSubError, 80),
-      subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 200),
       subscribeDirectory<HrHoliday>('hrHolidays', setHrHolidays, onSubError, 80),
-      subscribeCollection<Client>('clients', uid, setClients, onSubError, 80),
-      subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 80),
-      subscribeDirectory<Project>('projects', setProjects, onSubError, 80),
       subscribeDirectory<AgencyMessage>('messages', setAgencyMessages, onSubError, 80),
       subscribeOwnerOrShared<DirectMessage>(
         'directMessages',
@@ -493,9 +505,6 @@ function CrmApp() {
         onSubError,
         100
       ),
-      subscribeCollection<Invoice>('invoices', uid, setInvoices, onSubError, 80),
-      subscribeCollection<Expense>('expenses', uid, setExpenses, onSubError, 80),
-      subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 80),
       subscribeUserPreferences(
         uid,
         (remoteShortcuts) => {
@@ -570,6 +579,18 @@ function CrmApp() {
     [currentUserEmail, user?.uid, currentUserDoc?.memberId, teamMembers]
   );
 
+  const isWorkforceAdmin = useMemo(
+    () =>
+      isCrmAdmin ||
+      isWorkforceAdminSyncedForCaller({
+        userEmail: currentUserEmail,
+        userUid: user?.uid || '',
+        userMemberId: currentUserDoc?.memberId,
+        members: teamMembers,
+      }),
+    [isCrmAdmin, currentUserEmail, user?.uid, currentUserDoc?.memberId, teamMembers]
+  );
+
   const hasUnsyncedSelfAdmin = Boolean(
     !isPrimaryAdmin &&
       !isCrmAdmin &&
@@ -578,6 +599,135 @@ function CrmApp() {
       linkedMember.permissions?.crm === 'admin'
   );
 
+  // Workforce collections: visible strictly to the owner/employee unless CRM or Workforce Admin.
+  useEffect(() => {
+    if (needsAuth || !user?.uid) return;
+    const uid = user.uid;
+    const onSubError = (err: Error) =>
+      showToast(`Data sync issue: ${err.message.slice(0, 120)}`, 'error');
+
+    const unsubs = isWorkforceAdmin
+      ? [
+          subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 200),
+          subscribeDirectory<TimesheetEntry>('timesheets', setTimesheets, onSubError, 200),
+          subscribeDirectory<AttendanceRecord>('attendance', setAttendance, onSubError, 200),
+          subscribeDirectory<LeaveRequest>('leaveRequests', setLeaveRequests, onSubError, 200),
+          subscribeDirectory<PayrollRecord>('payrollRecords', setPayrollRecords, onSubError, 150),
+          subscribeDirectory<HrDocument>('hrDocuments', setHrDocuments, onSubError, 150),
+          subscribeDirectory<EmployeeScreenshot>(
+            'employeeScreenshots',
+            setEmployeeScreenshots,
+            onSubError,
+            120
+          ),
+        ]
+      : [
+          subscribeOwnTeamMembers(
+            uid,
+            currentUserEmail,
+            (items) =>
+              setTeamMembers(
+                items.filter((m) =>
+                  isTeamMemberVisibleToCaller(m, {
+                    uid,
+                    email: currentUserEmail,
+                    isAdmin: false,
+                  })
+                )
+              ),
+            onSubError,
+            40
+          ),
+          subscribeOwnerOrShared<TimesheetEntry>(
+            'timesheets',
+            uid,
+            'userId',
+            (items) =>
+              setTimesheets(
+                filterOwnedOrSharedRecords(items, { uid, isAdmin: false }, (t, id) => t.userId === id)
+              ),
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<AttendanceRecord>(
+            'attendance',
+            uid,
+            'memberUserId',
+            (items) =>
+              setAttendance(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (a, id) => a.memberUserId === id
+                )
+              ),
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<LeaveRequest>(
+            'leaveRequests',
+            uid,
+            'memberUserId',
+            (items) =>
+              setLeaveRequests(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (lv, id) => lv.memberUserId === id
+                )
+              ),
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<PayrollRecord>(
+            'payrollRecords',
+            uid,
+            'employeeUid',
+            (items) =>
+              setPayrollRecords(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (p, id) => p.employeeUid === id
+                )
+              ),
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<HrDocument>(
+            'hrDocuments',
+            uid,
+            'employeeUid',
+            (items) =>
+              setHrDocuments(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (d, id) => d.employeeUid === id
+                )
+              ),
+            onSubError,
+            80
+          ),
+          subscribeOwnerOrShared<EmployeeScreenshot>(
+            'employeeScreenshots',
+            uid,
+            'userId',
+            (items) =>
+              setEmployeeScreenshots(
+                filterOwnedOrSharedRecords(items, { uid, isAdmin: false }, (s, id) => s.userId === id)
+              ),
+            onSubError,
+            60
+          ),
+        ];
+
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [needsAuth, user?.uid, currentUserEmail, isWorkforceAdmin, showToast]);
+
+  // Business collections: visible strictly to owner/assignee unless CRM Admin.
   useEffect(() => {
     if (needsAuth || !user?.uid) return;
     const uid = user.uid;
@@ -589,15 +739,12 @@ function CrmApp() {
           subscribeDirectory<Lead>('leads', setLeads, onSubError, 150),
           subscribeDirectory<LeadActivityItem>('leadActivities', setLeadActivities, onSubError, 150),
           subscribeDirectory<CrmHistoryEntry>('crmHistory', setCrmHistory, onSubError, 150),
-          subscribeDirectory<TimesheetEntry>('timesheets', setTimesheets, onSubError, 200),
-          subscribeDirectory<AttendanceRecord>('attendance', setAttendance, onSubError, 200),
-          subscribeDirectory<LeaveRequest>('leaveRequests', setLeaveRequests, onSubError, 200),
-          subscribeDirectory<EmployeeScreenshot>(
-            'employeeScreenshots',
-            setEmployeeScreenshots,
-            onSubError,
-            120
-          ),
+          subscribeDirectory<Client>('clients', setClients, onSubError, 150),
+          subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 200),
+          subscribeDirectory<Project>('projects', setProjects, onSubError, 150),
+          subscribeDirectory<Invoice>('invoices', setInvoices, onSubError, 150),
+          subscribeDirectory<Expense>('expenses', setExpenses, onSubError, 150),
+          subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 150),
           subscribeAdminNotifications(
             (items) => {
               setAdminNotifications(items);
@@ -616,54 +763,108 @@ function CrmApp() {
           ),
         ]
       : [
-          subscribeOwnerOrShared<Lead>('leads', uid, 'assignedToUid', setLeads, onSubError, 80),
+          subscribeOwnerOrShared<Lead>(
+            'leads',
+            uid,
+            'assignedToUid',
+            (items) =>
+              setLeads(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (l, id) => l.assignedToUid === id
+                )
+              ),
+            onSubError,
+            80
+          ),
           subscribeOwnerOrShared<LeadActivityItem>(
             'leadActivities',
             uid,
             'assignedToUid',
-            setLeadActivities,
+            (items) =>
+              setLeadActivities(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (a, id) => a.assignedToUid === id
+                )
+              ),
             onSubError,
             80
           ),
-          subscribeOwnerOrShared<CrmHistoryEntry>(
+          subscribeOwnerOrSharedFields<CrmHistoryEntry>(
             'crmHistory',
             uid,
-            'assignedToUid',
-            setCrmHistory,
+            ['assignedToUid', 'actorUid'],
+            (items) =>
+              setCrmHistory(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (h, id) => h.assignedToUid === id || h.actorUid === id
+                )
+              ),
             onSubError,
             100
           ),
-          subscribeOwnerOrShared<TimesheetEntry>(
-            'timesheets',
+          subscribeCollection<Client>(
+            'clients',
             uid,
-            'userId',
-            setTimesheets,
+            (items) => setClients(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
             onSubError,
             80
           ),
-          subscribeOwnerOrShared<AttendanceRecord>(
-            'attendance',
+          subscribeOwnerOrSharedFields<AgencyTask>(
+            'tasks',
             uid,
-            'memberUserId',
-            setAttendance,
+            ['assignedToUid', 'checkedInByUid'],
+            (items) =>
+              setTasks(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (tk, id) => tk.assignedToUid === id || tk.checkedInByUid === id
+                )
+              ),
+            onSubError,
+            120
+          ),
+          subscribeOwnerOrShared<Project>(
+            'projects',
+            uid,
+            'assignedToUid',
+            (items) =>
+              setProjects(
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (p, id) => p.assignedToUid === id
+                )
+              ),
             onSubError,
             80
           ),
-          subscribeOwnerOrShared<LeaveRequest>(
-            'leaveRequests',
+          subscribeCollection<Invoice>(
+            'invoices',
             uid,
-            'memberUserId',
-            setLeaveRequests,
+            (items) => setInvoices(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
             onSubError,
             80
           ),
-          subscribeOwnerOrShared<EmployeeScreenshot>(
-            'employeeScreenshots',
+          subscribeCollection<Expense>(
+            'expenses',
             uid,
-            'userId',
-            setEmployeeScreenshots,
+            (items) => setExpenses(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
             onSubError,
-            60
+            80
+          ),
+          subscribeCollection<ApprovalItem>(
+            'approvals',
+            uid,
+            (items) => setApprovals(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
+            onSubError,
+            80
           ),
         ];
 
@@ -2541,8 +2742,8 @@ function CrmApp() {
   };
 
   const handleDeleteProjectRequest = (project: Project) => {
-    if (!user?.uid || project.ownerId !== user.uid) {
-      showToast('Only the project creator can delete this project.', 'error');
+    if (!user?.uid || (project.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the project creator or an admin can delete this project.', 'error');
       return;
     }
     setConfirmDialog({
@@ -2598,6 +2799,19 @@ function CrmApp() {
   ) => {
     const previous = tasks.find((t) => t.id === taskId);
     await updateTask(taskId, data);
+    if (data.status && previous?.linkedActivityId && data.status !== previous.status) {
+      const linkedAct = leadActivities.find((a) => a.id === previous.linkedActivityId);
+      if (linkedAct) {
+        const nextActStatus = mapTaskStatusToActivityStatus(data.status);
+        if (linkedAct.status !== nextActStatus) {
+          try {
+            await updateLeadActivity(linkedAct.id, { status: nextActStatus });
+          } catch (err) {
+            console.error('Failed to sync task status back to linked activity:', err);
+          }
+        }
+      }
+    }
     void notifyAdmins({
       module: 'Tasks',
       title: `Updated task: ${data.title || previous?.title || 'Task'}`,
@@ -2759,8 +2973,8 @@ function CrmApp() {
   };
 
   const handleDeleteTaskRequest = (task: AgencyTask) => {
-    if (!user?.uid || task.ownerId !== user.uid) {
-      showToast('Only the creator of this task can delete it.', 'error');
+    if (!user?.uid || (task.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the creator of this task or an admin can delete it.', 'error');
       return;
     }
     setConfirmDialog({
@@ -2978,8 +3192,8 @@ function CrmApp() {
   };
 
   const handleDeleteClientRequest = (client: Client) => {
-    if (!user?.uid || client.ownerId !== user.uid) {
-      showToast('Only the record creator can delete this client.', 'error');
+    if (!user?.uid || (client.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the record creator or an admin can delete this client.', 'error');
       return;
     }
     setConfirmDialog({
@@ -3028,8 +3242,8 @@ function CrmApp() {
   };
 
   const handleDeleteInvoiceRequest = (invoice: Invoice) => {
-    if (!user?.uid || invoice.ownerId !== user.uid) {
-      showToast('Only the creator can delete this invoice.', 'error');
+    if (!user?.uid || (invoice.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the creator or an admin can delete this invoice.', 'error');
       return;
     }
     setConfirmDialog({
@@ -3074,8 +3288,8 @@ function CrmApp() {
   };
 
   const handleDeleteExpenseRequest = (expense: Expense) => {
-    if (!user?.uid || expense.ownerId !== user.uid) {
-      showToast('Only the creator can delete this expense.', 'error');
+    if (!user?.uid || (expense.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the creator or an admin can delete this expense.', 'error');
       return;
     }
     setConfirmDialog({
@@ -3121,8 +3335,8 @@ function CrmApp() {
   };
 
   const handleDeleteApprovalRequest = (approval: ApprovalItem) => {
-    if (!user?.uid || approval.ownerId !== user.uid) {
-      showToast('Only the requester can delete this approval.', 'error');
+    if (!user?.uid || (approval.ownerId !== user.uid && !isCrmAdmin)) {
+      showToast('Only the requester or an admin can delete this approval.', 'error');
       return;
     }
     setConfirmDialog({
@@ -3729,6 +3943,22 @@ function CrmApp() {
               onSyncActivitiesToTasks={handleSyncActivitiesToTasks}
               onOpenLead={handleOpenLeadFromNotification}
               onQuickCreate={handleQuickCreate}
+              onCreateTaskQuick={
+                isCrmAdmin ||
+                userPermissions.tasks === 'edit' ||
+                userPermissions.tasks === 'admin'
+                  ? () => {
+                      setAutoOpenCreateTask(true);
+                      setActiveSection('tasks');
+                    }
+                  : undefined
+              }
+              onOpenTask={(taskId, mode) => {
+                setFocusTaskRequest({ taskId, mode });
+                setActiveSection('tasks');
+              }}
+              onDeleteTask={handleDeleteTaskRequest}
+              taskAccessLevel={userPermissions.tasks}
               onNavigate={(section) =>
                 section === 'notifications' ? openDiscussionsTab('alerts') : setActiveSection(section)
               }
@@ -3747,6 +3977,12 @@ function CrmApp() {
               levelTitle={userGamification.levelTitle}
               totalXp={userGamification.totalXp}
               attendanceStreak={userGamification.attendanceStreak}
+              isCrmAdmin={isCrmAdmin}
+              teamMembers={teamMembers}
+              assignableUsers={assignableUsers}
+              projects={projects}
+              approvals={approvals}
+              messages={agencyMessages}
             />
           )}
 
@@ -3885,6 +4121,11 @@ function CrmApp() {
               onOpenLead={handleOpenLeadFromNotification}
               unsyncedActivityCount={unsyncedActivityCount}
               onSyncActivitiesToTasks={handleSyncActivitiesToTasks}
+              isCrmAdmin={isCrmAdmin}
+              autoOpenCreateTask={autoOpenCreateTask}
+              onClearAutoOpenCreateTask={() => setAutoOpenCreateTask(false)}
+              focusTaskRequest={focusTaskRequest}
+              onClearFocusTaskRequest={() => setFocusTaskRequest(null)}
             />
           )}
 
