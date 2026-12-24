@@ -5025,6 +5025,97 @@ export function summarizeEmployeeScreenshots(
   };
 }
 
+export interface CaptureCapability {
+  supportsDisplayMedia: boolean;
+  isMobileDevice: boolean;
+  isIOS: boolean;
+  isAndroid: boolean;
+  isStandalonePwa: boolean;
+  recommendedMode: 'display_media' | 'mobile_upload';
+}
+
+export function detectCaptureCapability(env?: {
+  userAgent?: string;
+  maxTouchPoints?: number;
+  hasDisplayMedia?: boolean;
+  isStandalone?: boolean;
+}): CaptureCapability {
+  const ua = (
+    env?.userAgent ??
+    (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  ).toLowerCase();
+  const touchPoints =
+    env?.maxTouchPoints ??
+    (typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0);
+
+  const isAndroid = /android/.test(ua);
+  const isIPhoneOrIPod = /iphone|ipod/.test(ua);
+  const isIPad = /ipad/.test(ua) || (/macintosh/.test(ua) && touchPoints > 1);
+  const isIOS = isIPhoneOrIPod || isIPad;
+  const isMobileUa = /mobile|opera mini|iemobile|blackberry|webos/.test(ua);
+  const isMobileDevice = isAndroid || isIOS || isMobileUa;
+
+  const hasDisplayMedia =
+    env?.hasDisplayMedia ??
+    (typeof navigator !== 'undefined' &&
+      typeof navigator.mediaDevices?.getDisplayMedia === 'function');
+
+  // Mobile OS browsers (iOS Safari, Android Chrome) often either lack getDisplayMedia
+  // or fail on invocation because the OS reserves screen broadcast for native apps.
+  const supportsDisplayMedia = Boolean(hasDisplayMedia && !isIOS);
+
+  const isStandalonePwa =
+    env?.isStandalone ??
+    (typeof window !== 'undefined' &&
+      (Boolean((window.navigator as { standalone?: boolean }).standalone) ||
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(display-mode: standalone)').matches)));
+
+  const recommendedMode: 'display_media' | 'mobile_upload' =
+    supportsDisplayMedia && !isMobileDevice ? 'display_media' : 'mobile_upload';
+
+  return {
+    supportsDisplayMedia,
+    isMobileDevice,
+    isIOS,
+    isAndroid,
+    isStandalonePwa,
+    recommendedMode,
+  };
+}
+
+export function shouldShowMobileCaptureReminder(params: {
+  isCheckedIn: boolean;
+  isSharingScreen: boolean;
+  isMobileOrFallback: boolean;
+  lastCaptureAtMs: number | null;
+  shiftStartedAtMs: number;
+  nowMs: number;
+  intervalMs?: number;
+}): boolean {
+  if (!params.isCheckedIn || params.isSharingScreen || !params.isMobileOrFallback) {
+    return false;
+  }
+  const interval = Math.max(60_000, params.intervalMs ?? SCREENSHOT_INTERVAL_MS);
+  const anchor =
+    params.lastCaptureAtMs && params.lastCaptureAtMs > 0
+      ? params.lastCaptureAtMs
+      : params.shiftStartedAtMs;
+  if (!Number.isFinite(anchor) || anchor <= 0 || !Number.isFinite(params.nowMs)) {
+    return false;
+  }
+  return params.nowMs - anchor >= interval;
+}
+
+/**
+ * Returns true only when the browser confirms the shared surface is the full monitor/screen.
+ * If the browser omits `displaySurface` (e.g. older browsers), allows the stream safely.
+ */
+export function isEntireScreenDisplaySurface(displaySurface: string | undefined): boolean {
+  if (!displaySurface) return true;
+  return displaySurface.trim().toLowerCase() === 'monitor';
+}
+
 
 
 

@@ -192,7 +192,12 @@ interface HrmsModuleProps {
   onStartScreenCapture?: () => Promise<boolean>;
   onStopScreenCapture?: () => void;
   onCaptureNow?: () => Promise<boolean>;
+  onUploadScreenshotFile?: (file: File, source?: 'check_in' | 'auto_5m' | 'manual') => Promise<boolean>;
   onDeleteScreenshot?: (shot: EmployeeScreenshot) => void;
+  isMobileDevice?: boolean;
+  supportsDisplayMedia?: boolean;
+  tabSwitchCount?: number;
+  tabAwaySeconds?: number;
 }
 
 const DOC_TYPES: { id: HrDocumentType; label: string }[] = [
@@ -236,7 +241,12 @@ export function HrmsModule(props: HrmsModuleProps) {
     onStartScreenCapture,
     onStopScreenCapture,
     onCaptureNow,
+    onUploadScreenshotFile,
     onDeleteScreenshot,
+    isMobileDevice = false,
+    supportsDisplayMedia = true,
+    tabSwitchCount = 0,
+    tabAwaySeconds = 0,
   } = props;
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -2392,7 +2402,12 @@ export function HrmsModule(props: HrmsModuleProps) {
           onStartScreenCapture={onStartScreenCapture ?? (async () => false)}
           onStopScreenCapture={onStopScreenCapture ?? (() => {})}
           onCaptureNow={onCaptureNow ?? (async () => false)}
+          onUploadScreenshotFile={onUploadScreenshotFile}
           onDeleteScreenshot={onDeleteScreenshot ?? (() => {})}
+          isMobileDevice={isMobileDevice}
+          supportsDisplayMedia={supportsDisplayMedia}
+          tabSwitchCount={tabSwitchCount}
+          tabAwaySeconds={tabAwaySeconds}
         />
       )}
 

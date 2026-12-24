@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  ImagePlus,
   MonitorOff,
   MonitorPlay,
   Search,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
@@ -32,7 +34,12 @@ interface EmployeeScreenshotsPanelProps {
   onStartScreenCapture: () => Promise<boolean>;
   onStopScreenCapture: () => void;
   onCaptureNow: () => Promise<boolean>;
+  onUploadScreenshotFile?: (file: File, source?: ScreenshotCaptureSource) => Promise<boolean>;
   onDeleteScreenshot: (shot: EmployeeScreenshot) => void;
+  isMobileDevice?: boolean;
+  supportsDisplayMedia?: boolean;
+  tabSwitchCount?: number;
+  tabAwaySeconds?: number;
 }
 
 const SOURCE_LABELS: Record<ScreenshotCaptureSource, string> = {
@@ -68,7 +75,12 @@ export function EmployeeScreenshotsPanel({
   onStartScreenCapture,
   onStopScreenCapture,
   onCaptureNow,
+  onUploadScreenshotFile,
   onDeleteScreenshot,
+  isMobileDevice = false,
+  supportsDisplayMedia = true,
+  tabSwitchCount = 0,
+  tabAwaySeconds = 0,
 }: EmployeeScreenshotsPanelProps) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const [selectedDate, setSelectedDate] = useState('');
@@ -76,6 +88,16 @@ export function EmployeeScreenshotsPanel({
   const [sourceFilter, setSourceFilter] = useState<'ALL' | ScreenshotCaptureSource>('ALL');
   const [search, setSearch] = useState('');
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file && onUploadScreenshotFile) {
+      void onUploadScreenshotFile(file, 'manual');
+    }
+  };
 
   const sortedScreenshots = useMemo(
     () => [...screenshots].sort((a, b) => (b.capturedAtMs || 0) - (a.capturedAtMs || 0)),
@@ -136,77 +158,149 @@ export function EmployeeScreenshotsPanel({
   }, [previewShot, previewIndex, filtered]);
 
   const isSharing = screenStatus === 'active';
+  const showMobileMode = isMobileDevice || !supportsDisplayMedia;
 
   return (
     <div className="space-y-6">
+      {onUploadScreenshotFile && (
+        <>
+          <input
+            ref={galleryInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFilePicked}
+            className="hidden"
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleFilePicked}
+            className="hidden"
+          />
+        </>
+      )}
+
       {/* Live capture control strip */}
-      <section className="bg-white border border-[#E5E5E2] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="text-sm font-semibold text-[#0A0A0A]">
-            Automatic 5-Minute Screen Capture &amp; Activity Monitor
-          </h2>
-          <p className="text-xs text-[#687080] leading-relaxed">
-            {isCheckedIn ? (
-              isSharing ? (
-                <>
-                  Screen sharing active · Next capture in{' '}
-                  <span className="font-mono font-medium text-[#0A0A0A] tabular-nums">
-                    {formatDurationSeconds(nextCaptureInSec)}
-                  </span>{' '}
-                  · Activity score{' '}
-                  <span className="font-mono font-medium text-[#15803D] tabular-nums">
-                    {activePercent}%
-                  </span>{' '}
-                  · {formatIdleLabel(idleSeconds)}
-                </>
+      <section className="bg-white border border-[#E5E5E2] rounded-xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-[#0A0A0A] flex items-center gap-2">
+              {showMobileMode && <Smartphone className="w-4 h-4 text-[#8A6D00]" />}
+              {showMobileMode
+                ? 'Mobile Screen Capture, Photo Proof & Activity Tracking'
+                : 'Automatic 5-Minute Screen Capture & Activity Monitor'}
+            </h2>
+            <p className="text-xs text-[#687080] leading-relaxed">
+              {isCheckedIn ? (
+                isSharing ? (
+                  <>
+                    Screen sharing active · Next capture in{' '}
+                    <span className="font-mono font-medium text-[#0A0A0A] tabular-nums">
+                      {formatDurationSeconds(nextCaptureInSec)}
+                    </span>{' '}
+                    · Activity score{' '}
+                    <span className="font-mono font-medium text-[#15803D] tabular-nums">
+                      {activePercent}%
+                    </span>{' '}
+                    · {formatIdleLabel(idleSeconds)}
+                    {tabSwitchCount > 0 && (
+                      <>
+                        {' '}· {tabSwitchCount} app switch{tabSwitchCount === 1 ? '' : 'es'} ({formatDurationSeconds(tabAwaySeconds)} away)
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {showMobileMode
+                      ? `Checked in on mobile · Next 5m reminder in ${formatDurationSeconds(nextCaptureInSec)} · `
+                      : 'You’re checked in · '}
+                    Activity score{' '}
+                    <span className="font-mono font-medium text-[#0A0A0A] tabular-nums">
+                      {activePercent}%
+                    </span>{' '}
+                    · {formatIdleLabel(idleSeconds)}
+                    {tabSwitchCount > 0 && (
+                      <>
+                        {' '}· {tabSwitchCount} app switch{tabSwitchCount === 1 ? '' : 'es'} ({formatDurationSeconds(tabAwaySeconds)} away)
+                      </>
+                    )}{' '}
+                    · Auto check-out at 10m idle
+                  </>
+                )
               ) : (
-                <>
-                  You&apos;re checked in. Share your screen to save automatic snapshots every 5 minutes · Activity score{' '}
-                  <span className="font-mono font-medium text-[#0A0A0A] tabular-nums">
-                    {activePercent}%
-                  </span>{' '}
-                  · Auto check-out after 10 min of inactivity
-                </>
-              )
-            ) : (
-              'Check in to start mouse & keyboard activity tracking and optional 5-minute work screen captures. Idle warning triggers at 5 min; auto check-out at 10 min.'
-            )}
-          </p>
-          {screenError && <p className="text-xs text-[#B45309] pt-0.5">{screenError}</p>}
+                'Check in to start mouse, keyboard, touch & app-switch tracking plus 5-minute work captures. Idle warning triggers at 5 min; auto check-out at 10 min.'
+              )}
+            </p>
+            {screenError && <p className="text-xs text-[#B45309] pt-0.5">{screenError}</p>}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isCheckedIn && isSharing ? (
+              <>
+                <button
+                  type="button"
+                  disabled={capturingNow}
+                  onClick={() => void onCaptureNow()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  {capturingNow ? 'Capturing...' : 'Capture now'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onStopScreenCapture}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#525866] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <MonitorOff className="w-3.5 h-3.5" />
+                  Stop sharing
+                </button>
+              </>
+            ) : isCheckedIn ? (
+              <>
+                {!showMobileMode && supportsDisplayMedia && (
+                  <button
+                    type="button"
+                    onClick={() => void onStartScreenCapture()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <MonitorPlay className="w-3.5 h-3.5" />
+                    Share entire screen
+                  </button>
+                )}
+                {showMobileMode && onUploadScreenshotFile && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={capturingNow}
+                      onClick={() => galleryInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      {capturingNow ? 'Uploading...' : 'Upload screenshot'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={capturingNow}
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#FECD04]" />
+                      Take work photo
+                    </button>
+                  </>
+                )}
+              </>
+            ) : null}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {isCheckedIn && isSharing ? (
-            <>
-              <button
-                type="button"
-                disabled={capturingNow}
-                onClick={() => void onCaptureNow()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors disabled:opacity-60 whitespace-nowrap"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                {capturingNow ? 'Capturing...' : 'Capture now'}
-              </button>
-              <button
-                type="button"
-                onClick={onStopScreenCapture}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#525866] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-lg transition-colors whitespace-nowrap"
-              >
-                <MonitorOff className="w-3.5 h-3.5" />
-                Stop sharing
-              </button>
-            </>
-          ) : isCheckedIn ? (
-            <button
-              type="button"
-              onClick={() => void onStartScreenCapture()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors whitespace-nowrap"
-            >
-              <MonitorPlay className="w-3.5 h-3.5" />
-              Enable 5-min capture
-            </button>
-          ) : null}
-        </div>
+        <p className="text-[11px] text-[#687080] bg-[#FAF9F6] border border-[#E5E5E2] rounded-lg px-3.5 py-2.5 leading-relaxed">
+          <strong className="text-[#0A0A0A]">Mobile browser note:</strong> On iPhone and Android phones, web browsers block silent background screen recording of other apps for OS privacy. Employees on mobile can use{' '}
+          <strong className="text-[#0A0A0A]">Upload screenshot</strong> or{' '}
+          <strong className="text-[#0A0A0A]">Take work photo</strong> with automatic 5-minute reminders while touch activity, focus, app switches, and idle auto check-out run automatically. For silent background capture of other phone apps, a native Android (MediaProjection) or iOS (ReplayKit) companion app is required.
+        </p>
       </section>
 
       {/* Summary metrics (clean single-elevation row) */}
@@ -304,14 +398,40 @@ export function EmployeeScreenshotsPanel({
             When an employee checks in and allows screen sharing, snapshots are captured every 5 minutes and stored securely here for quick review.
           </p>
           {isCheckedIn && !isSharing && (
-            <button
-              type="button"
-              onClick={() => void onStartScreenCapture()}
-              className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors"
-            >
-              <MonitorPlay className="w-3.5 h-3.5" />
-              Enable 5-min capture
-            </button>
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+              {!showMobileMode && supportsDisplayMedia && (
+                <button
+                  type="button"
+                  onClick={() => void onStartScreenCapture()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors"
+                >
+                  <MonitorPlay className="w-3.5 h-3.5" />
+                  Share entire screen
+                </button>
+              )}
+              {showMobileMode && onUploadScreenshotFile && (
+                <>
+                  <button
+                    type="button"
+                    disabled={capturingNow}
+                    onClick={() => galleryInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    Upload screenshot
+                  </button>
+                  <button
+                    type="button"
+                    disabled={capturingNow}
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-lg transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-[#FECD04]" />
+                    Take work photo
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
       ) : (

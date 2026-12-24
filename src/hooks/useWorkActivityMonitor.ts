@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   calculateActivityPercent,
+  detectCaptureCapability,
   evaluateIdleState,
   IDLE_AUTO_CHECKOUT_SECONDS,
   IDLE_WARNING_SECONDS,
+  isEntireScreenDisplaySurface,
   SCREENSHOT_INTERVAL_MS,
   SCREENSHOT_MAX_DATA_URL_LENGTH,
   shouldCaptureScreenshot,
+  shouldShowMobileCaptureReminder,
   type IdleStateEvaluation,
 } from '../lib/domain';
 import type { ScreenshotCaptureSource } from '../types/crm';
@@ -14,6 +17,7 @@ import type { ScreenshotCaptureSource } from '../types/crm';
 export type ScreenCaptureStatus =
   | 'idle'
   | 'active'
+  | 'mobile_ready'
   | 'denied'
   | 'stopped'
   | 'unsupported'
@@ -40,21 +44,28 @@ const COMPRESSION_PROFILES: { maxWidth: number; quality: number }[] = [
   { maxWidth: 820, quality: 0.46 },
   { maxWidth: 680, quality: 0.36 },
   { maxWidth: 560, quality: 0.28 },
+  { maxWidth: 460, quality: 0.22 },
 ];
 
-function captureVideoFrameAsJpeg(video: HTMLVideoElement): string | null {
-  if (!video.videoWidth || !video.videoHeight) return null;
+function drawSourceToCompressedJpeg(
+  source: CanvasImageSource,
+  sourceWidth: number,
+  sourceHeight: number
+): string | null {
+  if (!sourceWidth || !sourceHeight) return null;
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
   for (const profile of COMPRESSION_PROFILES) {
-    const scale = Math.min(1, profile.maxWidth / video.videoWidth);
-    const width = Math.max(160, Math.round(video.videoWidth * scale));
-    const height = Math.max(90, Math.round(video.videoHeight * scale));
+    const scale = Math.min(1, profile.maxWidth / sourceWidth);
+    const width = Math.max(160, Math.round(sourceWidth * scale));
+    const height = Math.max(90, Math.round(sourceHeight * scale));
     canvas.width = width;
     canvas.height = height;
-    ctx.drawImage(video, 0, 0, width, height);
+    ctx.fillStyle = '#0A0A0A';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(source, 0, 0, width, height);
     const dataUrl = canvas.toDataURL('image/jpeg', profile.quality);
     if (
       dataUrl.startsWith('data:image/jpeg;base64,') &&
@@ -66,26 +77,69 @@ function captureVideoFrameAsJpeg(video: HTMLVideoElement): string | null {
   return null;
 }
 
+function captureVideoFrameAsJpeg(video: HTMLVideoElement): string | null {
+  return drawSourceToCompressedJpeg(video, video.videoWidth, video.videoHeight);
+}
+
+async function compressImageFileToJpeg(file: File): Promise<string | null> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose an image file (screenshot or photo).');
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error('Image is too large (max 25 MB).');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image.'));
+      el.src = objectUrl;
+    });
+    return drawSourceToCompressedJpeg(img, img.naturalWidth, img.naturalHeight);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function useWorkActivityMonitor({
   isCheckedIn,
   shiftId,
   onSaveScreenshot,
   onAutoCheckOut,
 }: UseWorkActivityMonitorOptions) {
+  const captureCapability = useMemo(() => detectCaptureCapability(), []);
+  const isMobileOrFallback = !captureCapability.supportsDisplayMedia || captureCapability.isMobileDevice;
+
   const [idleSeconds, setIdleSeconds] = useState(0);
   const [activePercent, setActivePercent] = useState(100);
-  const [screenStatus, setScreenStatus] = useState<ScreenCaptureStatus>('idle');
+  const [screenStatus, setScreenStatus] = useState<ScreenCaptureStatus>(
+    captureCapability.supportsDisplayMedia ? 'idle' : 'mobile_ready'
+  );
   const [screenError, setScreenError] = useState<string | null>(null);
   const [lastCaptureAtMs, setLastCaptureAtMs] = useState<number | null>(null);
   const [nextCaptureInSec, setNextCaptureInSec] = useState(0);
   const [captureCount, setCaptureCount] = useState(0);
   const [capturingNow, setCapturingNow] = useState(false);
 
+  // Mobile visibility / app-switch telemetry
+  const [isTabVisible, setIsTabVisible] = useState<boolean>(
+    typeof document !== 'undefined' ? !document.hidden : true
+  );
+  const [tabSwitchCount, setTabSwitchCount] = useState(0);
+  const [tabAwaySeconds, setTabAwaySeconds] = useState(0);
+  const [mobileReminderDue, setMobileReminderDue] = useState(false);
+
   const streamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastActivityAtMsRef = useRef<number>(Date.now());
   const lastEventRecordMsRef = useRef<number>(0);
   const lastCaptureAtMsRef = useRef<number | null>(null);
+  const shiftStartedAtMsRef = useRef<number>(Date.now());
+  const mobileReminderSnoozeUntilRef = useRef<number>(0);
+  const tabHiddenAtMsRef = useRef<number | null>(null);
+  const accumulatedAwaySecRef = useRef<number>(0);
   const autoCheckoutFiredForShiftRef = useRef<string | null>(null);
   const activeBucketsRef = useRef<number>(0);
   const totalBucketsRef = useRef<number>(0);
@@ -98,29 +152,69 @@ export function useWorkActivityMonitor({
   const onAutoCheckOutRef = useRef(onAutoCheckOut);
   onAutoCheckOutRef.current = onAutoCheckOut;
 
-  const stopScreenCapture = useCallback((nextStatus: ScreenCaptureStatus = 'stopped') => {
-    const stream = streamRef.current;
-    if (stream) {
-      for (const track of stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // Ignore stop errors on already-ended tracks
+  const stopScreenCapture = useCallback(
+    (nextStatus?: ScreenCaptureStatus) => {
+      const stream = streamRef.current;
+      if (stream) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // Ignore stop errors on already-ended tracks
+          }
         }
+        streamRef.current = null;
       }
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      try {
-        videoRef.current.srcObject = null;
-      } catch {
-        // Ignore cleanup errors
+      if (videoRef.current) {
+        try {
+          videoRef.current.srcObject = null;
+        } catch {
+          // Ignore cleanup errors
+        }
+        videoRef.current = null;
       }
-      videoRef.current = null;
-    }
-    setScreenStatus((prev) => (prev === 'unsupported' ? prev : nextStatus));
-    setNextCaptureInSec(0);
-  }, []);
+      const fallbackStatus: ScreenCaptureStatus = captureCapability.supportsDisplayMedia
+        ? 'stopped'
+        : 'mobile_ready';
+      setScreenStatus((prev) =>
+        prev === 'unsupported' ? prev : (nextStatus ?? fallbackStatus)
+      );
+      if (captureCapability.supportsDisplayMedia && !captureCapability.isMobileDevice) {
+        setNextCaptureInSec(0);
+      }
+    },
+    [captureCapability.supportsDisplayMedia, captureCapability.isMobileDevice]
+  );
+
+  const saveCapturedDataUrl = useCallback(
+    async (dataUrl: string, source: ScreenshotCaptureSource): Promise<boolean> => {
+      const nowMs = Date.now();
+      const currentIdle = Math.max(0, Math.floor((nowMs - lastActivityAtMsRef.current) / 1000));
+      const pct = calculateActivityPercent(
+        activeBucketsRef.current + (hadActivityInCurrentMinuteRef.current ? 1 : 0),
+        totalBucketsRef.current + 1
+      );
+
+      await onSaveScreenshotRef.current({
+        imageDataUrl: dataUrl,
+        capturedAtMs: nowMs,
+        capturedAtIso: new Date(nowMs).toISOString(),
+        activityPercent: pct,
+        idleSecondsAtCapture: currentIdle,
+        captureSource: source,
+      });
+
+      lastCaptureAtMsRef.current = nowMs;
+      setLastCaptureAtMs(nowMs);
+      setCaptureCount((c) => c + 1);
+      setNextCaptureInSec(Math.round(SCREENSHOT_INTERVAL_MS / 1000));
+      setMobileReminderDue(false);
+      mobileReminderSnoozeUntilRef.current = nowMs + SCREENSHOT_INTERVAL_MS;
+      setScreenError(null);
+      return true;
+    },
+    []
+  );
 
   const performCapture = useCallback(
     async (source: ScreenshotCaptureSource): Promise<boolean> => {
@@ -141,28 +235,7 @@ export function useWorkActivityMonitor({
           setScreenError('Could not read a frame from the shared screen yet.');
           return false;
         }
-        const nowMs = Date.now();
-        const currentIdle = Math.max(0, Math.floor((nowMs - lastActivityAtMsRef.current) / 1000));
-        const pct = calculateActivityPercent(
-          activeBucketsRef.current + (hadActivityInCurrentMinuteRef.current ? 1 : 0),
-          totalBucketsRef.current + 1
-        );
-
-        await onSaveScreenshotRef.current({
-          imageDataUrl: dataUrl,
-          capturedAtMs: nowMs,
-          capturedAtIso: new Date(nowMs).toISOString(),
-          activityPercent: pct,
-          idleSecondsAtCapture: currentIdle,
-          captureSource: source,
-        });
-
-        lastCaptureAtMsRef.current = nowMs;
-        setLastCaptureAtMs(nowMs);
-        setCaptureCount((c) => c + 1);
-        setNextCaptureInSec(Math.round(SCREENSHOT_INTERVAL_MS / 1000));
-        setScreenError(null);
-        return true;
+        return await saveCapturedDataUrl(dataUrl, source);
       } catch (err) {
         setScreenError(
           err instanceof Error ? err.message.slice(0, 140) : 'Unable to store screenshot.'
@@ -173,14 +246,60 @@ export function useWorkActivityMonitor({
         setCapturingNow(false);
       }
     },
-    [stopScreenCapture]
+    [saveCapturedDataUrl, stopScreenCapture]
   );
 
+  /**
+   * Mobile-compatible screenshot & camera proof upload.
+   * Compresses any phone screenshot or camera photo into a JPEG under Firestore limits.
+   */
+  const uploadScreenshotFile = useCallback(
+    async (
+      file: File,
+      source: ScreenshotCaptureSource = 'manual'
+    ): Promise<boolean> => {
+      if (saveInFlightRef.current) return false;
+      saveInFlightRef.current = true;
+      setCapturingNow(true);
+      setScreenError(null);
+      try {
+        const dataUrl = await compressImageFileToJpeg(file);
+        if (!dataUrl) {
+          setScreenError('Could not compress that image below 220 KB. Try cropping or another screenshot.');
+          return false;
+        }
+        // Treat uploading a screenshot/photo as active work.
+        const now = Date.now();
+        lastActivityAtMsRef.current = now;
+        hadActivityInCurrentMinuteRef.current = true;
+        setIdleSeconds(0);
+        return await saveCapturedDataUrl(dataUrl, source);
+      } catch (err) {
+        setScreenError(
+          err instanceof Error ? err.message.slice(0, 140) : 'Unable to upload screenshot.'
+        );
+        return false;
+      } finally {
+        saveInFlightRef.current = false;
+        setCapturingNow(false);
+      }
+    },
+    [saveCapturedDataUrl]
+  );
+
+  const dismissMobileReminder = useCallback(() => {
+    setMobileReminderDue(false);
+    mobileReminderSnoozeUntilRef.current = Date.now() + SCREENSHOT_INTERVAL_MS;
+    setNextCaptureInSec(Math.round(SCREENSHOT_INTERVAL_MS / 1000));
+  }, []);
+
   const startScreenCapture = useCallback(async (): Promise<boolean> => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
-      setScreenStatus('unsupported');
+    if (!captureCapability.supportsDisplayMedia || !navigator.mediaDevices?.getDisplayMedia) {
+      setScreenStatus('mobile_ready');
       setScreenError(
-        'Screen sharing is not supported in this browser. Use a desktop browser to enable 5-minute captures.'
+        captureCapability.isIOS
+          ? 'iPhone/iPad browsers block live screen sharing. Use Upload Screenshot or Take Work Photo — we track touch, focus, and app switches automatically.'
+          : 'This mobile browser does not allow live screen sharing. Use Upload Screenshot or Take Work Photo — we track touch, focus, and app switches automatically.'
       );
       return false;
     }
@@ -189,12 +308,40 @@ export function useWorkActivityMonitor({
     setScreenError(null);
 
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
+      const displayConstraints = {
         video: {
+          displaySurface: 'monitor',
           frameRate: { ideal: 1, max: 5 },
         },
         audio: false,
-      });
+        preferCurrentTab: false,
+        selfBrowserSurface: 'exclude',
+        surfaceSwitching: 'exclude',
+        monitorTypeSurfaces: 'include',
+        systemAudio: 'exclude',
+      } as DisplayMediaStreamOptions;
+
+      const stream = await navigator.mediaDevices.getDisplayMedia(displayConstraints);
+
+      const [initialTrack] = stream.getVideoTracks();
+      const settings = initialTrack?.getSettings?.() as
+        | (MediaTrackSettings & { displaySurface?: string })
+        | undefined;
+
+      if (!isEntireScreenDisplaySurface(settings?.displaySurface)) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+        setScreenStatus('denied');
+        setScreenError(
+          'Please select "Entire Screen" (not a single tab or window) to start check-in captures.'
+        );
+        return false;
+      }
 
       const video = document.createElement('video');
       video.muted = true;
@@ -207,19 +354,18 @@ export function useWorkActivityMonitor({
       streamRef.current = stream;
       videoRef.current = video;
       setScreenStatus('active');
+      setMobileReminderDue(false);
 
-      const [videoTrack] = stream.getVideoTracks();
-      if (videoTrack) {
-        videoTrack.addEventListener(
+      if (initialTrack) {
+        initialTrack.addEventListener(
           'ended',
           () => {
-            stopScreenCapture('stopped');
+            stopScreenCapture(captureCapability.isMobileDevice ? 'mobile_ready' : 'stopped');
           },
           { once: true }
         );
       }
 
-      // Give the browser a moment to paint the first frame, then capture the check-in frame.
       window.setTimeout(() => {
         if (streamRef.current === stream) {
           void performCapture('check_in');
@@ -233,17 +379,29 @@ export function useWorkActivityMonitor({
           ? String((err as { name?: unknown }).name)
           : '';
       if (name === 'NotAllowedError' || name === 'AbortError') {
-        setScreenStatus('denied');
+        setScreenStatus(captureCapability.isMobileDevice ? 'mobile_ready' : 'denied');
         setScreenError(
-          'Screen sharing permission was declined. You can enable it anytime while checked in.'
+          captureCapability.isMobileDevice
+            ? 'Live screen share was cancelled. You can upload a phone screenshot or take a work photo anytime.'
+            : 'Screen sharing permission was declined. You can enable it anytime while checked in.'
         );
       } else {
-        setScreenStatus('error');
-        setScreenError('Unable to start screen capture on this device.');
+        setScreenStatus(captureCapability.isMobileDevice ? 'mobile_ready' : 'error');
+        setScreenError(
+          captureCapability.isMobileDevice
+            ? 'Live screen share is restricted on this mobile browser. Use Upload Screenshot or Take Work Photo instead.'
+            : 'Unable to start screen capture on this device.'
+        );
       }
       return false;
     }
-  }, [performCapture, stopScreenCapture]);
+  }, [
+    captureCapability.supportsDisplayMedia,
+    captureCapability.isIOS,
+    captureCapability.isMobileDevice,
+    performCapture,
+    stopScreenCapture,
+  ]);
 
   const markActive = useCallback(() => {
     const now = Date.now();
@@ -256,14 +414,19 @@ export function useWorkActivityMonitor({
   // Reset shift state when check-in starts or ends
   useEffect(() => {
     if (!isCheckedIn) {
-      stopScreenCapture('idle');
+      stopScreenCapture(captureCapability.supportsDisplayMedia ? 'idle' : 'mobile_ready');
       setIdleSeconds(0);
       setActivePercent(100);
       setLastCaptureAtMs(null);
       setNextCaptureInSec(0);
       setCaptureCount(0);
       setScreenError(null);
+      setTabSwitchCount(0);
+      setTabAwaySeconds(0);
+      setMobileReminderDue(false);
       lastCaptureAtMsRef.current = null;
+      tabHiddenAtMsRef.current = null;
+      accumulatedAwaySecRef.current = 0;
       autoCheckoutFiredForShiftRef.current = null;
       activeBucketsRef.current = 0;
       totalBucketsRef.current = 0;
@@ -272,17 +435,27 @@ export function useWorkActivityMonitor({
     }
 
     const now = Date.now();
+    shiftStartedAtMsRef.current = now;
     lastActivityAtMsRef.current = now;
     minuteWindowStartMsRef.current = now;
+    mobileReminderSnoozeUntilRef.current = now + SCREENSHOT_INTERVAL_MS;
     hadActivityInCurrentMinuteRef.current = true;
     activeBucketsRef.current = 0;
     totalBucketsRef.current = 0;
+    tabHiddenAtMsRef.current = null;
+    accumulatedAwaySecRef.current = 0;
     autoCheckoutFiredForShiftRef.current = null;
     setIdleSeconds(0);
     setActivePercent(100);
-  }, [isCheckedIn, shiftId, stopScreenCapture]);
+    setTabSwitchCount(0);
+    setTabAwaySeconds(0);
+    setMobileReminderDue(false);
+    if (isMobileOrFallback) {
+      setNextCaptureInSec(Math.round(SCREENSHOT_INTERVAL_MS / 1000));
+    }
+  }, [isCheckedIn, shiftId, stopScreenCapture, captureCapability.supportsDisplayMedia, isMobileOrFallback]);
 
-  // Mouse & keyboard listeners (throttled to 1/sec)
+  // Mouse, keyboard, touch & pointer listeners (throttled to 1/sec)
   useEffect(() => {
     if (!isCheckedIn) return;
 
@@ -298,10 +471,16 @@ export function useWorkActivityMonitor({
     const events: (keyof WindowEventMap)[] = [
       'mousemove',
       'mousedown',
+      'pointerdown',
+      'pointermove',
       'keydown',
+      'input',
       'wheel',
       'touchstart',
+      'touchmove',
       'scroll',
+      'focus',
+      'pageshow',
     ];
     for (const evt of events) {
       window.addEventListener(evt, onUserInput, { passive: true });
@@ -313,12 +492,64 @@ export function useWorkActivityMonitor({
     };
   }, [isCheckedIn]);
 
-  // 1-second monitor ticker: idle countdown, 10-min auto check-out, 5-min screenshot capture
+  // Mobile app-switch / background tab tracking + immediate idle catch-up on return
+  useEffect(() => {
+    if (!isCheckedIn || typeof document === 'undefined') return;
+
+    const onVisibilityChange = () => {
+      const now = Date.now();
+      if (document.hidden) {
+        setIsTabVisible(false);
+        if (tabHiddenAtMsRef.current === null) {
+          tabHiddenAtMsRef.current = now;
+          setTabSwitchCount((c) => c + 1);
+        }
+      } else {
+        setIsTabVisible(true);
+        if (tabHiddenAtMsRef.current !== null) {
+          const awaySec = Math.max(0, Math.floor((now - tabHiddenAtMsRef.current) / 1000));
+          accumulatedAwaySecRef.current += awaySec;
+          setTabAwaySeconds(accumulatedAwaySecRef.current);
+          tabHiddenAtMsRef.current = null;
+        }
+        // Catch up immediately in case mobile OS throttled/paused setInterval
+        const elapsedIdle = Math.max(0, Math.floor((now - lastActivityAtMsRef.current) / 1000));
+        setIdleSeconds(elapsedIdle);
+        const evaluated = evaluateIdleState(
+          elapsedIdle,
+          IDLE_WARNING_SECONDS,
+          IDLE_AUTO_CHECKOUT_SECONDS
+        );
+        if (
+          evaluated.shouldAutoCheckOut &&
+          shiftId &&
+          autoCheckoutFiredForShiftRef.current !== shiftId
+        ) {
+          autoCheckoutFiredForShiftRef.current = shiftId;
+          stopScreenCapture();
+          void onAutoCheckOutRef.current(elapsedIdle);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [isCheckedIn, shiftId, stopScreenCapture]);
+
+  // 1-second monitor ticker: idle countdown, 10-min auto check-out, 5-min capture / mobile reminder
   useEffect(() => {
     if (!isCheckedIn) return;
 
     const timer = window.setInterval(() => {
       const now = Date.now();
+
+      // Track live away time while tab/app is backgrounded
+      if (tabHiddenAtMsRef.current !== null) {
+        const liveAway =
+          accumulatedAwaySecRef.current +
+          Math.max(0, Math.floor((now - tabHiddenAtMsRef.current) / 1000));
+        setTabAwaySeconds(liveAway);
+      }
 
       // Roll 60-second activity buckets
       if (now - minuteWindowStartMsRef.current >= 60_000) {
@@ -342,19 +573,18 @@ export function useWorkActivityMonitor({
         IDLE_AUTO_CHECKOUT_SECONDS
       );
 
-      // Fire auto check-out once per shift at 10 minutes of inactivity
       if (
         evaluated.shouldAutoCheckOut &&
         shiftId &&
         autoCheckoutFiredForShiftRef.current !== shiftId
       ) {
         autoCheckoutFiredForShiftRef.current = shiftId;
-        stopScreenCapture('stopped');
+        stopScreenCapture();
         void onAutoCheckOutRef.current(elapsedIdle);
         return;
       }
 
-      // 5-minute automatic screen capture when screen sharing is active
+      // 5-minute automatic screen capture when live screen sharing is active
       if (streamRef.current && streamRef.current.active) {
         if (lastCaptureAtMsRef.current) {
           const remainingMs = Math.max(
@@ -369,11 +599,42 @@ export function useWorkActivityMonitor({
         ) {
           void performCapture('auto_5m');
         }
+      } else if (isMobileOrFallback) {
+        const anchor = Math.max(
+          lastCaptureAtMsRef.current ?? shiftStartedAtMsRef.current,
+          mobileReminderSnoozeUntilRef.current - SCREENSHOT_INTERVAL_MS
+        );
+        const remainingMs = Math.max(0, SCREENSHOT_INTERVAL_MS - (now - anchor));
+        setNextCaptureInSec(Math.ceil(remainingMs / 1000));
+
+        const due =
+          now >= mobileReminderSnoozeUntilRef.current &&
+          shouldShowMobileCaptureReminder({
+            isCheckedIn,
+            isSharingScreen: false,
+            isMobileOrFallback: true,
+            lastCaptureAtMs: lastCaptureAtMsRef.current,
+            shiftStartedAtMs: shiftStartedAtMsRef.current,
+            nowMs: now,
+            intervalMs: SCREENSHOT_INTERVAL_MS,
+          });
+        if (due) {
+          setMobileReminderDue((prev) => {
+            if (!prev && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              try {
+                navigator.vibrate([120, 60, 120]);
+              } catch {
+                // Ignore vibration restrictions
+              }
+            }
+            return true;
+          });
+        }
       }
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [isCheckedIn, shiftId, performCapture, stopScreenCapture]);
+  }, [isCheckedIn, shiftId, performCapture, stopScreenCapture, isMobileOrFallback]);
 
   // Clean up tracks on unmount
   useEffect(() => {
@@ -403,6 +664,12 @@ export function useWorkActivityMonitor({
     screenStatus,
     screenError,
     isCapturingScreen: screenStatus === 'active',
+    captureCapability,
+    isMobileOrFallback,
+    isTabVisible,
+    tabSwitchCount,
+    tabAwaySeconds,
+    mobileReminderDue,
     lastCaptureAtMs,
     nextCaptureInSec,
     captureCount,
@@ -410,6 +677,8 @@ export function useWorkActivityMonitor({
     startScreenCapture,
     stopScreenCapture,
     captureNow: () => performCapture('manual'),
+    uploadScreenshotFile,
+    dismissMobileReminder,
     markActive,
   };
 }

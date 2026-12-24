@@ -1,4 +1,15 @@
-import { AlertTriangle, Camera, CheckCircle2, Clock, LogOut, MonitorPlay, X } from 'lucide-react';
+import { useRef, type ChangeEvent } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Clock,
+  ImagePlus,
+  LogOut,
+  MonitorPlay,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import { formatDurationSeconds, type IdleStateEvaluation } from '../lib/domain';
 import type { ScreenCaptureStatus } from '../hooks/useWorkActivityMonitor';
 
@@ -37,7 +48,7 @@ export function IdleWarningModal({
               Still working?
             </h2>
             <p className="mt-1 text-sm text-[#525866] leading-relaxed">
-              We haven&apos;t noticed mouse or keyboard activity for{' '}
+              We haven&apos;t noticed activity for{' '}
               <span className="font-semibold text-[#0A0A0A] tabular-nums">
                 {idleMinutes} {idleMinutes === 1 ? 'minute' : 'minutes'}
               </span>
@@ -113,7 +124,7 @@ export function AutoCheckOutNotice({
                 Checked out automatically
               </h2>
               <p className="mt-1 text-sm text-[#525866] leading-relaxed">
-                No mouse or keyboard activity was detected for 10 minutes, so your shift was saved and closed at{' '}
+                No activity was detected for 10 minutes, so your shift was saved and closed at{' '}
                 <span className="font-mono font-semibold text-[#0A0A0A]">{notice.checkOutTime}</span>{' '}
                 ({notice.durationLabel}).
               </p>
@@ -154,7 +165,11 @@ interface ScreenSharePromptProps {
   open: boolean;
   screenStatus: ScreenCaptureStatus;
   screenError: string | null;
+  supportsDisplayMedia?: boolean;
+  isMobileDevice?: boolean;
+  capturingNow?: boolean;
   onEnable: () => Promise<boolean>;
+  onUploadFile?: (file: File, source?: 'check_in' | 'auto_5m' | 'manual') => Promise<boolean>;
   onDismiss: () => void;
 }
 
@@ -162,24 +177,68 @@ export function ScreenSharePrompt({
   open,
   screenStatus,
   screenError,
+  supportsDisplayMedia = true,
+  isMobileDevice = false,
+  capturingNow = false,
   onEnable,
+  onUploadFile,
   onDismiss,
 }: ScreenSharePromptProps) {
+  const galleryRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+
   if (!open || screenStatus === 'active') return null;
 
+  const isMobileMode = isMobileDevice || !supportsDisplayMedia;
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file && onUploadFile) {
+      void onUploadFile(file, 'check_in').then((ok) => {
+        if (ok) onDismiss();
+      });
+    }
+  };
+
   return (
-    <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 z-40 sm:w-[390px] bg-white border border-[#E5E5E2] rounded-2xl shadow-lg p-5 space-y-3.5">
+    <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 z-40 sm:w-[400px] bg-white border border-[#E5E5E2] rounded-2xl shadow-lg p-5 space-y-3.5">
+      {onUploadFile && (
+        <>
+          <input
+            ref={galleryRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <input
+            ref={cameraRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+        </>
+      )}
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-lg bg-[#FFF8D6] text-[#0A0A0A] flex items-center justify-center shrink-0">
-            <MonitorPlay className="w-4.5 h-4.5" />
+            {isMobileMode ? (
+              <Smartphone className="w-4.5 h-4.5" />
+            ) : (
+              <MonitorPlay className="w-4.5 h-4.5" />
+            )}
           </div>
           <div>
             <h3 className="text-sm font-semibold text-[#0A0A0A]">
-              Enable 5-minute work captures
+              {isMobileMode ? 'Mobile work capture active' : 'Share entire screen to start'}
             </h3>
             <p className="mt-1 text-xs text-[#525866] leading-relaxed">
-              Share the screen or window you&apos;re working on. Your browser will ask once, and a snapshot saves every 5 minutes while checked in. Only you and workspace admins can view them.
+              {isMobileMode
+                ? 'Touch, focus, and app switches are tracked automatically. Upload a phone screenshot or snap a work photo now — we’ll remind you every 5 minutes.'
+                : 'Please choose "Entire Screen" when your browser asks. A snapshot saves every 5 minutes while checked in. Single tabs and windows are disabled.'}
             </p>
           </div>
         </div>
@@ -199,21 +258,144 @@ export function ScreenSharePrompt({
         </p>
       )}
 
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"
           onClick={onDismiss}
           className="px-3 py-2 text-xs font-medium text-[#525866] hover:text-[#0A0A0A] rounded-lg transition-colors"
         >
-          Not now
+          Later
+        </button>
+        {isMobileMode && onUploadFile && (
+          <>
+            <button
+              type="button"
+              disabled={capturingNow}
+              onClick={() => galleryRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors disabled:opacity-60"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              Upload screenshot
+            </button>
+            <button
+              type="button"
+              disabled={capturingNow}
+              onClick={() => cameraRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-lg transition-colors disabled:opacity-60"
+            >
+              <Camera className="w-3.5 h-3.5 text-[#FECD04]" />
+              Take photo
+            </button>
+          </>
+        )}
+        {!isMobileMode && supportsDisplayMedia && (
+          <button
+            type="button"
+            onClick={() => void onEnable()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors"
+          >
+            <MonitorPlay className="w-3.5 h-3.5" />
+            Share entire screen
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface MobileCaptureReminderToastProps {
+  open: boolean;
+  capturingNow: boolean;
+  onUploadFile: (file: File, source?: 'check_in' | 'auto_5m' | 'manual') => Promise<boolean>;
+  onDismiss: () => void;
+}
+
+export function MobileCaptureReminderToast({
+  open,
+  capturingNow,
+  onUploadFile,
+  onDismiss,
+}: MobileCaptureReminderToastProps) {
+  const galleryRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+
+  if (!open) return null;
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) {
+      void onUploadFile(file, 'auto_5m');
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 z-40 sm:w-[390px] bg-[#0A0A0A] text-white border border-[#FECD04]/70 rounded-2xl shadow-2xl p-4 space-y-3"
+    >
+      <input
+        ref={galleryRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-[#FECD04] text-[#0A0A0A] flex items-center justify-center shrink-0">
+            <Smartphone className="w-4 h-4" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-white">5-minute mobile capture due</p>
+            <p className="mt-0.5 text-[11px] text-[#C4C4C4] leading-relaxed">
+              Take a screenshot of your phone or snap a quick work photo to log this check-in window.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Snooze reminder"
+          className="p-1 text-[#9A9A9A] hover:text-white rounded"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="px-2.5 py-1.5 text-[11px] font-medium text-[#C4C4C4] hover:text-white rounded-lg"
+        >
+          Snooze 5m
         </button>
         <button
           type="button"
-          onClick={() => void onEnable()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors"
+          disabled={capturingNow}
+          onClick={() => galleryRef.current?.click()}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800] rounded-lg disabled:opacity-60"
         >
-          <Camera className="w-3.5 h-3.5" />
-          Share screen
+          <ImagePlus className="w-3.5 h-3.5" />
+          Upload screenshot
+        </button>
+        <button
+          type="button"
+          disabled={capturingNow}
+          onClick={() => cameraRef.current?.click()}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold bg-[#1F1F1F] text-white border border-[#3A3A3A] hover:border-[#FECD04] rounded-lg disabled:opacity-60"
+        >
+          <Camera className="w-3.5 h-3.5 text-[#FECD04]" />
+          Photo
         </button>
       </div>
     </div>

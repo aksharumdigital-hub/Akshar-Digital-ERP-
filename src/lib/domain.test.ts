@@ -39,6 +39,7 @@ import {
   countUnreadGroupMessages,
   CRM_CSV_HEADERS,
   DEFAULT_MY_DAY_SHORTCUTS,
+  detectCaptureCapability,
   detectIncomingNotifications,
   evaluateWorkflowCondition,
   extractSafeUrlsFromText,
@@ -65,6 +66,7 @@ import {
   hasModuleAccess,
   isCrmAdminMember,
   isCrmAdminSyncedForCaller,
+  isEntireScreenDisplaySurface,
   isTaskCheckedIn,
   isTerminalInvoiceStatus,
   LEAD_ACTIVITIES,
@@ -95,6 +97,7 @@ import {
   sanitizeEmployeeScreenshotPayload,
   SCREENSHOT_INTERVAL_MS,
   shouldCaptureScreenshot,
+  shouldShowMobileCaptureReminder,
   summarizeEmployeeScreenshots,
   TIMESHEET_CSV_HEADERS,
   toDateIso,
@@ -2374,6 +2377,117 @@ test('buildErpAssistantContext includes organization directory, missing check-in
   assert.equal(ctx.workforce.screenshotsSummary?.todayCount, 4);
   assert.equal(ctx.viewer.gamification?.attendanceStreak, 4);
   assert.equal(ctx.viewer.gamification?.leaderboardTop?.[0].name, 'Akshar Admin');
+});
+
+test('detectCaptureCapability classifies desktop, Android, iPhone, and iPad accurately', () => {
+  const desktop = detectCaptureCapability({
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
+    maxTouchPoints: 0,
+    hasDisplayMedia: true,
+    isStandalone: false,
+  });
+  assert.equal(desktop.isMobileDevice, false);
+  assert.equal(desktop.supportsDisplayMedia, true);
+  assert.equal(desktop.recommendedMode, 'display_media');
+
+  const iphone = detectCaptureCapability({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1',
+    maxTouchPoints: 5,
+    hasDisplayMedia: true, // even if polyfilled, iOS blocks getDisplayMedia
+    isStandalone: true,
+  });
+  assert.equal(iphone.isMobileDevice, true);
+  assert.equal(iphone.isIOS, true);
+  assert.equal(iphone.supportsDisplayMedia, false);
+  assert.equal(iphone.isStandalonePwa, true);
+  assert.equal(iphone.recommendedMode, 'mobile_upload');
+
+  const ipadDesktopUa = detectCaptureCapability({
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/18.0 Safari/605.1.15',
+    maxTouchPoints: 5,
+    hasDisplayMedia: false,
+  });
+  assert.equal(ipadDesktopUa.isIOS, true);
+  assert.equal(ipadDesktopUa.isMobileDevice, true);
+  assert.equal(ipadDesktopUa.recommendedMode, 'mobile_upload');
+
+  const android = detectCaptureCapability({
+    userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/130.0.0.0 Mobile Safari/537.36',
+    maxTouchPoints: 5,
+    hasDisplayMedia: false,
+  });
+  assert.equal(android.isAndroid, true);
+  assert.equal(android.isMobileDevice, true);
+  assert.equal(android.supportsDisplayMedia, false);
+  assert.equal(android.recommendedMode, 'mobile_upload');
+});
+
+test('shouldShowMobileCaptureReminder triggers after 5 minutes only when checked in on mobile without screen share', () => {
+  const start = 1_000_000;
+  assert.equal(
+    shouldShowMobileCaptureReminder({
+      isCheckedIn: false,
+      isSharingScreen: false,
+      isMobileOrFallback: true,
+      lastCaptureAtMs: null,
+      shiftStartedAtMs: start,
+      nowMs: start + 400_000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowMobileCaptureReminder({
+      isCheckedIn: true,
+      isSharingScreen: true,
+      isMobileOrFallback: true,
+      lastCaptureAtMs: null,
+      shiftStartedAtMs: start,
+      nowMs: start + 400_000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowMobileCaptureReminder({
+      isCheckedIn: true,
+      isSharingScreen: false,
+      isMobileOrFallback: true,
+      lastCaptureAtMs: null,
+      shiftStartedAtMs: start,
+      nowMs: start + 299_999,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowMobileCaptureReminder({
+      isCheckedIn: true,
+      isSharingScreen: false,
+      isMobileOrFallback: true,
+      lastCaptureAtMs: null,
+      shiftStartedAtMs: start,
+      nowMs: start + 300_000,
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowMobileCaptureReminder({
+      isCheckedIn: true,
+      isSharingScreen: false,
+      isMobileOrFallback: true,
+      lastCaptureAtMs: start + 250_000,
+      shiftStartedAtMs: start,
+      nowMs: start + 400_000,
+    }),
+    false
+  );
+});
+
+test('isEntireScreenDisplaySurface accepts only full monitor captures or unspecified surfaces', () => {
+  assert.equal(isEntireScreenDisplaySurface('monitor'), true);
+  assert.equal(isEntireScreenDisplaySurface('MONITOR'), true);
+  assert.equal(isEntireScreenDisplaySurface(undefined), true);
+  assert.equal(isEntireScreenDisplaySurface('window'), false);
+  assert.equal(isEntireScreenDisplaySurface('browser'), false);
+  assert.equal(isEntireScreenDisplaySurface('application'), false);
 });
 
 

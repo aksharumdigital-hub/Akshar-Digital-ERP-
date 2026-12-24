@@ -56,6 +56,7 @@ import { ProfileModule } from './components/ProfileModule';
 import {
   AutoCheckOutNotice,
   IdleWarningModal,
+  MobileCaptureReminderToast,
   ScreenSharePrompt,
 } from './components/IdleStatusBanner';
 import { useWorkActivityMonitor } from './hooks/useWorkActivityMonitor';
@@ -1435,6 +1436,18 @@ function CrmApp() {
     }
     return ok;
   }, [workMonitor, showToast]);
+
+  const handleUploadScreenshotFile = useCallback(
+    async (file: File, source: 'check_in' | 'auto_5m' | 'manual' = 'manual') => {
+      const ok = await workMonitor.uploadScreenshotFile(file, source);
+      if (ok) {
+        setScreenPromptOpen(false);
+        showToast('Work capture saved to employee screenshots.');
+      }
+      return ok;
+    },
+    [workMonitor, showToast]
+  );
 
   // --- CRM Lead & Opportunity Handlers ---
 
@@ -3724,6 +3737,12 @@ function CrmApp() {
               nextCaptureInSec={workMonitor.nextCaptureInSec}
               onStartScreenCapture={handleStartScreenCapture}
               onStopScreenCapture={() => workMonitor.stopScreenCapture('stopped')}
+              onUploadScreenshotFile={handleUploadScreenshotFile}
+              isMobileDevice={workMonitor.captureCapability.isMobileDevice}
+              supportsDisplayMedia={workMonitor.captureCapability.supportsDisplayMedia}
+              capturingNow={workMonitor.capturingNow}
+              tabSwitchCount={workMonitor.tabSwitchCount}
+              tabAwaySeconds={workMonitor.tabAwaySeconds}
               level={userGamification.level}
               levelTitle={userGamification.levelTitle}
               totalXp={userGamification.totalXp}
@@ -4017,7 +4036,12 @@ function CrmApp() {
               onStartScreenCapture={handleStartScreenCapture}
               onStopScreenCapture={() => workMonitor.stopScreenCapture('stopped')}
               onCaptureNow={workMonitor.captureNow}
+              onUploadScreenshotFile={handleUploadScreenshotFile}
               onDeleteScreenshot={handleDeleteScreenshotRequest}
+              isMobileDevice={workMonitor.captureCapability.isMobileDevice}
+              supportsDisplayMedia={workMonitor.captureCapability.supportsDisplayMedia}
+              tabSwitchCount={workMonitor.tabSwitchCount}
+              tabAwaySeconds={workMonitor.tabAwaySeconds}
             />
           )}
         </main>
@@ -4074,8 +4098,19 @@ function CrmApp() {
         open={Boolean(openShift) && screenPromptOpen}
         screenStatus={workMonitor.screenStatus}
         screenError={workMonitor.screenError}
+        supportsDisplayMedia={workMonitor.captureCapability.supportsDisplayMedia}
+        isMobileDevice={workMonitor.captureCapability.isMobileDevice}
+        capturingNow={workMonitor.capturingNow}
         onEnable={handleStartScreenCapture}
+        onUploadFile={handleUploadScreenshotFile}
         onDismiss={() => setScreenPromptOpen(false)}
+      />
+
+      <MobileCaptureReminderToast
+        open={Boolean(openShift) && !screenPromptOpen && workMonitor.mobileReminderDue}
+        capturingNow={workMonitor.capturingNow}
+        onUploadFile={handleUploadScreenshotFile}
+        onDismiss={workMonitor.dismissMobileReminder}
       />
 
       {/* Gamification XP Gain & Level-Up Celebration Overlays */}
