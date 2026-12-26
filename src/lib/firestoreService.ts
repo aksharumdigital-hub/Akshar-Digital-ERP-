@@ -13,18 +13,24 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  chunkArray,
   getDefaultProbabilityForStage,
   getPermissionPreset,
   PRIMARY_ADMIN_EMAIL,
-  sanitizeEmployeeScreenshotPayload,
+  pruneUndefinedFields,
+  sanitizeLeadCreatePayload,
+  sanitizeLeadUpdatePayload,
   sanitizeNotificationPayload,
   sanitizeTaskPayload,
+  sanitizeWorkActivityPayload,
   selectBestTeamMemberForUser,
+  shouldUpdateUserDirectoryDoc,
   toTimestampMs,
 } from './domain';
 import type {
@@ -37,7 +43,6 @@ import type {
   Client,
   CrmHistoryEntry,
   DirectMessage,
-  EmployeeScreenshot,
   Expense,
   ExpenseStatus,
   HrDocument,
@@ -58,6 +63,7 @@ import type {
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
+  WorkActivityRecord,
   WorkspaceUser,
 } from '../types/crm';
 
@@ -282,7 +288,7 @@ export function subscribeOwnTeamMembers(
 export function subscribeAdminNotifications(
   onData: (items: AppNotification[]) => void,
   onError?: (err: Error) => void,
-  maxDocs = 200
+  maxDocs = 120
 ): Unsubscribe {
   let cancelled = false;
   let activeUnsub: Unsubscribe = () => {};
@@ -307,7 +313,7 @@ export function subscribeAdminNotifications(
     const fallbackQuery = query(
       collection(db, 'notifications'),
       where('category', '==', 'admin_event'),
-      limit(Math.max(maxDocs, 500))
+      limit(Math.min(Math.max(maxDocs, 50), 150))
     );
     activeUnsub = onSnapshot(
       fallbackQuery,
@@ -345,128 +351,240 @@ export function subscribeAdminNotifications(
   };
 }
 
+// --- One-Time Cached Fetchers (zero listener teardown/remount overhead) ---
+
+export async function fetchCollectionOnce<T extends { id: string }>(
+  collectionName: string,
+  ownerId: string,
+  maxDocs = 40
+): Promise<T[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, collectionName), where('ownerId', '==', ownerId), limit(maxDocs))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, collectionName);
+  }
+}
+
+export async function fetchDirectoryOnce<T extends { id: string }>(
+  collectionName: string,
+  maxDocs = 60
+): Promise<T[]> {
+  try {
+    const snap = await getDocs(query(collection(db, collectionName), limit(maxDocs)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, collectionName);
+  }
+}
+
+export async function fetchOwnerOrSharedOnce<T extends { id: string }>(
+  collectionName: string,
+  userId: string,
+  sharedField: string,
+  maxDocs = 40
+): Promise<T[]> {
+  try {
+    const queries = [
+      getDocs(query(collection(db, collectionName), where('ownerId', '==', userId), limit(maxDocs))),
+    ];
+    if (sharedField && sharedField !== 'ownerId') {
+      queries.push(
+        getDocs(query(collection(db, collectionName), where(sharedField, '==', userId), limit(maxDocs)))
+      );
+    }
+    const snaps = await Promise.all(queries);
+    const map = new Map<string, T>();
+    for (const snap of snaps) {
+      for (const d of snap.docs) {
+        map.set(d.id, { id: d.id, ...(d.data() as Omit<T, 'id'>) } as T);
+      }
+    }
+    return Array.from(map.values());
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, collectionName);
+  }
+}
+
+export async function fetchOwnerOrSharedFieldsOnce<T extends { id: string }>(
+  collectionName: string,
+  userId: string,
+  sharedFields: string[],
+  maxDocs = 40
+): Promise<T[]> {
+  try {
+    const fields = ['ownerId', ...sharedFields.filter((f) => f && f !== 'ownerId')];
+    const snaps = await Promise.all(
+      fields.map((field) =>
+        getDocs(query(collection(db, collectionName), where(field, '==', userId), limit(maxDocs)))
+      )
+    );
+    const map = new Map<string, T>();
+    for (const snap of snaps) {
+      for (const d of snap.docs) {
+        map.set(d.id, { id: d.id, ...(d.data() as Omit<T, 'id'>) } as T);
+      }
+    }
+    return Array.from(map.values());
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, collectionName);
+  }
+}
+
 // --- User <-> Workforce Auto-Connection ---
 
-export async function syncUserToWorkforce(user: User): Promise<string> {
-  const displayName = (user.displayName || user.email?.split('@')[0] || 'Agency Member').trim();
-  const email = (user.email || '').trim().toLowerCase();
-  const userRef = doc(db, 'users', user.uid);
+const inflightUserSync = new Map<string, Promise<string>>();
+const syncedUserCache = new Map<string, string>();
 
-  let memberId = '';
+export async function syncUserToWorkforce(user: User, force = false): Promise<string> {
+  if (!force && syncedUserCache.has(user.uid)) {
+    return syncedUserCache.get(user.uid) || '';
+  }
+  const existingPromise = inflightUserSync.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
 
-  try {
-    // 1. Query only teamMembers the caller is allowed to read (linkedUserId, ownerId, matching email).
-    // Prefer an active CRM Admin record if duplicate profiles exist for the same person.
-    const querySnaps = await Promise.all([
-      getDocs(query(collection(db, 'teamMembers'), where('linkedUserId', '==', user.uid), limit(25))),
-      getDocs(query(collection(db, 'teamMembers'), where('ownerId', '==', user.uid), limit(25))),
-      ...(email
-        ? [getDocs(query(collection(db, 'teamMembers'), where('email', '==', email), limit(25)))]
-        : []),
-    ]);
-    const memberMap = new Map<
-      string,
-      {
-        id: string;
-        email: string;
-        active: boolean;
-        linkedUserId: string;
-        permissions: TeamMember['permissions'];
-        ownerId: string;
+  const task = (async () => {
+    const displayName = (user.displayName || user.email?.split('@')[0] || 'Agency Member').trim();
+    const email = (user.email || '').trim().toLowerCase();
+    const userRef = doc(db, 'users', user.uid);
+
+    let memberId = '';
+
+    try {
+      // 1. Bounded lookup for teamMembers the caller is allowed to read.
+      const querySnaps = await Promise.all([
+        getDocs(query(collection(db, 'teamMembers'), where('linkedUserId', '==', user.uid), limit(5))),
+        getDocs(query(collection(db, 'teamMembers'), where('ownerId', '==', user.uid), limit(5))),
+        ...(email
+          ? [getDocs(query(collection(db, 'teamMembers'), where('email', '==', email), limit(5)))]
+          : []),
+      ]);
+      const memberMap = new Map<
+        string,
+        {
+          id: string;
+          email: string;
+          active: boolean;
+          linkedUserId: string;
+          permissions: TeamMember['permissions'];
+          ownerId: string;
+        }
+      >();
+      for (const snap of querySnaps) {
+        for (const docSnap of snap.docs) {
+          const d = docSnap.data();
+          memberMap.set(docSnap.id, {
+            id: docSnap.id,
+            email: typeof d?.email === 'string' ? d.email : '',
+            active: Boolean(d?.active),
+            linkedUserId: typeof d?.linkedUserId === 'string' ? d.linkedUserId : '',
+            permissions: d?.permissions,
+            ownerId: typeof d?.ownerId === 'string' ? d.ownerId : '',
+          });
+        }
       }
-    >();
-    for (const snap of querySnaps) {
-      for (const docSnap of snap.docs) {
-        const d = docSnap.data();
-        memberMap.set(docSnap.id, {
-          id: docSnap.id,
-          email: typeof d?.email === 'string' ? d.email : '',
-          active: Boolean(d?.active),
-          linkedUserId: typeof d?.linkedUserId === 'string' ? d.linkedUserId : '',
-          permissions: d?.permissions,
-          ownerId: typeof d?.ownerId === 'string' ? d.ownerId : '',
-        });
+      const candidateMembers = Array.from(memberMap.values());
+      const matchedDoc = selectBestTeamMemberForUser(candidateMembers, user.uid, email);
+      if (matchedDoc) {
+        memberId = matchedDoc.id;
+        if (
+          (matchedDoc.ownerId === user.uid || !matchedDoc.linkedUserId) &&
+          matchedDoc.linkedUserId !== user.uid
+        ) {
+          await updateDoc(doc(db, 'teamMembers', memberId), {
+            linkedUserId: user.uid,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
       }
-    }
-    const candidateMembers = Array.from(memberMap.values());
-    const matchedDoc = selectBestTeamMemberForUser(candidateMembers, user.uid, email);
-    if (matchedDoc) {
-      memberId = matchedDoc.id;
-      if ((matchedDoc.ownerId === user.uid || !matchedDoc.linkedUserId) && matchedDoc.linkedUserId !== user.uid) {
-        await updateDoc(doc(db, 'teamMembers', memberId), {
+
+      // 2. Auto-create a connected Workforce profile if none exists yet
+      const isPrimary = email === PRIMARY_ADMIN_EMAIL;
+      if (!memberId) {
+        const created = await addDoc(collection(db, 'teamMembers'), {
+          name: displayName,
+          email,
+          role: isPrimary ? 'Admin' : 'Agency Member',
+          department: isPrimary ? 'founding' : 'operation',
+          employmentType: 'full_time',
+          hourlyRate: 0,
+          weeklyCapacityHours: 40,
+          active: true,
           linkedUserId: user.uid,
+          employeeCode: `EMP-${user.uid.slice(0, 4).toUpperCase()}`,
+          managerName: '',
+          joiningDate: new Date().toISOString().slice(0, 10),
+          workMode: 'office',
+          phone: '',
+          monthlySalary: 0,
+          notes: 'Connected automatically from Firebase account.',
+          permissions: getPermissionPreset(isPrimary ? 'admin' : 'standard'),
+          ownerId: user.uid,
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        }).catch(() => {});
-      }
-    }
-
-    // 2. Auto-create a connected Workforce profile if none exists yet
-    const isPrimary = email === PRIMARY_ADMIN_EMAIL;
-    if (!memberId) {
-      const created = await addDoc(collection(db, 'teamMembers'), {
-        name: displayName,
-        email,
-        role: isPrimary ? 'Admin' : 'Agency Member',
-        department: isPrimary ? 'founding' : 'operation',
-        employmentType: 'full_time',
-        hourlyRate: 0,
-        weeklyCapacityHours: 40,
-        active: true,
-        linkedUserId: user.uid,
-        employeeCode: `EMP-${user.uid.slice(0, 4).toUpperCase()}`,
-        managerName: '',
-        joiningDate: new Date().toISOString().slice(0, 10),
-        workMode: 'office',
-        phone: '',
-        monthlySalary: 0,
-        notes: 'Connected automatically from Firebase account.',
-        permissions: getPermissionPreset(isPrimary ? 'admin' : 'standard'),
-        ownerId: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      memberId = created.id;
-    } else if (isPrimary) {
-      const existingMemberSnap = await getDoc(doc(db, 'teamMembers', memberId));
-      const existingMemberData = existingMemberSnap.data();
-      if (existingMemberSnap.exists() && existingMemberData?.permissions?.crm !== 'admin') {
+        });
+        memberId = created.id;
+      } else if (isPrimary && matchedDoc && matchedDoc.permissions?.crm !== 'admin') {
+        // Reuse permissions already fetched above (avoids an extra getDoc read).
         await updateDoc(doc(db, 'teamMembers', memberId), {
           permissions: getPermissionPreset('admin'),
           updatedAt: serverTimestamp(),
         }).catch(() => {});
       }
+
+      // 3. Upsert /users/{uid} directory doc only when fields actually changed.
+      const existingUserSnap = await getDoc(userRef);
+      if (existingUserSnap.exists()) {
+        const prev = existingUserSnap.data();
+        const nextDisplayName = displayName || (typeof prev?.displayName === 'string' ? prev.displayName : 'Agency Member');
+        const nextMemberId = memberId || (typeof prev?.memberId === 'string' ? prev.memberId : '');
+        if (
+          shouldUpdateUserDirectoryDoc(prev, {
+            displayName: nextDisplayName,
+            email,
+            memberId: nextMemberId,
+            active: true,
+          })
+        ) {
+          await updateDoc(userRef, {
+            displayName: nextDisplayName,
+            email,
+            memberId: nextMemberId,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else {
+        await setDoc(userRef, {
+          uid: user.uid,
+          displayName,
+          email,
+          role: 'Agency Member',
+          functionalTeam: 'operation',
+          businessUnit: 'ADCA',
+          memberId,
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      syncedUserCache.set(user.uid, memberId);
+    } catch (err) {
+      console.warn('User-to-Workforce sync skipped:', err);
+    } finally {
+      inflightUserSync.delete(user.uid);
     }
 
-    // 4. Upsert /users/{uid} directory doc
-    const existingUserSnap = await getDoc(userRef);
-    if (existingUserSnap.exists()) {
-      const prev = existingUserSnap.data();
-      await updateDoc(userRef, {
-        displayName: displayName || prev.displayName || 'Agency Member',
-        email,
-        memberId: memberId || prev.memberId || '',
-        active: true,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(userRef, {
-        uid: user.uid,
-        displayName,
-        email,
-        role: 'Agency Member',
-        functionalTeam: 'operation',
-        businessUnit: 'ADCA',
-        memberId,
-        active: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    console.warn('User-to-Workforce sync skipped:', err);
-  }
+    return memberId;
+  })();
 
-  return memberId;
+  inflightUserSync.set(user.uid, task);
+  return task;
 }
 
 export async function linkUserAndMember(uid: string, memberId: string): Promise<void> {
@@ -580,10 +698,9 @@ export async function createLead(
   data: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   try {
+    const clean = sanitizeLeadCreatePayload(data);
     const ref = await addDoc(collection(db, 'leads'), {
-      ...data,
-      assignedToUid: data.assignedToUid ?? '',
-      assignedToEmail: data.assignedToEmail ?? '',
+      ...clean,
       ownerId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -599,8 +716,10 @@ export async function updateLead(
   data: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
+    const clean = sanitizeLeadUpdatePayload(data);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'leads', leadId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -608,8 +727,13 @@ export async function updateLead(
   }
 }
 
-export async function moveLeadStage(leadId: string, stage: LeadStage): Promise<void> {
+export async function moveLeadStage(
+  leadId: string,
+  stage: LeadStage,
+  repairFields?: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
   await updateLead(leadId, {
+    ...(repairFields ?? {}),
     stage,
     probability: getDefaultProbabilityForStage(stage),
   });
@@ -647,8 +771,10 @@ export async function updateLeadActivity(
   data: Partial<Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'leadActivities', activityId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -719,6 +845,24 @@ export async function markNotificationRead(notificationId: string, read: boolean
   }
 }
 
+export async function markNotificationsReadBatch(notificationIds: string[]): Promise<void> {
+  if (notificationIds.length === 0) return;
+  try {
+    for (const chunk of chunkArray(notificationIds, 400)) {
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.update(doc(db, 'notifications', id), {
+          read: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+  }
+}
+
 export async function deleteNotification(notificationId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'notifications', notificationId));
@@ -751,8 +895,10 @@ export async function updateTimesheetEntry(
   data: Partial<Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'timesheets', entryId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -892,8 +1038,10 @@ export async function updateAttendanceRecord(
   >
 ): Promise<void> {
   try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'attendance', recordId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -1062,8 +1210,10 @@ export async function updateClient(
   data: Partial<Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'clients', clientId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -1104,8 +1254,10 @@ export async function updateProject(
   data: Partial<Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'projects', projectId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -1370,8 +1522,10 @@ export async function updateInvoice(
   data: Partial<Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'invoices', invoiceId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -1499,8 +1653,10 @@ export async function updateTask(
   data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'tasks', taskId), {
-      ...data,
+      ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -1560,34 +1716,54 @@ export async function saveUserMyDayShortcuts(
   }
 }
 
-// --- Employee Screen Captures (5-minute interval work monitoring) ---
+// --- Lightweight Live Work Activity Presence (1 tiny doc per employee) ---
 
-export async function createEmployeeScreenshot(
+export async function upsertWorkActivity(
   ownerId: string,
-  data: Omit<EmployeeScreenshot, 'id' | 'ownerId' | 'createdAt'>
-): Promise<string> {
-  const clean = sanitizeEmployeeScreenshotPayload({
+  data: Omit<WorkActivityRecord, 'id' | 'ownerId' | 'updatedAt'>
+): Promise<void> {
+  const clean = sanitizeWorkActivityPayload({
     ...data,
     userId: ownerId,
   });
   try {
-    const ref = await addDoc(collection(db, 'employeeScreenshots'), {
+    await setDoc(doc(db, 'workActivity', ownerId), {
       ...clean,
       ownerId,
-      createdAt: serverTimestamp(),
+      userId: ownerId,
+      updatedAt: serverTimestamp(),
     });
-    return ref.id;
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'employeeScreenshots');
+    handleFirestoreError(err, OperationType.WRITE, `workActivity/${ownerId}`);
   }
 }
 
-export async function deleteEmployeeScreenshot(shotId: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, 'employeeScreenshots', shotId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `employeeScreenshots/${shotId}`);
+/**
+ * Loads live employee presence using minimal read units:
+ * - Admin: single bounded getDocs (1 doc per employee, ~350 bytes each)
+ * - Employee: single getDoc for own record (1 read unit)
+ */
+export async function fetchWorkActivitiesOnce(options: {
+  isAdmin: boolean;
+  userId: string;
+  maxDocs?: number;
+}): Promise<WorkActivityRecord[]> {
+  if (!options.isAdmin) {
+    try {
+      const snap = await getDoc(doc(db, 'workActivity', options.userId));
+      if (!snap.exists()) return [];
+      return [
+        {
+          id: snap.id,
+          ...(snap.data() as Omit<WorkActivityRecord, 'id'>),
+        } as WorkActivityRecord,
+      ];
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `workActivity/${options.userId}`);
+    }
   }
+  const rows = await fetchDirectoryOnce<WorkActivityRecord>('workActivity', options.maxDocs ?? 60);
+  return rows.sort((a, b) => (b.lastUpdatedMs || 0) - (a.lastUpdatedMs || 0));
 }
 
 export type { WorkspaceUser };

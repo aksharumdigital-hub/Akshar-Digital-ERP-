@@ -1,8 +1,10 @@
 import { z } from 'zod';
 
-const optionalIdSchema = z.string().max(128).regex(/^$|^[a-zA-Z0-9_-]+$/);
+const optionalIdSchema = z.string().trim().max(128).regex(/^$|^[a-zA-Z0-9_-]+$/);
 const optionalEmailSchema = z
   .string()
+  .trim()
+  .toLowerCase()
   .max(160)
   .regex(/^$|^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Please enter a valid email address.');
 const optionalBusinessUnitSchema = z.enum(['ADCA', 'SB', 'SBS']).optional();

@@ -8,6 +8,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -33,6 +34,7 @@ import {
   DUE_DATE_BUCKET_OPTIONS,
   formatCurrency,
   formatDurationSeconds,
+  formatUserFacingFirestoreError,
   generateNextLeadCode,
   getActivityElapsedSeconds,
   getDefaultProbabilityForStage,
@@ -190,6 +192,7 @@ export function CrmModule({
   const [form, setForm] = useState(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [mutatingLeadId, setMutatingLeadId] = useState<string | null>(null);
 
   const rawLeads = useMemo(
     () => leads.filter((l) => getLeadRecordType(l) === 'lead'),
@@ -378,36 +381,51 @@ export function CrmModule({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusLeadId]);
 
+  const closeModal = () => {
+    if (saving) return;
+    setShowCreateModal(false);
+    setEditingLead(null);
+    setFormError(null);
+  };
+
   const openEditModal = (lead: Lead) => {
     setEditingLead(lead);
     setFormError(null);
     setModalTab('details');
+    const safeRevenue =
+      typeof lead.expectedRevenue === 'number' && Number.isFinite(lead.expectedRevenue)
+        ? String(lead.expectedRevenue)
+        : '0';
+    const safeProb =
+      typeof lead.probability === 'number' && Number.isFinite(lead.probability)
+        ? String(lead.probability)
+        : String(getDefaultProbabilityForStage(lead.stage));
     setForm({
       recordType: getLeadRecordType(lead),
       leadCode: lead.leadCode || '',
       dateCreated: lead.dateCreated || todayIso,
-      leadOwner: lead.leadOwner || defaultOwnerName,
+      leadOwner: lead.leadOwner || '',
       assignedToUid: lead.assignedToUid || '',
       assignedToEmail: lead.assignedToEmail || '',
-      title: lead.title,
-      company: lead.company,
-      contactName: lead.contactName,
-      contactEmail: lead.contactEmail,
-      contactPhone: lead.contactPhone,
+      title: lead.title || '',
+      company: lead.company || '',
+      contactName: lead.contactName || '',
+      contactEmail: lead.contactEmail || '',
+      contactPhone: lead.contactPhone || '',
       secondaryPhone: lead.secondaryPhone || '',
       website: lead.website || '',
       socialIg: lead.socialIg || '',
       socialFb: lead.socialFb || '',
       socialGmb: lead.socialGmb || '',
       socialLn: lead.socialLn || '',
-      expectedRevenue: String(lead.expectedRevenue),
-      probability: String(lead.probability),
-      stage: lead.stage,
-      source: lead.source,
-      serviceType: lead.serviceType,
-      expectedCloseDate: lead.expectedCloseDate,
+      expectedRevenue: safeRevenue,
+      probability: safeProb,
+      stage: lead.stage || 'new',
+      source: lead.source || LEAD_SOURCES[0],
+      serviceType: lead.serviceType || AGENCY_SERVICES[0],
+      expectedCloseDate: lead.expectedCloseDate || '',
       businessUnit: lead.businessUnit ?? 'ADCA',
-      notes: lead.notes,
+      notes: lead.notes || '',
     });
     setShowCreateModal(true);
   };
@@ -420,15 +438,49 @@ export function CrmModule({
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const derivedTitle = form.title.trim() || `${form.company.trim()} — ${form.serviceType}`;
+    const trimmedCompany = form.company.trim();
+    const trimmedService = form.serviceType.trim();
+    const derivedTitle = (
+      form.title.trim() ||
+      (trimmedCompany
+        ? trimmedService
+          ? `${trimmedCompany} — ${trimmedService}`
+          : trimmedCompany
+        : '')
+    ).slice(0, 140);
+    const rawRev = String(form.expectedRevenue ?? '').replace(/,/g, '').trim();
+    const parsedRev = rawRev === '' ? 0 : Number(rawRev);
+    const rawProb = String(form.probability ?? '').trim();
+    const parsedProb = rawProb === '' ? getDefaultProbabilityForStage(form.stage) : Number(rawProb);
+    const matchedUser = form.assignedToUid.trim()
+      ? assignableUsers.find((u) => u.uid === form.assignedToUid.trim())
+      : undefined;
+
     const parsed = leadInputSchema.safeParse({
       ...form,
       title: derivedTitle,
-      expectedRevenue: Number(form.expectedRevenue) || 0,
-      probability: Number(form.probability) || 0,
+      company: trimmedCompany,
+      contactName: form.contactName.trim(),
+      contactEmail: form.contactEmail.trim().toLowerCase(),
+      assignedToUid: form.assignedToUid.trim(),
+      assignedToEmail: (matchedUser?.email || form.assignedToEmail).trim().toLowerCase(),
+      leadOwner: (form.leadOwner || matchedUser?.name || '').trim(),
+      expectedRevenue: Number.isFinite(parsedRev) ? parsedRev : NaN,
+      probability: Number.isFinite(parsedProb) ? parsedProb : NaN,
     });
     if (!parsed.success) {
-      setFormError(parsed.error.issues[0]?.message || 'Please check the record fields.');
+      const issue = parsed.error.issues[0];
+      const field = String(issue?.path?.[0] ?? '');
+      const onlineFields = new Set([
+        'website',
+        'socialIg',
+        'socialFb',
+        'socialGmb',
+        'socialLn',
+        'notes',
+      ]);
+      setModalTab(onlineFields.has(field) ? 'online' : 'details');
+      setFormError(issue?.message || 'Please check the record fields.');
       return;
     }
     setSaving(true);
@@ -444,36 +496,75 @@ export function CrmModule({
       }
       setShowCreateModal(false);
       setEditingLead(null);
+      setFormError(null);
+    } catch (err) {
+      setFormError(formatUserFacingFirestoreError(err, 'Could not save changes. Please try again.'));
     } finally {
       setSaving(false);
     }
   };
 
+  const handleStageChange = async (lead: Lead, nextStage: LeadStage) => {
+    if (mutatingLeadId === lead.id || lead.stage === nextStage) return;
+    setMutatingLeadId(lead.id);
+    try {
+      await onMoveStage(lead, nextStage);
+    } catch {
+      // Error toast is already displayed by the parent handler.
+    } finally {
+      setMutatingLeadId(null);
+    }
+  };
+
   const handleConvertToOpportunity = async (lead: Lead) => {
+    if (mutatingLeadId === lead.id) return;
+    setMutatingLeadId(lead.id);
     const nextStage: LeadStage = lead.stage === 'new' ? 'qualified' : lead.stage;
     const nextProbability =
-      lead.stage === 'new' ? getDefaultProbabilityForStage('qualified') : lead.probability;
-    await onUpdateLead(lead.id, {
-      recordType: 'opportunity',
-      convertedAt: todayIso,
-      stage: nextStage,
-      probability: nextProbability,
-    });
-    setSection('opportunities');
-    setSelectedLead(null);
+      lead.stage === 'new'
+        ? getDefaultProbabilityForStage('qualified')
+        : typeof lead.probability === 'number' && Number.isFinite(lead.probability)
+          ? lead.probability
+          : getDefaultProbabilityForStage(nextStage);
+    try {
+      await onUpdateLead(lead.id, {
+        recordType: 'opportunity',
+        convertedAt: todayIso,
+        stage: nextStage,
+        probability: nextProbability,
+      });
+      setSection('opportunities');
+      setSelectedLead(null);
+    } catch {
+      // Keep drawer and section unchanged; error toast is shown by parent handler.
+    } finally {
+      setMutatingLeadId(null);
+    }
   };
 
   const handleMoveBackToLead = async (lead: Lead) => {
-    await onUpdateLead(lead.id, {
-      recordType: 'lead',
-      stage: lead.stage === 'won' || lead.stage === 'lost' ? 'new' : lead.stage,
-      probability:
-        lead.stage === 'won' || lead.stage === 'lost'
-          ? getDefaultProbabilityForStage('new')
-          : lead.probability,
-    });
-    setSection('leads');
-    setSelectedLead(null);
+    if (mutatingLeadId === lead.id) return;
+    setMutatingLeadId(lead.id);
+    const nextStage: LeadStage = lead.stage === 'won' || lead.stage === 'lost' ? 'new' : lead.stage;
+    const nextProbability =
+      lead.stage === 'won' || lead.stage === 'lost'
+        ? getDefaultProbabilityForStage('new')
+        : typeof lead.probability === 'number' && Number.isFinite(lead.probability)
+          ? lead.probability
+          : getDefaultProbabilityForStage(nextStage);
+    try {
+      await onUpdateLead(lead.id, {
+        recordType: 'lead',
+        stage: nextStage,
+        probability: nextProbability,
+      });
+      setSection('leads');
+      setSelectedLead(null);
+    } catch {
+      // Keep drawer and section unchanged; error toast is shown by parent handler.
+    } finally {
+      setMutatingLeadId(null);
+    }
   };
 
   const renderLinkItem = (label: string, value?: string) => {
@@ -924,10 +1015,11 @@ export function CrmModule({
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
+                              disabled={mutatingLeadId === lead.id}
                               onClick={() => void handleConvertToOpportunity(lead)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded transition-colors disabled:opacity-60"
                             >
-                              Convert
+                              {mutatingLeadId === lead.id ? 'Converting...' : 'Convert'}
                               <ArrowRight className="w-3 h-3" />
                             </button>
                             <button
@@ -1061,8 +1153,9 @@ export function CrmModule({
                               <select
                                 id={`move-${lead.id}`}
                                 value={lead.stage}
-                                onChange={(e) => void onMoveStage(lead, e.target.value as LeadStage)}
-                                className="text-xs bg-transparent text-[#525866] hover:text-[#0A0A0A] focus:outline-none cursor-pointer min-w-0 flex-1 truncate"
+                                disabled={mutatingLeadId === lead.id}
+                                onChange={(e) => void handleStageChange(lead, e.target.value as LeadStage)}
+                                className="text-xs bg-transparent text-[#525866] hover:text-[#0A0A0A] focus:outline-none cursor-pointer min-w-0 flex-1 truncate disabled:opacity-60"
                               >
                                 {PIPELINE_STAGES.map((st) => (
                                   <option key={st.id} value={st.id}>
@@ -1158,8 +1251,9 @@ export function CrmModule({
                       <select
                         aria-label={`Stage for ${lead.title}`}
                         value={lead.stage}
-                        onChange={(e) => void onMoveStage(lead, e.target.value as LeadStage)}
-                        className="text-xs font-medium text-[#0A0A0A] bg-transparent border border-[#E5E5E2] rounded px-2 py-1"
+                        disabled={mutatingLeadId === lead.id}
+                        onChange={(e) => void handleStageChange(lead, e.target.value as LeadStage)}
+                        className="text-xs font-medium text-[#0A0A0A] bg-transparent border border-[#E5E5E2] rounded px-2 py-1 disabled:opacity-60"
                       >
                         {PIPELINE_STAGES.map((st) => (
                           <option key={st.id} value={st.id}>
@@ -1449,10 +1543,13 @@ export function CrmModule({
                   {getLeadRecordType(activeSelected) === 'lead' ? (
                     <button
                       type="button"
+                      disabled={mutatingLeadId === activeSelected.id}
                       onClick={() => void handleConvertToOpportunity(activeSelected)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors"
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors disabled:opacity-60"
                     >
-                      Convert Lead to Opportunity
+                      {mutatingLeadId === activeSelected.id
+                        ? 'Converting...'
+                        : 'Convert Lead to Opportunity'}
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   ) : (
@@ -1464,8 +1561,9 @@ export function CrmModule({
                         <select
                           id="drawer-stage-select"
                           value={activeSelected.stage}
-                          onChange={(e) => void onMoveStage(activeSelected, e.target.value as LeadStage)}
-                          className="px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] rounded-md"
+                          disabled={mutatingLeadId === activeSelected.id}
+                          onChange={(e) => void handleStageChange(activeSelected, e.target.value as LeadStage)}
+                          className="px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] rounded-md disabled:opacity-60"
                         >
                           {PIPELINE_STAGES.map((st) => (
                             <option key={st.id} value={st.id}>
@@ -1485,11 +1583,12 @@ export function CrmModule({
                         </button>
                         <button
                           type="button"
+                          disabled={mutatingLeadId === activeSelected.id}
                           onClick={() => void handleMoveBackToLead(activeSelected)}
-                          className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors"
+                          className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors disabled:opacity-60"
                         >
                           <ArrowLeft className="w-3.5 h-3.5" />
-                          Move back to Lead
+                          {mutatingLeadId === activeSelected.id ? 'Moving...' : 'Move back to Lead'}
                         </button>
                       </div>
                     </div>
@@ -1526,9 +1625,10 @@ export function CrmModule({
               </h2>
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
+                disabled={saving}
+                onClick={closeModal}
                 aria-label="Close modal"
-                className="p-1 text-[#687080] hover:text-[#0A0A0A]"
+                className="p-1 text-[#687080] hover:text-[#0A0A0A] disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1555,7 +1655,7 @@ export function CrmModule({
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSave(e)} className="mt-5 space-y-4">
+            <form onSubmit={(e) => void handleSave(e)} noValidate className="mt-5 space-y-4">
               {modalTab === 'details' ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -1610,16 +1710,23 @@ export function CrmModule({
                       className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
                     >
                       <option value="">Unassigned / Custom</option>
+                      {form.assignedToUid &&
+                        !assignableUsers.some((u) => u.uid === form.assignedToUid) && (
+                          <option value={form.assignedToUid}>
+                            {form.leadOwner || 'Assigned User'}
+                            {form.assignedToEmail ? ` (${form.assignedToEmail})` : ''}
+                          </option>
+                        )}
                       {assignableUsers.map((u) => (
                         <option key={u.uid} value={u.uid}>
                           {u.name} {u.email ? `(${u.email})` : ''}
                         </option>
                       ))}
                     </select>
-                    {ownerSuggestions.length > 0 && !form.assignedToUid && (
+                    {!form.assignedToUid && (
                       <input
                         type="text"
-                        list="lead-owner-suggestions"
+                        list={ownerSuggestions.length > 0 ? 'lead-owner-suggestions' : undefined}
                         value={form.leadOwner}
                         onChange={(e) => setForm({ ...form, leadOwner: e.target.value })}
                         placeholder="Custom owner name"
@@ -1728,6 +1835,9 @@ export function CrmModule({
                       onChange={(e) => setForm({ ...form, source: e.target.value })}
                       className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
                     >
+                      {form.source && !LEAD_SOURCES.includes(form.source) && (
+                        <option value={form.source}>{form.source}</option>
+                      )}
                       {LEAD_SOURCES.map((src) => (
                         <option key={src} value={src}>
                           {src}
@@ -1745,6 +1855,9 @@ export function CrmModule({
                       onChange={(e) => setForm({ ...form, serviceType: e.target.value })}
                       className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
                     >
+                      {form.serviceType && !AGENCY_SERVICES.includes(form.serviceType) && (
+                        <option value={form.serviceType}>{form.serviceType}</option>
+                      )}
                       {AGENCY_SERVICES.map((svc) => (
                         <option key={svc} value={svc}>
                           {svc}
@@ -1789,6 +1902,33 @@ export function CrmModule({
                         </option>
                       ))}
                     </select>
+                  </div>
+                  <div>
+                    <label htmlFor="lead-probability" className="block text-xs font-medium text-[#525866] mb-1">
+                      Win Probability (%)
+                    </label>
+                    <input
+                      id="lead-probability"
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={form.probability}
+                      onChange={(e) => setForm({ ...form, probability: e.target.value })}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#D0D5DD] rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="lead-close-date" className="block text-xs font-medium text-[#525866] mb-1">
+                      Expected Close Date
+                    </label>
+                    <input
+                      id="lead-close-date"
+                      type="date"
+                      value={form.expectedCloseDate}
+                      onChange={(e) => setForm({ ...form, expectedCloseDate: e.target.value })}
+                      className="w-full px-3 py-2 text-sm tabular-nums border border-[#D0D5DD] rounded-md"
+                    />
                   </div>
                   <div className="sm:col-span-2">
                     <label htmlFor="lead-title" className="block text-xs font-medium text-[#525866] mb-1">
@@ -1887,13 +2027,22 @@ export function CrmModule({
                 </div>
               )}
 
-              {formError && <p className="text-xs text-[#DC2626]">{formError}</p>}
+              {formError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-[#E5E5E2] flex items-center justify-end gap-3">
                 <button
                   type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-[#0A0A0A] border border-[#D0D5DD] rounded-md hover:bg-[#F7F7F5]"
+                  disabled={saving}
+                  onClick={closeModal}
+                  className="px-4 py-2 text-sm font-medium text-[#0A0A0A] border border-[#D0D5DD] rounded-md hover:bg-[#F7F7F5] disabled:opacity-60"
                 >
                   Cancel
                 </button>

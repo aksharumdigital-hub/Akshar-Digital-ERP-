@@ -53,13 +53,7 @@ import { FinanceModule } from './components/FinanceModule';
 import { ApprovalsModule } from './components/ApprovalsModule';
 import { TasksModule } from './components/TasksModule';
 import { ProfileModule } from './components/ProfileModule';
-import {
-  AutoCheckOutNotice,
-  IdleWarningModal,
-  MobileCaptureReminderToast,
-  ScreenSharePrompt,
-} from './components/IdleStatusBanner';
-import { useWorkActivityMonitor } from './hooks/useWorkActivityMonitor';
+import { useWorkActivityMonitor, type WorkPresenceSyncPayload } from './hooks/useWorkActivityMonitor';
 import { LanguageSelector, useLanguage } from './lib/i18n';
 import {
   emailSignIn,
@@ -77,7 +71,6 @@ import {
   createClient,
   createCrmHistoryEntry,
   createDirectMessage,
-  createEmployeeScreenshot,
   createExpense,
   createHrDocument,
   createHrHoliday,
@@ -96,7 +89,6 @@ import {
   deleteAttendanceRecord,
   deleteClient,
   deleteDirectMessage,
-  deleteEmployeeScreenshot,
   deleteExpense,
   deleteHrDocument,
   deleteHrHoliday,
@@ -110,9 +102,15 @@ import {
   deleteTask,
   deleteTeamMember,
   deleteTimesheetEntry,
+  fetchCollectionOnce,
+  fetchDirectoryOnce,
+  fetchOwnerOrSharedFieldsOnce,
+  fetchOwnerOrSharedOnce,
+  fetchWorkActivitiesOnce,
   grantMemberCrmAdmin,
   markDirectMessageRead,
   markNotificationRead,
+  markNotificationsReadBatch,
   moveLeadStage,
   saveUserMyDayShortcuts,
   setAgencyMessagePinned,
@@ -151,10 +149,12 @@ import {
   updateTeamMemberDepartments,
   updateTimesheetEntry,
   updateTimesheetStatus,
+  upsertWorkActivity,
 } from './lib/firestoreService';
 import {
   ADMIN_ALERT_RECIPIENT_UID,
   buildErpAssistantContext,
+  buildLeadRepairFields,
   buildLeadsCsv,
   buildTaskPayloadFromActivity,
   calculateAgencyLeaderboard,
@@ -166,6 +166,7 @@ import {
   findUnsyncedActivitiesForTasks,
   formatDurationSeconds,
   formatHoursCompact,
+  formatUserFacingFirestoreError,
   getActivityElapsedSeconds,
   getDailyTargetHours,
   getFunctionalTeamMeta,
@@ -173,6 +174,7 @@ import {
   getTaskElapsedSeconds,
   hasModuleAccess,
   isCrmAdminSyncedForCaller,
+  isFirestoreQuotaError,
   isTaskCheckedIn,
   isTeamMemberVisibleToCaller,
   isWorkforceAdminSyncedForCaller,
@@ -186,7 +188,6 @@ import {
   selectBestTeamMemberForUser,
   STAGE_LABELS,
   summarizeDailyShiftSessions,
-  summarizeEmployeeScreenshots,
 } from './lib/domain';
 import type {
   AgencyMessage,
@@ -201,8 +202,8 @@ import type {
   CrmHistoryEntry,
   CustomActivityStatus,
   DirectMessage,
-  EmployeeScreenshot,
   ErpPermissionModule,
+  WorkActivityRecord,
   Expense,
   ExpenseStatus,
   FunctionalTeam,
@@ -411,12 +412,11 @@ function CrmApp() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
-  const [employeeScreenshots, setEmployeeScreenshots] = useState<EmployeeScreenshot[]>([]);
-  const [screenPromptOpen, setScreenPromptOpen] = useState(false);
-  const [autoCheckOutNotice, setAutoCheckOutNotice] = useState<{
-    checkOutTime: string;
-    durationLabel: string;
-  } | null>(null);
+  const [workActivities, setWorkActivities] = useState<WorkActivityRecord[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const loadedLazyKeysRef = useRef<Set<string>>(new Set());
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const quotaNotifiedRef = useRef(false);
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -424,6 +424,25 @@ function CrmApp() {
       setToast((curr) => (curr?.text === text ? null : curr));
     }, 4000);
   }, []);
+
+  const handleSyncError = useCallback(
+    (err: unknown) => {
+      if (isFirestoreQuotaError(err)) {
+        setQuotaExceeded(true);
+        if (!quotaNotifiedRef.current) {
+          quotaNotifiedRef.current = true;
+          showToast(
+            'Daily database read limit reached. Showing cached data until quota resets.',
+            'error'
+          );
+        }
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Data sync issue: ${msg.slice(0, 120)}`, 'error');
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     void testConnection();
@@ -438,6 +457,9 @@ function CrmApp() {
         setUser(null);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
+        loadedLazyKeysRef.current.clear();
+        setQuotaExceeded(false);
+        quotaNotifiedRef.current = false;
         setUsers([]);
         setTeamMembers([]);
         setLeads([]);
@@ -457,7 +479,7 @@ function CrmApp() {
         setApprovals([]);
         setAgencyMessages([]);
         setDirectMessages([]);
-        setEmployeeScreenshots([]);
+        setWorkActivities([]);
         setPersonalNotifications([]);
         setAdminNotifications([]);
       }
@@ -468,8 +490,7 @@ function CrmApp() {
   useEffect(() => {
     if (needsAuth || !user?.uid) return;
     const uid = user.uid;
-    const onSubError = (err: Error) =>
-      showToast(`Data sync issue: ${err.message.slice(0, 120)}`, 'error');
+    const onSubError = handleSyncError;
 
     const unsubs = [
       subscribeOwnerOrShared<AppNotification>(
@@ -492,18 +513,17 @@ function CrmApp() {
           enqueuePopouts(incoming);
         },
         onSubError,
-        80
+        40
       ),
-      subscribeDirectory<WorkspaceUser>('users', setUsers, onSubError, 80),
-      subscribeDirectory<HrHoliday>('hrHolidays', setHrHolidays, onSubError, 80),
-      subscribeDirectory<AgencyMessage>('messages', setAgencyMessages, onSubError, 80),
+      subscribeDirectory<WorkspaceUser>('users', setUsers, onSubError, 40),
+      subscribeDirectory<AgencyMessage>('messages', setAgencyMessages, onSubError, 40),
       subscribeOwnerOrShared<DirectMessage>(
         'directMessages',
         uid,
         'recipientUid',
         setDirectMessages,
         onSubError,
-        100
+        50
       ),
       subscribeUserPreferences(
         uid,
@@ -538,7 +558,7 @@ function CrmApp() {
       personalInitRef.current = false;
       personalSeenIdsRef.current = new Set();
     };
-  }, [needsAuth, user?.uid, showToast, enqueuePopouts]);
+  }, [needsAuth, user?.uid, handleSyncError, enqueuePopouts]);
 
   const currentUserName = user?.displayName || user?.email?.split('@')[0] || 'Agency Member';
   const currentUserEmail = (user?.email || '').trim().toLowerCase();
@@ -599,27 +619,37 @@ function CrmApp() {
       linkedMember.permissions?.crm === 'admin'
   );
 
-  // Workforce collections: visible strictly to the owner/employee unless CRM or Workforce Admin.
+  const needsWorkActivity = activeSection === 'workforce';
+  const needsPayroll = activeSection === 'workforce' || activeSection === 'profile' || assistantOpen;
+  const needsHrDocs = activeSection === 'workforce' || activeSection === 'profile';
+  const needsHolidays =
+    activeSection === 'workforce' || activeSection === 'overview' || assistantOpen;
+  const needsCrmHistory =
+    activeSection === 'leads' ||
+    activeSection === 'opportunities' ||
+    activeSection === 'activities' ||
+    activeSection === 'bi' ||
+    assistantOpen;
+  const needsFinance = activeSection === 'finance' || activeSection === 'bi' || assistantOpen;
+  const needsClients =
+    activeSection === 'clients' ||
+    activeSection === 'finance' ||
+    activeSection === 'projects' ||
+    activeSection === 'bi' ||
+    assistantOpen;
+
+  // Core workforce collections (tightly bounded, kept mounted once for RBAC, Check-In, My Day).
   useEffect(() => {
     if (needsAuth || !user?.uid) return;
     const uid = user.uid;
-    const onSubError = (err: Error) =>
-      showToast(`Data sync issue: ${err.message.slice(0, 120)}`, 'error');
+    const onSubError = handleSyncError;
 
     const unsubs = isWorkforceAdmin
       ? [
-          subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 200),
-          subscribeDirectory<TimesheetEntry>('timesheets', setTimesheets, onSubError, 200),
-          subscribeDirectory<AttendanceRecord>('attendance', setAttendance, onSubError, 200),
-          subscribeDirectory<LeaveRequest>('leaveRequests', setLeaveRequests, onSubError, 200),
-          subscribeDirectory<PayrollRecord>('payrollRecords', setPayrollRecords, onSubError, 150),
-          subscribeDirectory<HrDocument>('hrDocuments', setHrDocuments, onSubError, 150),
-          subscribeDirectory<EmployeeScreenshot>(
-            'employeeScreenshots',
-            setEmployeeScreenshots,
-            onSubError,
-            120
-          ),
+          subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 80),
+          subscribeDirectory<TimesheetEntry>('timesheets', setTimesheets, onSubError, 80),
+          subscribeDirectory<AttendanceRecord>('attendance', setAttendance, onSubError, 80),
+          subscribeDirectory<LeaveRequest>('leaveRequests', setLeaveRequests, onSubError, 60),
         ]
       : [
           subscribeOwnTeamMembers(
@@ -636,7 +666,7 @@ function CrmApp() {
                 )
               ),
             onSubError,
-            40
+            15
           ),
           subscribeOwnerOrShared<TimesheetEntry>(
             'timesheets',
@@ -647,7 +677,7 @@ function CrmApp() {
                 filterOwnedOrSharedRecords(items, { uid, isAdmin: false }, (t, id) => t.userId === id)
               ),
             onSubError,
-            80
+            40
           ),
           subscribeOwnerOrShared<AttendanceRecord>(
             'attendance',
@@ -662,7 +692,7 @@ function CrmApp() {
                 )
               ),
             onSubError,
-            80
+            40
           ),
           subscribeOwnerOrShared<LeaveRequest>(
             'leaveRequests',
@@ -677,74 +707,134 @@ function CrmApp() {
                 )
               ),
             onSubError,
-            80
-          ),
-          subscribeOwnerOrShared<PayrollRecord>(
-            'payrollRecords',
-            uid,
-            'employeeUid',
-            (items) =>
-              setPayrollRecords(
-                filterOwnedOrSharedRecords(
-                  items,
-                  { uid, isAdmin: false },
-                  (p, id) => p.employeeUid === id
-                )
-              ),
-            onSubError,
-            80
-          ),
-          subscribeOwnerOrShared<HrDocument>(
-            'hrDocuments',
-            uid,
-            'employeeUid',
-            (items) =>
-              setHrDocuments(
-                filterOwnedOrSharedRecords(
-                  items,
-                  { uid, isAdmin: false },
-                  (d, id) => d.employeeUid === id
-                )
-              ),
-            onSubError,
-            80
-          ),
-          subscribeOwnerOrShared<EmployeeScreenshot>(
-            'employeeScreenshots',
-            uid,
-            'userId',
-            (items) =>
-              setEmployeeScreenshots(
-                filterOwnedOrSharedRecords(items, { uid, isAdmin: false }, (s, id) => s.userId === id)
-              ),
-            onSubError,
-            60
+            30
           ),
         ];
 
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [needsAuth, user?.uid, currentUserEmail, isWorkforceAdmin, showToast]);
+  }, [needsAuth, user?.uid, currentUserEmail, isWorkforceAdmin, handleSyncError]);
 
-  // Business collections: visible strictly to owner/assignee unless CRM Admin.
+  const loadWorkActivities = useCallback(
+    async () => {
+      if (needsAuth || !user?.uid) return;
+      const uid = user.uid;
+      setActivityLoading(true);
+      try {
+        const items = await fetchWorkActivitiesOnce({
+          isAdmin: isWorkforceAdmin,
+          userId: uid,
+          maxDocs: 60,
+        });
+        setWorkActivities(items);
+      } catch (err) {
+        handleSyncError(err);
+      } finally {
+        setActivityLoading(false);
+      }
+    },
+    [needsAuth, user?.uid, isWorkforceAdmin, handleSyncError]
+  );
+
+  // One-time session-cached HRMS fetches (switching tabs never re-reads collections!).
+  useEffect(() => {
+    if (needsAuth || !user?.uid) return;
+    if (!needsWorkActivity && !needsPayroll && !needsHrDocs && !needsHolidays) return;
+    const uid = user.uid;
+    const roleTag = isWorkforceAdmin ? 'admin' : 'user';
+    const loaded = loadedLazyKeysRef.current;
+
+    if (needsHolidays) {
+      const key = `${uid}:${roleTag}:hrHolidays`;
+      if (!loaded.has(key)) {
+        loaded.add(key);
+        void fetchDirectoryOnce<HrHoliday>('hrHolidays', 40)
+          .then(setHrHolidays)
+          .catch((err) => {
+            loaded.delete(key);
+            handleSyncError(err);
+          });
+      }
+    }
+    if (needsPayroll) {
+      const key = `${uid}:${roleTag}:payrollRecords`;
+      if (!loaded.has(key)) {
+        loaded.add(key);
+        const promise = isWorkforceAdmin
+          ? fetchDirectoryOnce<PayrollRecord>('payrollRecords', 40)
+          : fetchOwnerOrSharedOnce<PayrollRecord>('payrollRecords', uid, 'employeeUid', 20).then(
+              (items) =>
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (p, id) => p.employeeUid === id
+                )
+            );
+        void promise
+          .then(setPayrollRecords)
+          .catch((err) => {
+            loaded.delete(key);
+            handleSyncError(err);
+          });
+      }
+    }
+    if (needsHrDocs) {
+      const key = `${uid}:${roleTag}:hrDocuments`;
+      if (!loaded.has(key)) {
+        loaded.add(key);
+        const promise = isWorkforceAdmin
+          ? fetchDirectoryOnce<HrDocument>('hrDocuments', 40)
+          : fetchOwnerOrSharedOnce<HrDocument>('hrDocuments', uid, 'employeeUid', 20).then(
+              (items) =>
+                filterOwnedOrSharedRecords(
+                  items,
+                  { uid, isAdmin: false },
+                  (d, id) => d.employeeUid === id
+                )
+            );
+        void promise
+          .then(setHrDocuments)
+          .catch((err) => {
+            loaded.delete(key);
+            handleSyncError(err);
+          });
+      }
+    }
+    if (needsWorkActivity) {
+      const key = `${uid}:${roleTag}:workActivity`;
+      if (!loaded.has(key)) {
+        loaded.add(key);
+        void loadWorkActivities().catch(() => {
+          loaded.delete(key);
+        });
+      }
+    }
+  }, [
+    needsAuth,
+    user?.uid,
+    isWorkforceAdmin,
+    needsWorkActivity,
+    needsPayroll,
+    needsHrDocs,
+    needsHolidays,
+    loadWorkActivities,
+    handleSyncError,
+  ]);
+
+  // Core business collections (tightly bounded live sync for My Day, CRM, Gamification).
   useEffect(() => {
     if (needsAuth || !user?.uid) return;
     const uid = user.uid;
-    const onSubError = (err: Error) =>
-      showToast(`Data sync issue: ${err.message.slice(0, 120)}`, 'error');
+    const onSubError = handleSyncError;
 
     const unsubs = isCrmAdmin
       ? [
-          subscribeDirectory<Lead>('leads', setLeads, onSubError, 150),
-          subscribeDirectory<LeadActivityItem>('leadActivities', setLeadActivities, onSubError, 150),
-          subscribeDirectory<CrmHistoryEntry>('crmHistory', setCrmHistory, onSubError, 150),
-          subscribeDirectory<Client>('clients', setClients, onSubError, 150),
-          subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 200),
-          subscribeDirectory<Project>('projects', setProjects, onSubError, 150),
-          subscribeDirectory<Invoice>('invoices', setInvoices, onSubError, 150),
-          subscribeDirectory<Expense>('expenses', setExpenses, onSubError, 150),
-          subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 150),
+          subscribeDirectory<Lead>('leads', setLeads, onSubError, 80),
+          subscribeDirectory<LeadActivityItem>('leadActivities', setLeadActivities, onSubError, 80),
+          subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 80),
+          subscribeDirectory<Project>('projects', setProjects, onSubError, 60),
+          subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 50),
           subscribeAdminNotifications(
             (items) => {
               setAdminNotifications(items);
@@ -759,7 +849,7 @@ function CrmApp() {
               enqueuePopouts(incoming);
             },
             onSubError,
-            200
+            40
           ),
         ]
       : [
@@ -776,7 +866,7 @@ function CrmApp() {
                 )
               ),
             onSubError,
-            80
+            50
           ),
           subscribeOwnerOrShared<LeadActivityItem>(
             'leadActivities',
@@ -791,29 +881,7 @@ function CrmApp() {
                 )
               ),
             onSubError,
-            80
-          ),
-          subscribeOwnerOrSharedFields<CrmHistoryEntry>(
-            'crmHistory',
-            uid,
-            ['assignedToUid', 'actorUid'],
-            (items) =>
-              setCrmHistory(
-                filterOwnedOrSharedRecords(
-                  items,
-                  { uid, isAdmin: false },
-                  (h, id) => h.assignedToUid === id || h.actorUid === id
-                )
-              ),
-            onSubError,
-            100
-          ),
-          subscribeCollection<Client>(
-            'clients',
-            uid,
-            (items) => setClients(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
-            onSubError,
-            80
+            50
           ),
           subscribeOwnerOrSharedFields<AgencyTask>(
             'tasks',
@@ -828,7 +896,7 @@ function CrmApp() {
                 )
               ),
             onSubError,
-            120
+            50
           ),
           subscribeOwnerOrShared<Project>(
             'projects',
@@ -843,28 +911,14 @@ function CrmApp() {
                 )
               ),
             onSubError,
-            80
-          ),
-          subscribeCollection<Invoice>(
-            'invoices',
-            uid,
-            (items) => setInvoices(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
-            onSubError,
-            80
-          ),
-          subscribeCollection<Expense>(
-            'expenses',
-            uid,
-            (items) => setExpenses(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
-            onSubError,
-            80
+            40
           ),
           subscribeCollection<ApprovalItem>(
             'approvals',
             uid,
             (items) => setApprovals(filterOwnedOrSharedRecords(items, { uid, isAdmin: false })),
             onSubError,
-            80
+            30
           ),
         ];
 
@@ -877,7 +931,92 @@ function CrmApp() {
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [needsAuth, user?.uid, isCrmAdmin, showToast, enqueuePopouts]);
+  }, [needsAuth, user?.uid, isCrmAdmin, handleSyncError, enqueuePopouts]);
+
+  // One-time session-cached business fetches (history, clients, invoices, expenses).
+  useEffect(() => {
+    if (needsAuth || !user?.uid) return;
+    if (!needsCrmHistory && !needsFinance && !needsClients) return;
+    const uid = user.uid;
+    const roleTag = isCrmAdmin ? 'admin' : 'user';
+    const loaded = loadedLazyKeysRef.current;
+
+    if (needsCrmHistory) {
+      const key = `${uid}:${roleTag}:crmHistory`;
+      if (!loaded.has(key)) {
+        loaded.add(key);
+        const promise = isCrmAdmin
+          ? fetchDirectoryOnce<CrmHistoryEntry>('crmHistory', 50)
+          : fetchOwnerOrSharedFieldsOnce<CrmHistoryEntry>(
+              'crmHistory',
+              uid,
+              ['assignedToUid', 'actorUid'],
+              30
+            ).then((items) =>
+              filterOwnedOrSharedRecords(
+                items,
+                { uid, isAdmin: false },
+                (h, id) => h.assignedToUid === id || h.actorUid === id
+              )
+            );
+        void promise
+          .then(setCrmHistory)
+          .catch((err) => {
+            loaded.delete(key);
+            handleSyncError(err);
+          });
+      }
+    }
+    if (needsClients) {
+      const key = `${uid}:${roleTag}:clients`;
+      if (!loaded.has(key)) {
+        loaded.add(key);
+        const promise = isCrmAdmin
+          ? fetchDirectoryOnce<Client>('clients', 60)
+          : fetchCollectionOnce<Client>('clients', uid, 40).then((items) =>
+              filterOwnedOrSharedRecords(items, { uid, isAdmin: false })
+            );
+        void promise
+          .then(setClients)
+          .catch((err) => {
+            loaded.delete(key);
+            handleSyncError(err);
+          });
+      }
+    }
+    if (needsFinance) {
+      const invKey = `${uid}:${roleTag}:invoices`;
+      if (!loaded.has(invKey)) {
+        loaded.add(invKey);
+        const promise = isCrmAdmin
+          ? fetchDirectoryOnce<Invoice>('invoices', 60)
+          : fetchCollectionOnce<Invoice>('invoices', uid, 40).then((items) =>
+              filterOwnedOrSharedRecords(items, { uid, isAdmin: false })
+            );
+        void promise
+          .then(setInvoices)
+          .catch((err) => {
+            loaded.delete(invKey);
+            handleSyncError(err);
+          });
+      }
+      const expKey = `${uid}:${roleTag}:expenses`;
+      if (!loaded.has(expKey)) {
+        loaded.add(expKey);
+        const promise = isCrmAdmin
+          ? fetchDirectoryOnce<Expense>('expenses', 60)
+          : fetchCollectionOnce<Expense>('expenses', uid, 40).then((items) =>
+              filterOwnedOrSharedRecords(items, { uid, isAdmin: false })
+            );
+        void promise
+          .then(setExpenses)
+          .catch((err) => {
+            loaded.delete(expKey);
+            handleSyncError(err);
+          });
+      }
+    }
+  }, [needsAuth, user?.uid, isCrmAdmin, needsCrmHistory, needsFinance, needsClients, handleSyncError]);
 
   const notifications = useMemo(() => {
     const map = new Map<string, AppNotification>();
@@ -1006,11 +1145,6 @@ function CrmApp() {
     approvals,
     agencyMessages,
   ]);
-
-  const screenshotsSummaryForAi = useMemo(() => {
-    if (!assistantOpen) return undefined;
-    return summarizeEmployeeScreenshots(employeeScreenshots, new Date().toISOString().slice(0, 10));
-  }, [assistantOpen, employeeScreenshots]);
 
   const assignableUsers = useMemo<AssignableUserOption[]>(() => {
     const map = new Map<string, AssignableUserOption>();
@@ -1211,7 +1345,6 @@ function CrmApp() {
       const result = await emailSignIn(email, password);
       setUser(result.user);
       setNeedsAuth(false);
-      void syncUserToWorkforce(result.user);
     } catch (err) {
       setAuthNotice(formatAuthError(err));
     } finally {
@@ -1227,7 +1360,6 @@ function CrmApp() {
       const result = await emailSignUp(fullName, email, password);
       setUser(result.user);
       setNeedsAuth(false);
-      void syncUserToWorkforce(result.user);
     } catch (err) {
       setAuthNotice(formatAuthError(err));
     } finally {
@@ -1472,8 +1604,7 @@ function CrmApp() {
       title: `${memberName} checked in (Session #${sessionNumber})`,
       body: `Checked in at ${checkInTime} (${workMode}). ${priorTodayShifts.length > 0 ? `Prior hours today: ${formatHoursCompact(summary.totalShiftHours)}.` : 'First session of the day.'}`,
     });
-    setScreenPromptOpen(true);
-    setAutoCheckOutNotice(null);
+    void workMonitor.syncNow({ isCheckedIn: true, status: 'active' });
     showToast(
       attendanceSynced
         ? `Checked in (Session #${sessionNumber}) at ${checkInTime} (${workMode}).`
@@ -1481,10 +1612,7 @@ function CrmApp() {
     );
   };
 
-  const handleCheckOut = async (
-    shift: TimesheetEntry,
-    options?: { autoIdleReason?: string }
-  ) => {
+  const handleCheckOut = async (shift: TimesheetEntry) => {
     if (!user?.uid) return;
     const now = new Date();
     const todayIso = shift.date || now.toISOString().slice(0, 10);
@@ -1498,10 +1626,6 @@ function CrmApp() {
     const memberId = shift.memberId || linkedMember?.id || user.uid;
     const memberName = shift.memberName || linkedMember?.name || currentUserName;
     const teamMeta = getFunctionalTeamMeta(shift.functionalTeam || linkedMember?.department || 'operation');
-    const autoReason = options?.autoIdleReason?.trim() || '';
-    const updatedNotes = autoReason
-      ? `${shift.notes ? `${shift.notes} · ` : ''}${autoReason}`.slice(0, 600)
-      : shift.notes;
 
     await updateTimesheetEntry(shift.id, {
       checkOutIso: now.toISOString(),
@@ -1509,7 +1633,6 @@ function CrmApp() {
       durationSeconds,
       hours: Math.min(24, hours),
       status: 'submitted',
-      ...(autoReason ? { notes: updatedNotes } : {}),
     });
 
     const todayShiftsAfter = timesheets
@@ -1541,7 +1664,7 @@ function CrmApp() {
           (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
     );
 
-    const sessionNote = `${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} · total ${formatHoursCompact(summary.totalShiftHours)} (${summary.firstCheckInTime || shift.checkInTime} → ${checkOutTime})${autoReason ? ` · ${autoReason}` : ''}.`.slice(0, 500);
+    const sessionNote = `${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} · total ${formatHoursCompact(summary.totalShiftHours)} (${summary.firstCheckInTime || shift.checkInTime} → ${checkOutTime}).`.slice(0, 500);
 
     try {
       if (existingAttendance) {
@@ -1575,80 +1698,68 @@ function CrmApp() {
       console.error('Attendance summary sync failed during check-out:', err);
     }
 
-    setScreenPromptOpen(false);
     void notifyAdmins({
       module: 'Attendance',
-      title: autoReason
-        ? `${memberName} auto checked out (idle 10m)`
-        : `${memberName} checked out (${formatHoursCompact(hours)})`,
-      body: `Checked out at ${checkOutTime} (${shift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} today: ${formatHoursCompact(summary.totalShiftHours)}.${autoReason ? ` Reason: ${autoReason}.` : ''}`,
+      title: `${memberName} checked out (${formatHoursCompact(hours)})`,
+      body: `Checked out at ${checkOutTime} (${shift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} today: ${formatHoursCompact(summary.totalShiftHours)}.`,
     });
-    if (autoReason) {
-      setAutoCheckOutNotice({
-        checkOutTime,
-        durationLabel: formatDurationSeconds(durationSeconds),
-      });
-    } else {
-      showToast(
-        `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total today: ${formatHoursCompact(summary.totalShiftHours)}.`
-      );
-    }
+    void workMonitor.syncNow({ isCheckedIn: false, status: 'offline' });
+    showToast(
+      `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total today: ${formatHoursCompact(summary.totalShiftHours)}.`
+    );
   };
 
-  const workMonitor = useWorkActivityMonitor({
-    isCheckedIn: Boolean(openShift),
-    shiftId: openShift?.id ?? null,
-    onSaveScreenshot: async (payload) => {
-      if (!user?.uid) return;
+  const handleSyncWorkPresence = useCallback(
+    async (payload: WorkPresenceSyncPayload) => {
+      if (!user?.uid || quotaExceeded) return;
       const memberId = linkedMember?.id || user.uid;
       const memberName = linkedMember?.name || currentUserName;
       const teamMeta = getFunctionalTeamMeta(
         openShift?.functionalTeam || linkedMember?.department || 'operation'
       );
-      await createEmployeeScreenshot(user.uid, {
+      const recordData: Omit<WorkActivityRecord, 'id' | 'ownerId' | 'updatedAt'> = {
         userId: user.uid,
         memberId,
         memberName,
-        timesheetId: openShift?.id || '',
-        date: openShift?.date || payload.capturedAtIso.slice(0, 10),
-        capturedAtIso: payload.capturedAtIso,
-        capturedAtMs: payload.capturedAtMs,
-        imageDataUrl: payload.imageDataUrl,
+        date: payload.date,
+        status: payload.status,
+        isCheckedIn: payload.isCheckedIn,
+        lastActiveMs: payload.lastActiveMs,
+        lastUpdatedMs: payload.lastUpdatedMs,
+        activeMinutesToday: payload.activeMinutesToday,
+        idleMinutesToday: payload.idleMinutesToday,
         activityPercent: payload.activityPercent,
-        idleSecondsAtCapture: payload.idleSecondsAtCapture,
-        captureSource: payload.captureSource,
         businessUnit: teamMeta.businessUnit,
         functionalTeam: teamMeta.id,
+      };
+      setWorkActivities((prev) => {
+        const nextRecord: WorkActivityRecord = {
+          id: user.uid,
+          ownerId: user.uid,
+          updatedAt: payload.lastUpdatedMs,
+          ...recordData,
+        };
+        const rest = prev.filter((item) => item.userId !== user.uid && item.id !== user.uid);
+        return [nextRecord, ...rest];
       });
-    },
-    onAutoCheckOut: async () => {
-      if (!openShift) return;
-      await handleCheckOut(openShift, {
-        autoIdleReason: 'Auto check-out after 10 min of mouse/keyboard inactivity',
-      });
-    },
-  });
-
-  const handleStartScreenCapture = useCallback(async () => {
-    const ok = await workMonitor.startScreenCapture();
-    if (ok) {
-      setScreenPromptOpen(false);
-      showToast('Screen capture active. Snapshots will save every 5 minutes.');
-    }
-    return ok;
-  }, [workMonitor, showToast]);
-
-  const handleUploadScreenshotFile = useCallback(
-    async (file: File, source: 'check_in' | 'auto_5m' | 'manual' = 'manual') => {
-      const ok = await workMonitor.uploadScreenshotFile(file, source);
-      if (ok) {
-        setScreenPromptOpen(false);
-        showToast('Work capture saved to employee screenshots.');
+      try {
+        await upsertWorkActivity(user.uid, recordData);
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          setQuotaExceeded(true);
+        }
+        // Keep presence sync quiet so background heartbeats never interrupt work
       }
-      return ok;
     },
-    [workMonitor, showToast]
+    [user?.uid, quotaExceeded, linkedMember, currentUserName, openShift?.functionalTeam]
   );
+
+  const workMonitor = useWorkActivityMonitor({
+    userId: user?.uid ?? null,
+    isCheckedIn: Boolean(openShift),
+    shiftId: openShift?.id ?? null,
+    onSyncPresence: handleSyncWorkPresence,
+  });
 
   // --- CRM Lead & Opportunity Handlers ---
 
@@ -1661,12 +1772,17 @@ function CrmApp() {
     ) => {
       if (!user?.uid) return;
       try {
-        await createCrmHistoryEntry(user.uid, {
+        const fullEntry = {
           ...entry,
           actorUid: user.uid,
           actorName: linkedMember?.name || currentUserName,
           actorEmail: currentUserEmail,
-        });
+        };
+        const historyId = await createCrmHistoryEntry(user.uid, fullEntry);
+        setCrmHistory((prev) => [
+          { id: historyId, ownerId: user.uid, createdAt: Date.now(), ...fullEntry },
+          ...prev,
+        ]);
       } catch (err) {
         console.warn('CRM history log skipped:', err);
       }
@@ -1678,7 +1794,13 @@ function CrmApp() {
     data: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user) return;
-    const newId = await createLead(user.uid, data);
+    let newId: string;
+    try {
+      newId = await createLead(user.uid, data);
+    } catch (err) {
+      showToast(formatUserFacingFirestoreError(err, 'Could not save lead.'), 'error');
+      throw err;
+    }
     const entityType = data.recordType === 'opportunity' ? 'opportunity' : 'lead';
     void logCrmHistory({
       entityType,
@@ -1686,18 +1808,18 @@ function CrmApp() {
       leadId: newId,
       entityLabel: data.company,
       action: 'created',
-      summary: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage]})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
+      summary: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage] ?? data.stage})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
       assignedToUid: data.assignedToUid || '',
       businessUnit: data.businessUnit || 'ADCA',
     });
     void notifyAdmins({
       module: entityType === 'opportunity' ? 'Opportunities' : 'Leads',
       title: `Created ${entityType}: ${data.company}`,
-      body: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage]})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
+      body: `Created ${entityType} "${data.title}" (${STAGE_LABELS[data.stage] ?? data.stage})${data.leadOwner ? ` · Owner: ${data.leadOwner}` : ''}.`,
       linkedLeadId: newId,
     });
     if (data.assignedToUid && data.assignedToUid !== user.uid) {
-      await sendSystemNotification({
+      void sendSystemNotification({
         recipientUid: data.assignedToUid,
         recipientName: data.leadOwner || 'Team Member',
         recipientEmail: data.assignedToEmail || '',
@@ -1715,12 +1837,18 @@ function CrmApp() {
     data: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => {
     const previous = leads.find((l) => l.id === id);
-    await updateLead(id, data);
+    const previousType = previous ? getLeadRecordType(previous) : null;
+    const repairFields = buildLeadRepairFields(previous);
+    const mergedPayload = { ...repairFields, ...data };
+    try {
+      await updateLead(id, mergedPayload);
+    } catch (err) {
+      showToast(formatUserFacingFirestoreError(err, 'Could not update lead.'), 'error');
+      throw err;
+    }
 
     const nextEntityType =
-      (data.recordType ?? (previous ? getLeadRecordType(previous) : 'lead')) === 'opportunity'
-        ? 'opportunity'
-        : 'lead';
+      (data.recordType ?? previousType ?? 'lead') === 'opportunity' ? 'opportunity' : 'lead';
     const label = data.company || previous?.company || 'CRM Record';
     const assignedToUid = data.assignedToUid ?? previous?.assignedToUid ?? '';
     const businessUnit = data.businessUnit ?? previous?.businessUnit ?? 'ADCA';
@@ -1732,27 +1860,29 @@ function CrmApp() {
         leadId: id,
         entityLabel: label,
         action: 'converted',
-        summary: `Converted lead "${previous?.title || data.title || label}" to Opportunity (${STAGE_LABELS[data.stage || 'qualified']}).`,
+        summary: `Converted lead "${previous?.title || data.title || label}" to Opportunity (${STAGE_LABELS[data.stage || 'qualified'] ?? data.stage ?? 'Qualified'}).`,
         assignedToUid,
         businessUnit,
       });
-    } else if (data.recordType === 'lead' && previous && getLeadRecordType(previous) === 'opportunity') {
+    } else if (data.recordType === 'lead' && previousType === 'opportunity') {
       void logCrmHistory({
         entityType: 'lead',
         entityId: id,
         leadId: id,
         entityLabel: label,
         action: 'stage_changed',
-        summary: `Moved opportunity "${previous.title}" back to Leads.`,
+        summary: `Moved opportunity "${previous?.title || label}" back to Leads.`,
         assignedToUid,
         businessUnit,
       });
     } else {
       const changed: string[] = [];
-      if (data.title && previous && data.title !== previous.title) changed.push(`title`);
-      if (data.company && previous && data.company !== previous.company) changed.push(`company`);
+      if (data.title && previous && data.title !== previous.title) changed.push('title');
+      if (data.company && previous && data.company !== previous.company) changed.push('company');
       if (data.stage && previous && data.stage !== previous.stage) {
-        changed.push(`stage (${STAGE_LABELS[previous.stage]} → ${STAGE_LABELS[data.stage]})`);
+        changed.push(
+          `stage (${STAGE_LABELS[previous.stage] ?? previous.stage} → ${STAGE_LABELS[data.stage] ?? data.stage})`
+        );
       }
       if (
         typeof data.expectedRevenue === 'number' &&
@@ -1761,10 +1891,12 @@ function CrmApp() {
       ) {
         changed.push(`value (${previous.expectedRevenue} → ${data.expectedRevenue})`);
       }
-      if (data.leadOwner && previous && data.leadOwner !== previous.leadOwner) {
-        changed.push(`owner (${previous.leadOwner || 'Unassigned'} → ${data.leadOwner})`);
+      if (data.leadOwner !== undefined && previous && data.leadOwner !== previous.leadOwner) {
+        changed.push(`owner (${previous.leadOwner || 'Unassigned'} → ${data.leadOwner || 'Unassigned'})`);
       }
-      if (data.contactName && previous && data.contactName !== previous.contactName) changed.push('contact');
+      if (data.contactName && previous && data.contactName !== previous.contactName) {
+        changed.push('contact');
+      }
       if (data.notes !== undefined && previous && data.notes !== previous.notes) changed.push('notes');
       void logCrmHistory({
         entityType: nextEntityType,
@@ -1790,7 +1922,7 @@ function CrmApp() {
       data.assignedToUid !== previous?.assignedToUid &&
       data.assignedToUid !== user.uid
     ) {
-      await sendSystemNotification({
+      void sendSystemNotification({
         recipientUid: data.assignedToUid,
         recipientName: data.leadOwner || 'Team Member',
         recipientEmail: data.assignedToEmail || '',
@@ -1804,7 +1936,7 @@ function CrmApp() {
     const adminTitle =
       data.recordType === 'opportunity' && data.convertedAt
         ? `Converted lead to opportunity: ${label}`
-        : data.recordType === 'lead' && previous && getLeadRecordType(previous) === 'opportunity'
+        : data.recordType === 'lead' && previousType === 'opportunity'
           ? `Moved opportunity back to leads: ${label}`
           : `Updated ${nextEntityType}: ${label}`;
     void notifyAdmins({
@@ -1812,42 +1944,47 @@ function CrmApp() {
       title: adminTitle,
       body:
         data.recordType === 'opportunity' && data.convertedAt
-          ? `Converted "${previous?.title || data.title || label}" to Opportunity (${STAGE_LABELS[data.stage || 'qualified']}).`
+          ? `Converted "${previous?.title || data.title || label}" to Opportunity (${STAGE_LABELS[data.stage || 'qualified'] ?? data.stage ?? 'Qualified'}).`
           : `Updated "${data.title || previous?.title || label}".`,
       linkedLeadId: id,
     });
 
     if (data.recordType === 'opportunity' && data.convertedAt) {
       showToast('Lead converted to Opportunity.');
-    } else if (data.recordType === 'lead') {
+    } else if (data.recordType === 'lead' && previousType === 'opportunity') {
       showToast('Moved back to Leads.');
     } else if (data.activities) {
       showToast('Activity updated.');
     } else {
-      showToast('CRM record updated.');
+      showToast(nextEntityType === 'lead' ? 'Lead updated.' : 'Opportunity updated.');
     }
   };
 
   const handleMoveStage = async (lead: Lead, nextStage: LeadStage) => {
     if (!user || lead.stage === nextStage) return;
-    await moveLeadStage(lead.id, nextStage);
+    try {
+      await moveLeadStage(lead.id, nextStage, buildLeadRepairFields(lead));
+    } catch (err) {
+      showToast(formatUserFacingFirestoreError(err, 'Could not move stage.'), 'error');
+      throw err;
+    }
     void logCrmHistory({
       entityType: getLeadRecordType(lead),
       entityId: lead.id,
       leadId: lead.id,
       entityLabel: lead.company,
       action: 'stage_changed',
-      summary: `Stage changed: ${STAGE_LABELS[lead.stage]} → ${STAGE_LABELS[nextStage]} ("${lead.title}").`,
+      summary: `Stage changed: ${STAGE_LABELS[lead.stage] ?? lead.stage} → ${STAGE_LABELS[nextStage] ?? nextStage} ("${lead.title}").`,
       assignedToUid: lead.assignedToUid || '',
       businessUnit: lead.businessUnit || 'ADCA',
     });
     void notifyAdmins({
       module: getLeadRecordType(lead) === 'opportunity' ? 'Opportunities' : 'Leads',
       title: `Stage changed: ${lead.company}`,
-      body: `Moved "${lead.title}" from ${STAGE_LABELS[lead.stage]} to ${STAGE_LABELS[nextStage]}.`,
+      body: `Moved "${lead.title}" from ${STAGE_LABELS[lead.stage] ?? lead.stage} to ${STAGE_LABELS[nextStage] ?? nextStage}.`,
       linkedLeadId: lead.id,
     });
-    showToast(`Moved to ${STAGE_LABELS[nextStage]}.`);
+    showToast(`Moved to ${STAGE_LABELS[nextStage] ?? nextStage}.`);
   };
 
   const handleDeleteLeadRequest = (lead: Lead) => {
@@ -2260,6 +2397,7 @@ function CrmApp() {
   };
 
   const handleMarkNotificationRead = async (item: AppNotification, read: boolean) => {
+    if (item.read === read) return;
     await markNotificationRead(item.id, read);
   };
 
@@ -2271,7 +2409,8 @@ function CrmApp() {
         ((n.recipientUid === user.uid && n.category !== 'admin_event') ||
           (isCrmAdmin && n.category === 'admin_event'))
     );
-    await Promise.all(unread.map((n) => markNotificationRead(n.id, true)));
+    if (unread.length === 0) return;
+    await markNotificationsReadBatch(unread.map((n) => n.id));
     showToast(`Marked ${unread.length} notification${unread.length === 1 ? '' : 's'} as read.`);
   };
 
@@ -2519,20 +2658,6 @@ function CrmApp() {
     });
   };
 
-  const handleDeleteScreenshotRequest = (shot: EmployeeScreenshot) => {
-    setConfirmDialog({
-      title: 'Delete screenshot?',
-      description: `Removes ${shot.memberName}'s captured screen from ${shot.date}.`,
-      confirmLabel: 'Delete screenshot',
-      destructive: true,
-      onConfirm: () =>
-        runConfirmAction(async () => {
-          await deleteEmployeeScreenshot(shot.id);
-          showToast('Screenshot deleted.');
-        }),
-    });
-  };
-
   const handleCreateLeave = async (
     data: Omit<LeaveRequest, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
@@ -2589,7 +2714,11 @@ function CrmApp() {
     data: Omit<PayrollRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user) return;
-    await createPayrollRecord(user.uid, data);
+    const payrollId = await createPayrollRecord(user.uid, data);
+    setPayrollRecords((prev) => [
+      { id: payrollId, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...data },
+      ...prev,
+    ]);
     void notifyAdmins({
       module: 'Payroll',
       title: `Payroll created: ${data.memberName}`,
@@ -2600,6 +2729,9 @@ function CrmApp() {
 
   const handleUpdatePayrollStatus = async (record: PayrollRecord, status: PayrollStatus) => {
     await updatePayrollStatus(record.id, status);
+    setPayrollRecords((prev) =>
+      prev.map((item) => (item.id === record.id ? { ...item, status, updatedAt: Date.now() } : item))
+    );
     void notifyAdmins({
       module: 'Payroll',
       title: `Payroll ${status}: ${record.memberName}`,
@@ -2627,6 +2759,7 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deletePayrollRecord(record.id);
+          setPayrollRecords((prev) => prev.filter((item) => item.id !== record.id));
           void notifyAdmins({
             module: 'Payroll',
             title: `Deleted payroll: ${record.memberName}`,
@@ -2641,7 +2774,11 @@ function CrmApp() {
     data: Omit<HrHoliday, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user) return;
-    await createHrHoliday(user.uid, data);
+    const holidayId = await createHrHoliday(user.uid, data);
+    setHrHolidays((prev) => [
+      { id: holidayId, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...data },
+      ...prev,
+    ]);
     void notifyAdmins({
       module: 'HR Holidays',
       title: `Added holiday: ${data.name}`,
@@ -2659,6 +2796,7 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteHrHoliday(holiday.id);
+          setHrHolidays((prev) => prev.filter((item) => item.id !== holiday.id));
           void notifyAdmins({
             module: 'HR Holidays',
             title: `Deleted holiday: ${holiday.name}`,
@@ -2673,7 +2811,11 @@ function CrmApp() {
     data: Omit<HrDocument, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user) return;
-    await createHrDocument(user.uid, data);
+    const docId = await createHrDocument(user.uid, data);
+    setHrDocuments((prev) => [
+      { id: docId, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...data },
+      ...prev,
+    ]);
     void notifyAdmins({
       module: 'HR Docs',
       title: `Saved document: ${data.title}`,
@@ -2691,6 +2833,7 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteHrDocument(docItem.id);
+          setHrDocuments((prev) => prev.filter((item) => item.id !== docItem.id));
           void notifyAdmins({
             module: 'HR Docs',
             title: `Deleted document: ${docItem.title}`,
@@ -3160,15 +3303,24 @@ function CrmApp() {
     await updateDirectMessagePoll(dmId, poll);
   }, []);
 
-  const handleMarkDirectMessageRead = useCallback(async (dmId: string) => {
-    await markDirectMessageRead(dmId);
-  }, []);
+  const handleMarkDirectMessageRead = useCallback(
+    async (dmId: string) => {
+      const dm = directMessages.find((m) => m.id === dmId);
+      if (dm?.readByRecipient) return;
+      await markDirectMessageRead(dmId);
+    },
+    [directMessages]
+  );
 
   const handleCreateClient = async (
     data: Omit<Client, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user?.uid) return;
-    await createClient(user.uid, data);
+    const clientId = await createClient(user.uid, data);
+    setClients((prev) => [
+      { id: clientId, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...data },
+      ...prev,
+    ]);
     void notifyAdmins({
       module: 'Clients',
       title: `Added client: ${data.name}`,
@@ -3183,6 +3335,11 @@ function CrmApp() {
   ) => {
     const existing = clients.find((c) => c.id === clientId);
     await updateClient(clientId, data);
+    setClients((prev) =>
+      prev.map((item) =>
+        item.id === clientId ? { ...item, ...data, updatedAt: Date.now() } : item
+      )
+    );
     void notifyAdmins({
       module: 'Clients',
       title: `Updated client: ${data.name || existing?.name || 'Client'}`,
@@ -3204,6 +3361,7 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteClient(client.id);
+          setClients((prev) => prev.filter((item) => item.id !== client.id));
           void notifyAdmins({
             module: 'Clients',
             title: `Deleted client: ${client.name}`,
@@ -3218,7 +3376,11 @@ function CrmApp() {
     data: Omit<Invoice, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user?.uid) return;
-    await createInvoice(user.uid, data);
+    const invoiceId = await createInvoice(user.uid, data);
+    setInvoices((prev) => [
+      { id: invoiceId, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...data },
+      ...prev,
+    ]);
     void notifyAdmins({
       module: 'Finance',
       title: `Created invoice ${data.invoiceNumber}`,
@@ -3233,6 +3395,18 @@ function CrmApp() {
     amountPaid?: number
   ) => {
     await updateInvoiceStatus(invoice.id, status, amountPaid);
+    setInvoices((prev) =>
+      prev.map((item) =>
+        item.id === invoice.id
+          ? {
+              ...item,
+              status,
+              ...(typeof amountPaid === 'number' ? { amountPaid } : {}),
+              updatedAt: Date.now(),
+            }
+          : item
+      )
+    );
     void notifyAdmins({
       module: 'Finance',
       title: `Invoice ${invoice.invoiceNumber} marked ${status}`,
@@ -3254,6 +3428,7 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteInvoice(invoice.id);
+          setInvoices((prev) => prev.filter((item) => item.id !== invoice.id));
           void notifyAdmins({
             module: 'Finance',
             title: `Deleted invoice ${invoice.invoiceNumber}`,
@@ -3268,7 +3443,11 @@ function CrmApp() {
     data: Omit<Expense, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
     if (!user?.uid) return;
-    await createExpense(user.uid, data);
+    const expenseId = await createExpense(user.uid, data);
+    setExpenses((prev) => [
+      { id: expenseId, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...data },
+      ...prev,
+    ]);
     void notifyAdmins({
       module: 'Finance',
       title: `Recorded expense: ${data.title}`,
@@ -3279,6 +3458,11 @@ function CrmApp() {
 
   const handleUpdateExpenseStatus = async (expense: Expense, status: ExpenseStatus) => {
     await updateExpenseStatus(expense.id, status);
+    setExpenses((prev) =>
+      prev.map((item) =>
+        item.id === expense.id ? { ...item, status, updatedAt: Date.now() } : item
+      )
+    );
     void notifyAdmins({
       module: 'Finance',
       title: `Expense ${status}: ${expense.title}`,
@@ -3300,6 +3484,7 @@ function CrmApp() {
       onConfirm: () =>
         runConfirmAction(async () => {
           await deleteExpense(expense.id);
+          setExpenses((prev) => prev.filter((item) => item.id !== expense.id));
           void notifyAdmins({
             module: 'Finance',
             title: `Deleted expense: ${expense.title}`,
@@ -3428,7 +3613,7 @@ function CrmApp() {
         { id: 'leads', label: t('section.leads'), icon: Users, count: leadCount },
         { id: 'opportunities', label: t('section.opportunities'), icon: Kanban, count: oppCount },
         { id: 'activities', label: t('section.activitiesShort'), icon: CheckSquare, count: openActivityCount },
-        { id: 'clients', label: t('section.clients'), icon: Building2, count: clients.length },
+        { id: 'clients', label: t('section.clients'), icon: Building2, count: clients.length > 0 ? clients.length : undefined },
       ],
     },
     {
@@ -3528,7 +3713,6 @@ function CrmApp() {
           badgesEarned: userGamification.badges.filter((b) => b.earned).length,
           leaderboardTop: agencyLeaderboardTop,
         },
-        screenshotsSummary: screenshotsSummaryForAi,
         nowMs,
       })
     : {};
@@ -3916,6 +4100,32 @@ function CrmApp() {
         </header>
 
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1440px] w-full mx-auto">
+          {quotaExceeded && (
+            <div
+              role="alert"
+              className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]"
+            >
+              <p className="leading-relaxed">
+                <strong className="font-semibold text-[#78350F]">Daily database read limit reached:</strong>{' '}
+                Showing any cached records until the free daily quota resets at midnight Pacific (1:30 PM IST).{' '}
+                <a
+                  href="https://console.firebase.google.com/project/charismatic-web-495407-u3/firestore/databases/ai-studio-b810c02b-6fa3-4b21-b05c-353905b2efe2/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold underline hover:text-[#78350F]"
+                >
+                  View database usage
+                </a>
+              </p>
+              <button
+                type="button"
+                onClick={() => setQuotaExceeded(false)}
+                className="shrink-0 self-start sm:self-center rounded-md border border-[#F59E0B]/40 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#78350F] hover:bg-[#FEF3C7]"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {resolvedActiveSection === 'overview' && (
             <MyDayView
               currentUserUid={user.uid}
@@ -3962,17 +4172,12 @@ function CrmApp() {
               onNavigate={(section) =>
                 section === 'notifications' ? openDiscussionsTab('alerts') : setActiveSection(section)
               }
-              isCapturingScreen={workMonitor.isCapturingScreen}
+              activityStatus={workMonitor.status}
+              activeMinutesToday={workMonitor.activeMinutesToday}
+              idleMinutesToday={workMonitor.idleMinutesToday}
               activityPercent={workMonitor.activePercent}
-              nextCaptureInSec={workMonitor.nextCaptureInSec}
-              onStartScreenCapture={handleStartScreenCapture}
-              onStopScreenCapture={() => workMonitor.stopScreenCapture('stopped')}
-              onUploadScreenshotFile={handleUploadScreenshotFile}
-              isMobileDevice={workMonitor.captureCapability.isMobileDevice}
-              supportsDisplayMedia={workMonitor.captureCapability.supportsDisplayMedia}
-              capturingNow={workMonitor.capturingNow}
-              tabSwitchCount={workMonitor.tabSwitchCount}
-              tabAwaySeconds={workMonitor.tabAwaySeconds}
+              idleSeconds={workMonitor.idleSeconds}
+              onMarkActive={workMonitor.markActive}
               level={userGamification.level}
               levelTitle={userGamification.levelTitle}
               totalXp={userGamification.totalXp}
@@ -4267,22 +4472,18 @@ function CrmApp() {
               onDeleteHoliday={handleDeleteHolidayRequest}
               onCreateDocument={handleCreateDocument}
               onDeleteDocument={handleDeleteDocumentRequest}
-              screenshots={employeeScreenshots}
-              screenStatus={workMonitor.screenStatus}
-              screenError={workMonitor.screenError}
+              workActivities={workActivities}
+              activityStatus={workMonitor.status}
+              activeMinutesToday={workMonitor.activeMinutesToday}
+              idleMinutesToday={workMonitor.idleMinutesToday}
               activityPercent={workMonitor.activePercent}
               idleSeconds={workMonitor.idleSeconds}
-              nextCaptureInSec={workMonitor.nextCaptureInSec}
-              capturingNow={workMonitor.capturingNow}
-              onStartScreenCapture={handleStartScreenCapture}
-              onStopScreenCapture={() => workMonitor.stopScreenCapture('stopped')}
-              onCaptureNow={workMonitor.captureNow}
-              onUploadScreenshotFile={handleUploadScreenshotFile}
-              onDeleteScreenshot={handleDeleteScreenshotRequest}
-              isMobileDevice={workMonitor.captureCapability.isMobileDevice}
-              supportsDisplayMedia={workMonitor.captureCapability.supportsDisplayMedia}
-              tabSwitchCount={workMonitor.tabSwitchCount}
-              tabAwaySeconds={workMonitor.tabAwaySeconds}
+              activityLastSyncedMs={workMonitor.lastSyncedMs}
+              activityLoading={activityLoading}
+              onRefreshWorkActivity={() => {
+                void loadWorkActivities();
+              }}
+              onMarkActive={workMonitor.markActive}
             />
           )}
         </main>
@@ -4313,45 +4514,6 @@ function CrmApp() {
             openDiscussionsTab('alerts');
           }
         }}
-      />
-
-      {/* Idle 5-Min Warning, 10-Min Auto Check-Out Notice & Screen Capture Prompt */}
-      <IdleWarningModal
-        idleState={workMonitor.idleState}
-        onStayActive={workMonitor.markActive}
-        onCheckOutNow={() => {
-          if (openShift) {
-            void handleCheckOut(openShift);
-          }
-        }}
-      />
-
-      <AutoCheckOutNotice
-        notice={autoCheckOutNotice}
-        onDismiss={() => setAutoCheckOutNotice(null)}
-        onStartNewShift={() => {
-          setAutoCheckOutNotice(null);
-          void handleCheckIn(linkedMember?.workMode || 'office');
-        }}
-      />
-
-      <ScreenSharePrompt
-        open={Boolean(openShift) && screenPromptOpen}
-        screenStatus={workMonitor.screenStatus}
-        screenError={workMonitor.screenError}
-        supportsDisplayMedia={workMonitor.captureCapability.supportsDisplayMedia}
-        isMobileDevice={workMonitor.captureCapability.isMobileDevice}
-        capturingNow={workMonitor.capturingNow}
-        onEnable={handleStartScreenCapture}
-        onUploadFile={handleUploadScreenshotFile}
-        onDismiss={() => setScreenPromptOpen(false)}
-      />
-
-      <MobileCaptureReminderToast
-        open={Boolean(openShift) && !screenPromptOpen && workMonitor.mobileReminderDue}
-        capturingNow={workMonitor.capturingNow}
-        onUploadFile={handleUploadScreenshotFile}
-        onDismiss={workMonitor.dismissMobileReminder}
       />
 
       {/* Gamification XP Gain & Level-Up Celebration Overlays */}

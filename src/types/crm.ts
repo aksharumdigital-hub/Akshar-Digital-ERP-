@@ -820,24 +820,24 @@ export interface UserPreferences {
   updatedAt?: unknown;
 }
 
-export type ScreenshotCaptureSource = 'check_in' | 'auto_5m' | 'manual';
+export type WorkActivityStatus = 'active' | 'idle' | 'away' | 'offline';
 
-export interface EmployeeScreenshot {
+export interface WorkActivityRecord {
   id: string;
   userId: string;
   memberId: string;
   memberName: string;
-  timesheetId: string;
   date: string;
-  capturedAtIso: string;
-  capturedAtMs: number;
-  imageDataUrl: string;
+  status: WorkActivityStatus;
+  isCheckedIn: boolean;
+  lastActiveMs: number;
+  lastUpdatedMs: number;
+  activeMinutesToday: number;
+  idleMinutesToday: number;
   activityPercent: number;
-  idleSecondsAtCapture: number;
-  captureSource: ScreenshotCaptureSource;
   businessUnit: BusinessUnit;
   functionalTeam: FunctionalTeam;
   ownerId: string;
-  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 

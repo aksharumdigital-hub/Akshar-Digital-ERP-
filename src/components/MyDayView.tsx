@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowRight,
   BarChart3,
   CalendarClock,
-  Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -12,7 +12,6 @@ import {
   Clock,
   Eye,
   Flame,
-  ImagePlus,
   LogIn,
   LogOut,
   Pause,
@@ -62,6 +61,7 @@ import type {
   TaskStatus,
   TeamMember,
   TimesheetEntry,
+  WorkActivityStatus,
   WorkMode,
 } from '../types/crm';
 
@@ -104,17 +104,12 @@ interface MyDayViewProps {
   onDeleteTask?: (task: AgencyTask) => void;
   taskAccessLevel?: import('../types/crm').PermissionLevel;
   onNavigate: (section: MyDayShortcutId) => void;
-  isCapturingScreen?: boolean;
+  activityStatus?: WorkActivityStatus;
+  activeMinutesToday?: number;
+  idleMinutesToday?: number;
   activityPercent?: number;
-  nextCaptureInSec?: number;
-  onStartScreenCapture?: () => Promise<boolean>;
-  onStopScreenCapture?: () => void;
-  onUploadScreenshotFile?: (file: File, source?: 'check_in' | 'auto_5m' | 'manual') => Promise<boolean>;
-  isMobileDevice?: boolean;
-  supportsDisplayMedia?: boolean;
-  capturingNow?: boolean;
-  tabSwitchCount?: number;
-  tabAwaySeconds?: number;
+  idleSeconds?: number;
+  onMarkActive?: () => void;
   level?: number;
   levelTitle?: string;
   totalXp?: number;
@@ -164,17 +159,12 @@ export function MyDayView({
   onDeleteTask,
   taskAccessLevel = 'edit',
   onNavigate,
-  isCapturingScreen = false,
+  activityStatus = 'offline',
+  activeMinutesToday = 0,
+  idleMinutesToday = 0,
   activityPercent = 100,
-  nextCaptureInSec = 0,
-  onStartScreenCapture,
-  onStopScreenCapture,
-  onUploadScreenshotFile,
-  isMobileDevice = false,
-  supportsDisplayMedia = true,
-  capturingNow = false,
-  tabSwitchCount = 0,
-  tabAwaySeconds = 0,
+  idleSeconds = 0,
+  onMarkActive,
   level = 1,
   levelTitle = 'Rookie Creator',
   totalXp = 0,
@@ -193,8 +183,6 @@ export function MyDayView({
   const [shiftBusy, setShiftBusy] = useState(false);
   const [syncingActivities, setSyncingActivities] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(false);
-  const galleryRef = useRef<HTMLInputElement | null>(null);
-  const cameraRef = useRef<HTMLInputElement | null>(null);
 
   // Always default back to the logged-in user's own My Day when signing in / switching account
   useEffect(() => {
@@ -258,14 +246,6 @@ export function MyDayView({
     }
     return targetMember?.weeklyCapacityHours ?? 40;
   }, [isAllMode, teamMembers, targetMember?.weeklyCapacityHours]);
-
-  const handleMobileCapturePick = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (file && onUploadScreenshotFile) {
-      void onUploadScreenshotFile(file, 'manual');
-    }
-  };
   const [draftShortcuts, setDraftShortcuts] = useState<MyDayShortcutId[]>(shortcuts);
   const [savingShortcuts, setSavingShortcuts] = useState(false);
 
@@ -726,19 +706,15 @@ export function MyDayView({
               {isSelfView
                 ? openShift
                   ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · ${
-                      isCapturingScreen ? 'System activity' : 'Activity'
-                    } ${activityPercent}% · ${
-                      isCapturingScreen
-                        ? `Entire-system tracking on (next in ${formatDurationSeconds(nextCaptureInSec)})`
-                        : isMobileDevice || !supportsDisplayMedia
-                          ? `Mobile capture mode (reminder in ${formatDurationSeconds(nextCaptureInSec)})`
-                          : 'Screen capture paused'
-                    }${
-                      tabSwitchCount > 0
-                        ? ` · ${tabSwitchCount} app switch${tabSwitchCount === 1 ? '' : 'es'} (${formatDurationSeconds(tabAwaySeconds)} away)`
-                        : ''
-                    } · Idle auto check-out at 10m`
-                  : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · Multiple check-ins supported · Idle auto check-out at 10m`
+                      activityStatus === 'active'
+                        ? 'Active now'
+                        : activityStatus === 'away'
+                          ? 'Away'
+                          : idleSeconds >= 60
+                            ? `Idle ${Math.floor(idleSeconds / 60)}m`
+                            : 'Idle'
+                    } · ${activityPercent}% active (${activeMinutesToday}m active / ${idleMinutesToday}m idle)`
+                  : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · Multiple check-ins supported · Check out manually anytime`
                 : viewingOpenShift
                   ? `${targetUserName} is currently checked in since ${viewingOpenShift.checkInTime} (${viewingOpenShift.workMode})`
                   : isAllMode
@@ -782,64 +758,15 @@ export function MyDayView({
                       : 'Check In'}
               </button>
             )}
-            {isSelfView && openShift && onUploadScreenshotFile && (
-              <>
-                <input
-                  ref={galleryRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleMobileCapturePick}
-                  className="hidden"
-                />
-                <input
-                  ref={cameraRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleMobileCapturePick}
-                  className="hidden"
-                />
-              </>
-            )}
-            {isSelfView && openShift && isCapturingScreen && onStopScreenCapture && (
+            {isSelfView && openShift && activityStatus !== 'active' && onMarkActive && (
               <button
                 type="button"
-                onClick={onStopScreenCapture}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#E5E5E5] border border-[#333333] hover:text-white hover:border-[#FECD04] rounded-lg transition-colors whitespace-nowrap"
+                onClick={onMarkActive}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors whitespace-nowrap"
               >
-                Stop capture
+                <Activity className="w-3.5 h-3.5" />
+                I&apos;m active
               </button>
-            )}
-            {isSelfView && openShift && !isCapturingScreen && !isMobileDevice && supportsDisplayMedia && onStartScreenCapture && (
-              <button
-                type="button"
-                onClick={() => void onStartScreenCapture()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#E5E5E5] border border-[#333333] hover:text-white hover:border-[#FECD04] rounded-lg transition-colors whitespace-nowrap"
-              >
-                Share entire screen
-              </button>
-            )}
-            {isSelfView && openShift && !isCapturingScreen && (isMobileDevice || !supportsDisplayMedia) && onUploadScreenshotFile && (
-              <>
-                <button
-                  type="button"
-                  disabled={capturingNow}
-                  onClick={() => galleryRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#E5E5E5] border border-[#333333] hover:text-white hover:border-[#FECD04] rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
-                >
-                  <ImagePlus className="w-3.5 h-3.5 text-[#FECD04]" />
-                  {capturingNow ? 'Uploading...' : 'Upload screenshot'}
-                </button>
-                <button
-                  type="button"
-                  disabled={capturingNow}
-                  onClick={() => cameraRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-[#E5E5E5] border border-[#333333] hover:text-white hover:border-[#FECD04] rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
-                >
-                  <Camera className="w-3.5 h-3.5 text-[#FECD04]" />
-                  Work photo
-                </button>
-              </>
             )}
             <button
               type="button"

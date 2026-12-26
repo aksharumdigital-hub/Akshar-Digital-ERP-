@@ -408,6 +408,76 @@
         "updatedAt": { "type": "object", "format": "timestamp" }
       },
       "required": ["uid", "myDayShortcuts", "ownerId", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "Direct Chat Message",
+      "description": "One-to-one internal chat message shared strictly between sender and recipient.",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorEmail": { "type": "string", "maxLength": 160 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "recipientEmail": { "type": "string", "maxLength": 160 },
+        "readByRecipient": { "type": "boolean" },
+        "linkedLeadId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "threadId", "body", "authorName", "authorEmail",
+        "recipientUid", "recipientName", "readByRecipient", "ownerId", "createdAt"
+      ]
+    },
+    "CrmHistoryEntry": {
+      "title": "CRM Audit History Entry",
+      "description": "Immutable CRM audit trail entry recording edits, stage moves, and assignments.",
+      "type": "object",
+      "properties": {
+        "entityType": { "type": "string", "maxLength": 40 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "leadId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["entityLabel", "leadId", "summary", "actorName", "ownerId", "createdAt"]
+    },
+    "WorkActivity": {
+      "title": "Employee Active-Work Presence",
+      "description": "Lightweight per-employee status heartbeat (~350 bytes) replacing heavy screenshot storage.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["active", "idle", "away", "offline"] },
+        "isCheckedIn": { "type": "boolean" },
+        "lastActiveMs": { "type": "number" },
+        "lastUpdatedMs": { "type": "number" },
+        "activeMinutesToday": { "type": "number" },
+        "idleMinutesToday": { "type": "number" },
+        "activityPercent": { "type": "number" },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "functionalTeam": {
+          "type": "string",
+          "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
+        },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "userId", "memberId", "memberName", "date", "status", "isCheckedIn",
+        "lastActiveMs", "lastUpdatedMs", "activeMinutesToday", "idleMinutesToday",
+        "activityPercent", "businessUnit", "functionalTeam", "ownerId", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -491,6 +561,18 @@
     "/userPreferences/{uid}": {
       "schema": { "$ref": "#/entities/UserPreferences" },
       "description": "Private per-user preferences including customized My Day module shortcuts."
+    },
+    "/directMessages/{dmId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Private 1-to-1 direct messages visible only to sender, recipient, and admins."
+    },
+    "/crmHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/CrmHistoryEntry" },
+      "description": "CRM audit trail entries for lead updates, stage changes, and activity edits."
+    },
+    "/workActivity/{userId}": {
+      "schema": { "$ref": "#/entities/WorkActivity" },
+      "description": "One lightweight presence document per employee updated only on status change or 5-minute heartbeat."
     }
   }
 }

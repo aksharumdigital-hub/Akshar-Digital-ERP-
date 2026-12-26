@@ -950,40 +950,35 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidEmployeeScreenshot(data) {
+    function isValidWorkActivity(data) {
       return data.keys().hasAll([
-          'userId', 'memberId', 'memberName', 'timesheetId', 'date',
-          'capturedAtIso', 'capturedAtMs', 'imageDataUrl', 'activityPercent',
-          'idleSecondsAtCapture', 'captureSource', 'businessUnit', 'functionalTeam',
-          'ownerId', 'createdAt'
+          'userId', 'memberId', 'memberName', 'date', 'status', 'isCheckedIn',
+          'lastActiveMs', 'lastUpdatedMs', 'activeMinutesToday', 'idleMinutesToday',
+          'activityPercent', 'businessUnit', 'functionalTeam', 'ownerId', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'memberId', 'memberName', 'timesheetId', 'date',
-          'capturedAtIso', 'capturedAtMs', 'imageDataUrl', 'activityPercent',
-          'idleSecondsAtCapture', 'captureSource', 'businessUnit', 'functionalTeam',
-          'ownerId', 'createdAt'
+          'userId', 'memberId', 'memberName', 'date', 'status', 'isCheckedIn',
+          'lastActiveMs', 'lastUpdatedMs', 'activeMinutesToday', 'idleMinutesToday',
+          'activityPercent', 'businessUnit', 'functionalTeam', 'ownerId', 'updatedAt'
         ])
         && isValidId(data.userId)
         && isValidId(data.memberId)
         && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100
-        && isOptionalId(data.timesheetId)
         && data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
-        && data.capturedAtIso is string && data.capturedAtIso.size() >= 10 && data.capturedAtIso.size() <= 40
-        && data.capturedAtMs is number && data.capturedAtMs > 0
-        && data.imageDataUrl is string
-        && data.imageDataUrl.size() > 30
-        && data.imageDataUrl.size() <= 220000
-        && data.imageDataUrl.matches('^data:image/jpeg;base64,.*')
+        && data.status is string && data.status in ['active', 'idle', 'away', 'offline']
+        && data.isCheckedIn is bool
+        && data.lastActiveMs is number && data.lastActiveMs > 0
+        && data.lastUpdatedMs is number && data.lastUpdatedMs > 0
+        && data.activeMinutesToday is number && data.activeMinutesToday >= 0 && data.activeMinutesToday <= 1440
+        && data.idleMinutesToday is number && data.idleMinutesToday >= 0 && data.idleMinutesToday <= 1440
         && data.activityPercent is number && data.activityPercent >= 0 && data.activityPercent <= 100
-        && data.idleSecondsAtCapture is number && data.idleSecondsAtCapture >= 0 && data.idleSecondsAtCapture <= 86400
-        && data.captureSource is string && data.captureSource in ['check_in', 'auto_5m', 'manual']
         && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
         && data.functionalTeam is string && data.functionalTeam in [
           'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
           'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
         ]
         && isValidId(data.ownerId)
-        && data.createdAt is timestamp;
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -1895,10 +1890,9 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(dmId) && existing().ownerId == request.auth.uid;
     }
 
-    match /employeeScreenshots/{shotId} {
-      allow get: if isVerified() && isValidId(shotId) && (
-        existing().ownerId == request.auth.uid
-        || existing().userId == request.auth.uid
+    match /workActivity/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (
+        userId == request.auth.uid
         || isCrmAdmin()
         || isWorkforceAdmin()
       );
@@ -1908,15 +1902,15 @@ service cloud.firestore {
         || isCrmAdmin()
         || isWorkforceAdmin()
       );
-      allow create: if isVerified()
-        && isValidId(shotId)
-        && isValidEmployeeScreenshot(incoming())
+      allow create, update: if isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidWorkActivity(incoming())
         && incoming().ownerId == request.auth.uid
         && incoming().userId == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update: if false;
-      allow delete: if isVerified() && isValidId(shotId) && (
-        existing().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerified() && isValidId(userId) && (
+        userId == request.auth.uid
         || isPrimaryAdmin()
         || isWorkforceAdmin()
       );

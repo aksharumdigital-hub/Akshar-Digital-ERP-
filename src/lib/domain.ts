@@ -4962,6 +4962,56 @@ export const SCREENSHOT_INTERVAL_MS = 5 * 60 * 1000;
 export const IDLE_WARNING_SECONDS = 5 * 60;
 export const IDLE_AUTO_CHECKOUT_SECONDS = 10 * 60;
 export const SCREENSHOT_MAX_DATA_URL_LENGTH = 220000;
+export const SCREENSHOT_RETENTION_DAYS = 7;
+export const SCREENSHOT_RETENTION_MS = SCREENSHOT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export const SCREENSHOT_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const SCREENSHOT_PAGE_SIZE_ADMIN = 16;
+export const SCREENSHOT_PAGE_SIZE_USER = 10;
+
+export function computeScreenshotExpiryDate(
+  capturedAtMs: number,
+  retentionMs = SCREENSHOT_RETENTION_MS
+): Date {
+  const safeBase = Number.isFinite(capturedAtMs) && capturedAtMs > 0 ? capturedAtMs : Date.now();
+  const safeRetention = Number.isFinite(retentionMs) && retentionMs > 0
+    ? retentionMs
+    : SCREENSHOT_RETENTION_MS;
+  return new Date(Math.floor(safeBase + safeRetention));
+}
+
+export function isScreenshotExpired(
+  capturedAtMs: number,
+  nowMs = Date.now(),
+  retentionMs = SCREENSHOT_RETENTION_MS
+): boolean {
+  if (!Number.isFinite(capturedAtMs) || capturedAtMs <= 0) return false;
+  if (!Number.isFinite(nowMs) || nowMs <= 0) return false;
+  const safeRetention = Number.isFinite(retentionMs) && retentionMs > 0
+    ? retentionMs
+    : SCREENSHOT_RETENTION_MS;
+  return nowMs - capturedAtMs >= safeRetention;
+}
+
+export function findExpiredScreenshots<T extends { id: string; capturedAtMs: number }>(
+  items: T[],
+  nowMs = Date.now(),
+  retentionMs = SCREENSHOT_RETENTION_MS
+): T[] {
+  return items.filter((item) => isScreenshotExpired(item.capturedAtMs, nowMs, retentionMs));
+}
+
+export function shouldRunScreenshotCleanup(
+  lastRunMs: number | null,
+  nowMs = Date.now(),
+  intervalMs = SCREENSHOT_CLEANUP_INTERVAL_MS
+): boolean {
+  if (!Number.isFinite(nowMs) || nowMs <= 0) return false;
+  if (lastRunMs === null || !Number.isFinite(lastRunMs) || lastRunMs <= 0) return true;
+  const safeInterval = Number.isFinite(intervalMs) && intervalMs > 0
+    ? intervalMs
+    : SCREENSHOT_CLEANUP_INTERVAL_MS;
+  return nowMs - lastRunMs >= safeInterval;
+}
 
 export type IdlePhase = 'active' | 'warning' | 'auto_checkout';
 
@@ -5027,96 +5077,6 @@ export function calculateActivityPercent(activeBuckets: number, totalBuckets: nu
   if (!Number.isFinite(totalBuckets) || totalBuckets <= 0) return 100;
   const safeActive = Number.isFinite(activeBuckets) ? Math.max(0, Math.min(totalBuckets, activeBuckets)) : 0;
   return Math.round((safeActive / totalBuckets) * 100);
-}
-
-export function sanitizeEmployeeScreenshotPayload(
-  data: Omit<import('../types/crm').EmployeeScreenshot, 'id' | 'ownerId' | 'createdAt'>
-): Omit<import('../types/crm').EmployeeScreenshot, 'id' | 'ownerId' | 'createdAt'> {
-  const safeId = (val: string | undefined, fallback = ''): string => {
-    const trimmed = String(val ?? '').trim();
-    if (!trimmed) return fallback;
-    return /^[a-zA-Z0-9_-]{1,128}$/.test(trimmed) ? trimmed : fallback;
-  };
-  const validSources: import('../types/crm').ScreenshotCaptureSource[] = [
-    'check_in',
-    'auto_5m',
-    'manual',
-  ];
-  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
-  const rawUrl = String(data.imageDataUrl ?? '').trim();
-  const isValidJpeg =
-    rawUrl.startsWith('data:image/jpeg;base64,') &&
-    rawUrl.length > 30 &&
-    rawUrl.length <= SCREENSHOT_MAX_DATA_URL_LENGTH;
-  if (!isValidJpeg) {
-    throw new Error('Screenshot image must be a valid JPEG data URL under 220 KB.');
-  }
-
-  const nowMs = Number.isFinite(data.capturedAtMs) && data.capturedAtMs > 0
-    ? Math.floor(data.capturedAtMs)
-    : Date.now();
-  const iso = String(data.capturedAtIso ?? '').trim().slice(0, 40) || new Date(nowMs).toISOString();
-  const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(data.date ?? '').trim())
-    ? String(data.date).trim()
-    : iso.slice(0, 10);
-
-  return {
-    userId: safeId(data.userId),
-    memberId: safeId(data.memberId, safeId(data.userId, 'member')),
-    memberName: String(data.memberName ?? '').trim().slice(0, 100) || 'Team Member',
-    timesheetId: safeId(data.timesheetId),
-    date: dateStr,
-    capturedAtIso: iso,
-    capturedAtMs: nowMs,
-    imageDataUrl: rawUrl,
-    activityPercent: Math.max(
-      0,
-      Math.min(100, Math.round(Number.isFinite(data.activityPercent) ? data.activityPercent : 0))
-    ),
-    idleSecondsAtCapture: Math.max(
-      0,
-      Math.min(
-        86400,
-        Math.floor(Number.isFinite(data.idleSecondsAtCapture) ? data.idleSecondsAtCapture : 0)
-      )
-    ),
-    captureSource: validSources.includes(data.captureSource) ? data.captureSource : 'auto_5m',
-    businessUnit: validUnits.includes(data.businessUnit) ? data.businessUnit : 'ADCA',
-    functionalTeam: normalizeFunctionalTeam(data.functionalTeam),
-  };
-}
-
-export interface EmployeeScreenshotSummary {
-  total: number;
-  todayCount: number;
-  averageActivityPercent: number;
-  uniqueMembersToday: number;
-}
-
-export function summarizeEmployeeScreenshots(
-  screenshots: Pick<
-    import('../types/crm').EmployeeScreenshot,
-    'date' | 'userId' | 'activityPercent'
-  >[],
-  todayIso: string
-): EmployeeScreenshotSummary {
-  const todayShots = screenshots.filter((s) => s.date === todayIso);
-  const memberIds = new Set(todayShots.map((s) => s.userId).filter(Boolean));
-  const avg =
-    screenshots.length > 0
-      ? Math.round(
-          screenshots.reduce(
-            (sum, s) => sum + (Number.isFinite(s.activityPercent) ? s.activityPercent : 0),
-            0
-          ) / screenshots.length
-        )
-      : 0;
-  return {
-    total: screenshots.length,
-    todayCount: todayShots.length,
-    averageActivityPercent: Math.max(0, Math.min(100, avg)),
-    uniqueMembersToday: memberIds.size,
-  };
 }
 
 export interface CaptureCapability {
@@ -5743,4 +5703,667 @@ export function getTaskPermissionsForCaller(
   return { canView, canEdit, canDelete };
 }
 
+const VALID_LEAD_STAGES: readonly LeadStage[] = [
+  'new',
+  'qualified',
+  'discovery',
+  'proposal',
+  'negotiation',
+  'won',
+  'lost',
+];
 
+const VALID_LEAD_ACTIVITY_STATUSES = ['pending', 'done', 'na'] as const;
+const VALID_LEAD_ACTIVITY_KEY_SET = new Set<string>(LEAD_ACTIVITY_KEYS);
+
+function toBoundedString(value: unknown, maxLen: number): string {
+  return (typeof value === 'string' ? value.trim() : '').slice(0, maxLen);
+}
+
+function toFiniteClampedNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string'
+        ? Number(value.replace(/,/g, '').trim())
+        : NaN;
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+export function sanitizeLeadActivityMap(
+  raw: unknown
+): Partial<Record<import('../types/crm').LeadActivityKey, import('../types/crm').LeadActivityStatus>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Partial<
+    Record<import('../types/crm').LeadActivityKey, import('../types/crm').LeadActivityStatus>
+  > = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_LEAD_ACTIVITY_KEY_SET.has(key)) continue;
+    if (
+      typeof val === 'string' &&
+      (VALID_LEAD_ACTIVITY_STATUSES as readonly string[]).includes(val)
+    ) {
+      result[key as import('../types/crm').LeadActivityKey] =
+        val as import('../types/crm').LeadActivityStatus;
+    }
+  }
+  return result;
+}
+
+export function sanitizeLeadActivityDateMap(
+  raw: unknown
+): Partial<Record<import('../types/crm').LeadActivityKey, string>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Partial<Record<import('../types/crm').LeadActivityKey, string>> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_LEAD_ACTIVITY_KEY_SET.has(key)) continue;
+    if (typeof val === 'string') {
+      const trimmed = val.trim().slice(0, 32);
+      if (trimmed) {
+        result[key as import('../types/crm').LeadActivityKey] = trimmed;
+      }
+    }
+  }
+  return result;
+}
+
+export function sanitizeLeadCreatePayload(
+  data: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+  const stage: LeadStage = VALID_LEAD_STAGES.includes(data.stage) ? data.stage : 'new';
+  const company = toBoundedString(data.company, 120) || 'Unnamed Business';
+  const contactName = toBoundedString(data.contactName, 100) || company.slice(0, 100);
+  const serviceType = toBoundedString(data.serviceType, 80);
+  const fallbackTitle = (serviceType ? `${company} — ${serviceType}` : company).slice(0, 140);
+  const title = toBoundedString(data.title, 140) || fallbackTitle;
+  const businessUnit: BusinessUnit = validUnits.includes(data.businessUnit as BusinessUnit)
+    ? (data.businessUnit as BusinessUnit)
+    : 'ADCA';
+  const recordType: import('../types/crm').LeadRecordType =
+    data.recordType === 'opportunity' ? 'opportunity' : 'lead';
+
+  return {
+    title,
+    company,
+    contactName,
+    contactEmail: toSafeOptionalEmail(data.contactEmail),
+    contactPhone: toBoundedString(data.contactPhone, 40),
+    expectedRevenue: toFiniteClampedNumber(data.expectedRevenue, 0, 1_000_000_000, 0),
+    probability: toFiniteClampedNumber(
+      data.probability,
+      0,
+      100,
+      getDefaultProbabilityForStage(stage)
+    ),
+    stage,
+    source: toBoundedString(data.source, 60),
+    serviceType,
+    expectedCloseDate: toBoundedString(data.expectedCloseDate, 32),
+    businessUnit,
+    recordType,
+    leadCode: toBoundedString(data.leadCode, 40),
+    dateCreated: toBoundedString(data.dateCreated, 32),
+    leadOwner: toBoundedString(data.leadOwner, 100),
+    assignedToUid: toSafeOptionalId(data.assignedToUid),
+    assignedToEmail: toSafeOptionalEmail(data.assignedToEmail),
+    secondaryPhone: toBoundedString(data.secondaryPhone, 40),
+    website: toBoundedString(data.website, 300),
+    socialIg: toBoundedString(data.socialIg, 300),
+    socialFb: toBoundedString(data.socialFb, 300),
+    socialGmb: toBoundedString(data.socialGmb, 300),
+    socialLn: toBoundedString(data.socialLn, 300),
+    convertedAt: toBoundedString(data.convertedAt, 32),
+    activities: sanitizeLeadActivityMap(data.activities),
+    activityDates: sanitizeLeadActivityDateMap(data.activityDates),
+    notes: toBoundedString(data.notes, 2000),
+  };
+}
+
+/**
+ * Sanitizes a partial lead update payload so Firestore never receives `undefined`,
+ * unknown keys, untrimmed/invalid emails or IDs, NaN numbers, or oversized strings.
+ */
+export function sanitizeLeadUpdatePayload(
+  data: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> {
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+  const out: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
+
+  if ('title' in data && data.title !== undefined) {
+    const val = toBoundedString(data.title, 140);
+    if (val) out.title = val;
+  }
+  if ('company' in data && data.company !== undefined) {
+    const val = toBoundedString(data.company, 120);
+    if (val) out.company = val;
+  }
+  if ('contactName' in data && data.contactName !== undefined) {
+    const val = toBoundedString(data.contactName, 100);
+    if (val) out.contactName = val;
+  }
+  if ('contactEmail' in data && data.contactEmail !== undefined) {
+    out.contactEmail = toSafeOptionalEmail(data.contactEmail);
+  }
+  if ('contactPhone' in data && data.contactPhone !== undefined) {
+    out.contactPhone = toBoundedString(data.contactPhone, 40);
+  }
+  if ('expectedRevenue' in data && data.expectedRevenue !== undefined) {
+    out.expectedRevenue = toFiniteClampedNumber(data.expectedRevenue, 0, 1_000_000_000, 0);
+  }
+  if ('probability' in data && data.probability !== undefined) {
+    const fallbackProb =
+      out.stage !== undefined
+        ? getDefaultProbabilityForStage(out.stage)
+        : data.stage !== undefined && VALID_LEAD_STAGES.includes(data.stage)
+          ? getDefaultProbabilityForStage(data.stage)
+          : 0;
+    out.probability = toFiniteClampedNumber(data.probability, 0, 100, fallbackProb);
+  }
+  if ('stage' in data && data.stage !== undefined) {
+    if (VALID_LEAD_STAGES.includes(data.stage)) {
+      out.stage = data.stage;
+    }
+  }
+  if ('source' in data && data.source !== undefined) {
+    out.source = toBoundedString(data.source, 60);
+  }
+  if ('serviceType' in data && data.serviceType !== undefined) {
+    out.serviceType = toBoundedString(data.serviceType, 80);
+  }
+  if ('expectedCloseDate' in data && data.expectedCloseDate !== undefined) {
+    out.expectedCloseDate = toBoundedString(data.expectedCloseDate, 32);
+  }
+  if ('businessUnit' in data && data.businessUnit !== undefined) {
+    out.businessUnit = validUnits.includes(data.businessUnit as BusinessUnit)
+      ? (data.businessUnit as BusinessUnit)
+      : 'ADCA';
+  }
+  if ('recordType' in data && data.recordType !== undefined) {
+    out.recordType = data.recordType === 'opportunity' ? 'opportunity' : 'lead';
+  }
+  if ('leadCode' in data && data.leadCode !== undefined) {
+    out.leadCode = toBoundedString(data.leadCode, 40);
+  }
+  if ('dateCreated' in data && data.dateCreated !== undefined) {
+    out.dateCreated = toBoundedString(data.dateCreated, 32);
+  }
+  if ('leadOwner' in data && data.leadOwner !== undefined) {
+    out.leadOwner = toBoundedString(data.leadOwner, 100);
+  }
+  if ('assignedToUid' in data && data.assignedToUid !== undefined) {
+    out.assignedToUid = toSafeOptionalId(data.assignedToUid);
+  }
+  if ('assignedToEmail' in data && data.assignedToEmail !== undefined) {
+    out.assignedToEmail = toSafeOptionalEmail(data.assignedToEmail);
+  }
+  if ('secondaryPhone' in data && data.secondaryPhone !== undefined) {
+    out.secondaryPhone = toBoundedString(data.secondaryPhone, 40);
+  }
+  if ('website' in data && data.website !== undefined) {
+    out.website = toBoundedString(data.website, 300);
+  }
+  if ('socialIg' in data && data.socialIg !== undefined) {
+    out.socialIg = toBoundedString(data.socialIg, 300);
+  }
+  if ('socialFb' in data && data.socialFb !== undefined) {
+    out.socialFb = toBoundedString(data.socialFb, 300);
+  }
+  if ('socialGmb' in data && data.socialGmb !== undefined) {
+    out.socialGmb = toBoundedString(data.socialGmb, 300);
+  }
+  if ('socialLn' in data && data.socialLn !== undefined) {
+    out.socialLn = toBoundedString(data.socialLn, 300);
+  }
+  if ('convertedAt' in data && data.convertedAt !== undefined) {
+    out.convertedAt = toBoundedString(data.convertedAt, 32);
+  }
+  if ('activities' in data && data.activities !== undefined) {
+    out.activities = sanitizeLeadActivityMap(data.activities);
+  }
+  if ('activityDates' in data && data.activityDates !== undefined) {
+    out.activityDates = sanitizeLeadActivityDateMap(data.activityDates);
+  }
+  if ('notes' in data && data.notes !== undefined) {
+    out.notes = toBoundedString(data.notes, 2000);
+  }
+
+  return out;
+}
+
+/**
+ * Detects legacy/invalid fields on an existing Lead document (missing required strings,
+ * null optional strings, untrimmed/invalid emails or IDs, out-of-range numbers, invalid maps)
+ * and returns ONLY the fields that need repairing so partial updates like moving stage or
+ * converting to Opportunity still satisfy firestore.rules `isValidLead(incoming())`.
+ */
+export function buildLeadRepairFields(
+  existing: Partial<Lead> | undefined | null
+): Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> {
+  if (!existing) return {};
+  const repair: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
+  const validUnits: readonly string[] = ['ADCA', 'SB', 'SBS'];
+
+  const isInvalidBounded = (val: unknown, min: number, max: number) =>
+    typeof val !== 'string' || val.length < min || val.length > max;
+
+  if (isInvalidBounded(existing.company, 1, 120)) {
+    repair.company = toBoundedString(existing.company, 120) || 'Unnamed Business';
+  }
+  if (isInvalidBounded(existing.contactName, 1, 100)) {
+    const fallback = repair.company || toBoundedString(existing.company, 100) || 'Contact';
+    repair.contactName = toBoundedString(existing.contactName, 100) || fallback.slice(0, 100);
+  }
+  if (isInvalidBounded(existing.title, 1, 140)) {
+    const fallbackCompany = repair.company || toBoundedString(existing.company, 100) || 'Lead';
+    repair.title = toBoundedString(existing.title, 140) || fallbackCompany.slice(0, 140);
+  }
+  if (typeof existing.contactEmail !== 'string' || existing.contactEmail !== toSafeOptionalEmail(existing.contactEmail)) {
+    repair.contactEmail = toSafeOptionalEmail(existing.contactEmail);
+  }
+  if (isInvalidBounded(existing.contactPhone, 0, 40)) {
+    repair.contactPhone = toBoundedString(existing.contactPhone, 40);
+  }
+  if (
+    typeof existing.expectedRevenue !== 'number' ||
+    !Number.isFinite(existing.expectedRevenue) ||
+    existing.expectedRevenue < 0 ||
+    existing.expectedRevenue > 1_000_000_000
+  ) {
+    repair.expectedRevenue = toFiniteClampedNumber(existing.expectedRevenue, 0, 1_000_000_000, 0);
+  }
+  if (
+    typeof existing.probability !== 'number' ||
+    !Number.isFinite(existing.probability) ||
+    existing.probability < 0 ||
+    existing.probability > 100
+  ) {
+    const st = VALID_LEAD_STAGES.includes(existing.stage as LeadStage)
+      ? (existing.stage as LeadStage)
+      : 'new';
+    repair.probability = toFiniteClampedNumber(
+      existing.probability,
+      0,
+      100,
+      getDefaultProbabilityForStage(st)
+    );
+  }
+  if (!VALID_LEAD_STAGES.includes(existing.stage as LeadStage)) {
+    repair.stage = 'new';
+  }
+  if (isInvalidBounded(existing.source, 0, 60)) {
+    repair.source = toBoundedString(existing.source, 60);
+  }
+  if (isInvalidBounded(existing.serviceType, 0, 80)) {
+    repair.serviceType = toBoundedString(existing.serviceType, 80);
+  }
+  if (isInvalidBounded(existing.expectedCloseDate, 0, 32)) {
+    repair.expectedCloseDate = toBoundedString(existing.expectedCloseDate, 32);
+  }
+  if (isInvalidBounded(existing.notes, 0, 2000)) {
+    repair.notes = toBoundedString(existing.notes, 2000);
+  }
+
+  if ('businessUnit' in existing && !validUnits.includes(String(existing.businessUnit))) {
+    repair.businessUnit = 'ADCA';
+  }
+  if (
+    'recordType' in existing &&
+    existing.recordType !== 'lead' &&
+    existing.recordType !== 'opportunity'
+  ) {
+    repair.recordType = 'lead';
+  }
+  if (
+    'assignedToUid' in existing &&
+    (typeof existing.assignedToUid !== 'string' ||
+      existing.assignedToUid !== toSafeOptionalId(existing.assignedToUid))
+  ) {
+    repair.assignedToUid = toSafeOptionalId(existing.assignedToUid);
+  }
+  if (
+    'assignedToEmail' in existing &&
+    (typeof existing.assignedToEmail !== 'string' ||
+      existing.assignedToEmail !== toSafeOptionalEmail(existing.assignedToEmail))
+  ) {
+    repair.assignedToEmail = toSafeOptionalEmail(existing.assignedToEmail);
+  }
+
+  const optionalStringMax: Array<[keyof Lead, number]> = [
+    ['leadCode', 40],
+    ['dateCreated', 32],
+    ['leadOwner', 100],
+    ['secondaryPhone', 40],
+    ['website', 300],
+    ['socialIg', 300],
+    ['socialFb', 300],
+    ['socialGmb', 300],
+    ['socialLn', 300],
+    ['convertedAt', 32],
+  ];
+  for (const [field, maxLen] of optionalStringMax) {
+    if (field in existing) {
+      const val = existing[field];
+      if (typeof val !== 'string' || val.length > maxLen) {
+        (repair as Record<string, unknown>)[field] = toBoundedString(val, maxLen);
+      }
+    }
+  }
+
+  if ('activities' in existing) {
+    const raw = existing.activities;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      repair.activities = {};
+    } else {
+      const keys = Object.keys(raw);
+      if (keys.length > 22 || keys.some((k) => !VALID_LEAD_ACTIVITY_KEY_SET.has(k))) {
+        repair.activities = sanitizeLeadActivityMap(raw);
+      }
+    }
+  }
+  if ('activityDates' in existing) {
+    const raw = existing.activityDates;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      repair.activityDates = {};
+    } else {
+      const keys = Object.keys(raw);
+      if (keys.length > 22 || keys.some((k) => !VALID_LEAD_ACTIVITY_KEY_SET.has(k))) {
+        repair.activityDates = sanitizeLeadActivityDateMap(raw);
+      }
+    }
+  }
+
+  return repair;
+}
+
+/**
+ * Converts thrown Firestore/JSON-wrapped errors into concise, plain-English messages
+ * suitable for inline modal alerts and toast notifications.
+ */
+export function formatUserFacingFirestoreError(
+  error: unknown,
+  fallback = 'Could not save changes. Please try again.'
+): string {
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : '';
+  if (!rawMessage) return fallback;
+
+  let inner = rawMessage;
+  if (rawMessage.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        inner = parsed.error.trim();
+      }
+    } catch {
+      // Keep original message
+    }
+  }
+
+  const lower = inner.toLowerCase();
+  if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
+    return 'You do not have permission to update this record, or one of its fields failed validation. Please verify required details and try again.';
+  }
+  if (lower.includes('unsupported field value: undefined')) {
+    return 'One of the record fields was missing or invalid. Please review the form and try again.';
+  }
+  if (lower.includes('not found') || lower.includes('no document to update')) {
+    return 'This record no longer exists. Please refresh the list and try again.';
+  }
+  if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline')) {
+    return 'Network connection interrupted. Please check your internet and try again.';
+  }
+  return inner.length > 180 ? `${inner.slice(0, 177)}...` : inner;
+}
+
+// --- Firestore Database Optimization Helpers ---
+
+/**
+ * Shallowly removes keys whose value is `undefined` so Firestore updateDoc/addDoc
+ * never throws on optional omitted properties.
+ */
+export function pruneUndefinedFields<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      (out as Record<string, unknown>)[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Splits a list into fixed-size chunks (used to stay well under Firestore's 500-op writeBatch limit).
+ */
+export function chunkArray<T>(items: T[], chunkSize: number): T[][] {
+  const size = Math.max(1, Math.floor(chunkSize));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+/**
+ * Returns true only when `/users/{uid}` needs a write, avoiding redundant write quota
+ * on every page reload when directory fields are already synced.
+ */
+export function shouldUpdateUserDirectoryDoc(
+  existing: Record<string, unknown> | undefined,
+  desired: {
+    displayName: string;
+    email: string;
+    memberId: string;
+    active: boolean;
+  }
+): boolean {
+  if (!existing) return true;
+  const prevName = typeof existing.displayName === 'string' ? existing.displayName : '';
+  const prevEmail = typeof existing.email === 'string' ? existing.email : '';
+  const prevMemberId = typeof existing.memberId === 'string' ? existing.memberId : '';
+  const prevActive = Boolean(existing.active);
+  return (
+    prevName !== desired.displayName ||
+    prevEmail !== desired.email ||
+    prevMemberId !== desired.memberId ||
+    prevActive !== desired.active
+  );
+}
+
+/**
+ * Detects Firestore quota-exhaustion errors across raw SDK errors and wrapped JSON errors.
+ */
+export function isFirestoreQuotaError(err: unknown): boolean {
+  if (!err) return false;
+  const code =
+    typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code).toLowerCase()
+      : '';
+  if (code === 'resource-exhausted') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('quota exceeded') ||
+    lower.includes('resource-exhausted') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('free daily read units') ||
+    lower.includes('free daily write units') ||
+    lower.includes('too many read requests')
+  );
+}
+
+// --- Lightweight Active-Work Presence Tracker (1 tiny doc per employee, zero screenshots/auto-checkout) ---
+
+export const ACTIVITY_IDLE_THRESHOLD_SECONDS = 3 * 60;
+export const ACTIVITY_AWAY_THRESHOLD_SECONDS = 2 * 60;
+export const ACTIVITY_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
+export const ACTIVITY_STATUS_CHANGE_DEBOUNCE_MS = 60 * 1000;
+
+export function evaluateWorkPresence(params: {
+  isCheckedIn: boolean;
+  idleSeconds: number;
+  isHidden: boolean;
+  hiddenSeconds: number;
+  idleThresholdSeconds?: number;
+  awayThresholdSeconds?: number;
+}): import('../types/crm').WorkActivityStatus {
+  if (!params.isCheckedIn) return 'offline';
+  const idleLimit = Math.max(30, Math.floor(params.idleThresholdSeconds ?? ACTIVITY_IDLE_THRESHOLD_SECONDS));
+  const awayLimit = Math.max(30, Math.floor(params.awayThresholdSeconds ?? ACTIVITY_AWAY_THRESHOLD_SECONDS));
+  const safeHidden = Number.isFinite(params.hiddenSeconds) ? Math.max(0, params.hiddenSeconds) : 0;
+  const safeIdle = Number.isFinite(params.idleSeconds) ? Math.max(0, params.idleSeconds) : 0;
+
+  if (params.isHidden && safeHidden >= awayLimit) return 'away';
+  if (safeIdle >= idleLimit) return 'idle';
+  return 'active';
+}
+
+export function shouldSyncPresenceHeartbeat(params: {
+  lastSyncMs: number | null;
+  lastSyncedStatus: import('../types/crm').WorkActivityStatus | null;
+  nextStatus: import('../types/crm').WorkActivityStatus;
+  nowMs: number;
+  force?: boolean;
+  heartbeatIntervalMs?: number;
+  statusDebounceMs?: number;
+}): boolean {
+  if (params.force) return true;
+  if (!Number.isFinite(params.nowMs) || params.nowMs <= 0) return false;
+  if (params.lastSyncMs === null || !Number.isFinite(params.lastSyncMs) || params.lastSyncMs <= 0) {
+    return true;
+  }
+  const elapsed = params.nowMs - params.lastSyncMs;
+  const heartbeatMs = Math.max(60_000, params.heartbeatIntervalMs ?? ACTIVITY_HEARTBEAT_INTERVAL_MS);
+  const debounceMs = Math.max(15_000, params.statusDebounceMs ?? ACTIVITY_STATUS_CHANGE_DEBOUNCE_MS);
+
+  if (params.nextStatus !== params.lastSyncedStatus && elapsed >= debounceMs) {
+    return true;
+  }
+  return elapsed >= heartbeatMs;
+}
+
+export function calculatePresenceActivityPercent(
+  activeMinutes: number,
+  idleMinutes: number
+): number {
+  const safeActive = Number.isFinite(activeMinutes) ? Math.max(0, activeMinutes) : 0;
+  const safeIdle = Number.isFinite(idleMinutes) ? Math.max(0, idleMinutes) : 0;
+  const total = safeActive + safeIdle;
+  if (total <= 0) return 100;
+  return Math.max(0, Math.min(100, Math.round((safeActive / total) * 100)));
+}
+
+export function sanitizeWorkActivityPayload(
+  data: Omit<import('../types/crm').WorkActivityRecord, 'id' | 'ownerId' | 'updatedAt'>
+): Omit<import('../types/crm').WorkActivityRecord, 'id' | 'ownerId' | 'updatedAt'> {
+  const safeId = (val: string | undefined, fallback = ''): string => {
+    const trimmed = String(val ?? '').trim();
+    if (!trimmed) return fallback;
+    return /^[a-zA-Z0-9_-]{1,128}$/.test(trimmed) ? trimmed : fallback;
+  };
+  const validStatuses: import('../types/crm').WorkActivityStatus[] = [
+    'active',
+    'idle',
+    'away',
+    'offline',
+  ];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+  const nowMs = Date.now();
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(data.date ?? '').trim())
+    ? String(data.date).trim()
+    : new Date(nowMs).toISOString().slice(0, 10);
+  const activeMinutesToday = Math.max(
+    0,
+    Math.min(1440, Math.round(Number.isFinite(data.activeMinutesToday) ? data.activeMinutesToday : 0))
+  );
+  const idleMinutesToday = Math.max(
+    0,
+    Math.min(1440, Math.round(Number.isFinite(data.idleMinutesToday) ? data.idleMinutesToday : 0))
+  );
+  const userId = safeId(data.userId, 'user');
+
+  return {
+    userId,
+    memberId: safeId(data.memberId, userId),
+    memberName: String(data.memberName ?? '').trim().slice(0, 100) || 'Team Member',
+    date: safeDate,
+    status: validStatuses.includes(data.status) ? data.status : 'offline',
+    isCheckedIn: Boolean(data.isCheckedIn),
+    lastActiveMs:
+      Number.isFinite(data.lastActiveMs) && data.lastActiveMs > 0
+        ? Math.floor(data.lastActiveMs)
+        : nowMs,
+    lastUpdatedMs:
+      Number.isFinite(data.lastUpdatedMs) && data.lastUpdatedMs > 0
+        ? Math.floor(data.lastUpdatedMs)
+        : nowMs,
+    activeMinutesToday,
+    idleMinutesToday,
+    activityPercent: calculatePresenceActivityPercent(activeMinutesToday, idleMinutesToday),
+    businessUnit: validUnits.includes(data.businessUnit) ? data.businessUnit : 'ADCA',
+    functionalTeam: normalizeFunctionalTeam(data.functionalTeam),
+  };
+}
+
+export interface WorkActivitySummary {
+  totalTracked: number;
+  checkedInCount: number;
+  activeCount: number;
+  idleCount: number;
+  awayCount: number;
+  offlineCount: number;
+  avgActivityPercent: number;
+  totalActiveMinutes: number;
+}
+
+export function summarizeWorkActivities(
+  items: Pick<
+    import('../types/crm').WorkActivityRecord,
+    'date' | 'status' | 'isCheckedIn' | 'activeMinutesToday' | 'activityPercent'
+  >[],
+  todayIso: string
+): WorkActivitySummary {
+  const todayItems = items.filter((i) => i.date === todayIso);
+  let activeCount = 0;
+  let idleCount = 0;
+  let awayCount = 0;
+  let offlineCount = 0;
+  let checkedInCount = 0;
+  let totalActiveMinutes = 0;
+  let pctSum = 0;
+
+  for (const item of todayItems) {
+    if (item.isCheckedIn) {
+      checkedInCount += 1;
+      if (item.status === 'active') activeCount += 1;
+      else if (item.status === 'idle') idleCount += 1;
+      else if (item.status === 'away') awayCount += 1;
+      else offlineCount += 1;
+    } else {
+      offlineCount += 1;
+    }
+    totalActiveMinutes += Math.max(0, Math.round(item.activeMinutesToday || 0));
+    pctSum += Math.max(0, Math.min(100, Math.round(item.activityPercent || 0)));
+  }
+
+  return {
+    totalTracked: todayItems.length,
+    checkedInCount,
+    activeCount,
+    idleCount,
+    awayCount,
+    offlineCount,
+    avgActivityPercent: todayItems.length > 0 ? Math.round(pctSum / todayItems.length) : 0,
+    totalActiveMinutes,
+  };
+}

@@ -8,6 +8,7 @@ import {
   buildDailyTeamAttendanceRoster,
   buildErpAssistantContext,
   buildInvoiceDocumentText,
+  buildLeadRepairFields,
   buildLeadsCsv,
   buildMimeEmail,
   buildSafeMailtoUrl,
@@ -86,6 +87,9 @@ import {
   selectBestTeamMemberForUser,
   renderWorkflowTemplate,
   resolveUserPermissions,
+  formatUserFacingFirestoreError,
+  sanitizeLeadCreatePayload,
+  sanitizeLeadUpdatePayload,
   sanitizeNotificationPayload,
   sanitizeTeamMemberWritePayload,
   toggleMemberTeam,
@@ -99,16 +103,36 @@ import {
   evaluateIdleState,
   IDLE_AUTO_CHECKOUT_SECONDS,
   IDLE_WARNING_SECONDS,
-  sanitizeEmployeeScreenshotPayload,
+  ACTIVITY_AWAY_THRESHOLD_SECONDS,
+  ACTIVITY_HEARTBEAT_INTERVAL_MS,
+  ACTIVITY_IDLE_THRESHOLD_SECONDS,
+  ACTIVITY_STATUS_CHANGE_DEBOUNCE_MS,
+  calculatePresenceActivityPercent,
+  evaluateWorkPresence,
+  sanitizeWorkActivityPayload,
+  shouldSyncPresenceHeartbeat,
+  summarizeWorkActivities,
   SCREENSHOT_INTERVAL_MS,
   shouldCaptureScreenshot,
   shouldShowMobileCaptureReminder,
-  summarizeEmployeeScreenshots,
   collectUniqueSortedOptions,
   compareDateStrings,
   isActivityForMyDayUser,
   isLeadForMyDayUser,
   isTaskForMyDayUser,
+  pruneUndefinedFields,
+  chunkArray,
+  shouldUpdateUserDirectoryDoc,
+  SCREENSHOT_RETENTION_DAYS,
+  SCREENSHOT_RETENTION_MS,
+  SCREENSHOT_CLEANUP_INTERVAL_MS,
+  SCREENSHOT_PAGE_SIZE_ADMIN,
+  SCREENSHOT_PAGE_SIZE_USER,
+  computeScreenshotExpiryDate,
+  isScreenshotExpired,
+  findExpiredScreenshots,
+  shouldRunScreenshotCleanup,
+  isFirestoreQuotaError,
   matchesDueDateBucket,
   sortActivities,
   sortLeads,
@@ -119,6 +143,7 @@ import {
   toTimestampMs,
   XP_RULES,
 } from './domain';
+import { leadInputSchema } from './validation';
 import type {
   AgencyTask,
   ApprovalItem,
@@ -2185,61 +2210,129 @@ test('shouldCaptureScreenshot and calculateActivityPercent handle intervals and 
   assert.equal(calculateActivityPercent(-2, 5), 0);
 });
 
-test('sanitizeEmployeeScreenshotPayload validates JPEG prefix, clamps fields, and summarizes correctly', () => {
-  const validJpeg = `data:image/jpeg;base64,${'A'.repeat(40)}`;
-  const clean = sanitizeEmployeeScreenshotPayload({
+test('lightweight work presence helpers evaluate status, throttle heartbeats, sanitize, and summarize', () => {
+  assert.equal(ACTIVITY_IDLE_THRESHOLD_SECONDS, 180);
+  assert.equal(ACTIVITY_AWAY_THRESHOLD_SECONDS, 120);
+  assert.equal(ACTIVITY_HEARTBEAT_INTERVAL_MS, 300_000);
+  assert.equal(ACTIVITY_STATUS_CHANGE_DEBOUNCE_MS, 60_000);
+
+  assert.equal(
+    evaluateWorkPresence({ isCheckedIn: false, idleSeconds: 0, isHidden: false, hiddenSeconds: 0 }),
+    'offline'
+  );
+  assert.equal(
+    evaluateWorkPresence({ isCheckedIn: true, idleSeconds: 60, isHidden: false, hiddenSeconds: 0 }),
+    'active'
+  );
+  assert.equal(
+    evaluateWorkPresence({ isCheckedIn: true, idleSeconds: 180, isHidden: false, hiddenSeconds: 0 }),
+    'idle'
+  );
+  assert.equal(
+    evaluateWorkPresence({ isCheckedIn: true, idleSeconds: 30, isHidden: true, hiddenSeconds: 120 }),
+    'away'
+  );
+
+  // Heartbeat throttling: initial sync writes, rapid flips wait 60s, steady status waits 5m, force bypasses
+  assert.equal(
+    shouldSyncPresenceHeartbeat({
+      lastSyncMs: null,
+      lastSyncedStatus: null,
+      nextStatus: 'active',
+      nowMs: 1000,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSyncPresenceHeartbeat({
+      lastSyncMs: 1000,
+      lastSyncedStatus: 'active',
+      nextStatus: 'idle',
+      nowMs: 30_000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSyncPresenceHeartbeat({
+      lastSyncMs: 1000,
+      lastSyncedStatus: 'active',
+      nextStatus: 'idle',
+      nowMs: 62_000,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSyncPresenceHeartbeat({
+      lastSyncMs: 1000,
+      lastSyncedStatus: 'active',
+      nextStatus: 'active',
+      nowMs: 250_000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSyncPresenceHeartbeat({
+      lastSyncMs: 1000,
+      lastSyncedStatus: 'active',
+      nextStatus: 'active',
+      nowMs: 302_000,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSyncPresenceHeartbeat({
+      lastSyncMs: 1000,
+      lastSyncedStatus: 'active',
+      nextStatus: 'offline',
+      nowMs: 5_000,
+      force: true,
+    }),
+    true
+  );
+
+  assert.equal(calculatePresenceActivityPercent(0, 0), 100);
+  assert.equal(calculatePresenceActivityPercent(90, 10), 90);
+
+  const clean = sanitizeWorkActivityPayload({
     userId: 'uid_1',
     memberId: 'bad id with spaces',
     memberName: '  Riddhi Chavda  ',
-    timesheetId: 'ts_123',
-    date: '2026-12-24',
-    capturedAtIso: '2026-12-24T10:00:00.000Z',
-    capturedAtMs: 1798106400000,
-    imageDataUrl: validJpeg,
-    activityPercent: 142,
-    idleSecondsAtCapture: -15,
-    captureSource: 'auto_5m',
+    date: 'bad-date',
+    status: 'active',
+    isCheckedIn: true,
+    lastActiveMs: 1798106400000,
+    lastUpdatedMs: 1798106400000,
+    activeMinutesToday: 1800,
+    idleMinutesToday: -5,
+    activityPercent: 0,
     businessUnit: 'ADCA',
     functionalTeam: 'design',
   });
-
-  assert.equal(clean.userId, 'uid_1');
   assert.equal(clean.memberId, 'uid_1');
   assert.equal(clean.memberName, 'Riddhi Chavda');
+  assert.match(clean.date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(clean.activeMinutesToday, 1440);
+  assert.equal(clean.idleMinutesToday, 0);
   assert.equal(clean.activityPercent, 100);
-  assert.equal(clean.idleSecondsAtCapture, 0);
-  assert.equal(clean.captureSource, 'auto_5m');
 
-  assert.throws(() =>
-    sanitizeEmployeeScreenshotPayload({
-      userId: 'uid_1',
-      memberId: 'm_1',
-      memberName: 'Test',
-      timesheetId: '',
-      date: '2026-12-24',
-      capturedAtIso: '2026-12-24T10:00:00.000Z',
-      capturedAtMs: 1798106400000,
-      imageDataUrl: 'data:image/png;base64,invalid',
-      activityPercent: 50,
-      idleSecondsAtCapture: 0,
-      captureSource: 'manual',
-      businessUnit: 'ADCA',
-      functionalTeam: 'design',
-    })
-  );
-
-  const summary = summarizeEmployeeScreenshots(
+  const summary = summarizeWorkActivities(
     [
-      { date: '2026-12-24', userId: 'u1', activityPercent: 80 },
-      { date: '2026-12-24', userId: 'u2', activityPercent: 60 },
-      { date: '2026-12-23', userId: 'u1', activityPercent: 100 },
+      { date: '2026-12-24', status: 'active', isCheckedIn: true, activeMinutesToday: 120, activityPercent: 90 },
+      { date: '2026-12-24', status: 'idle', isCheckedIn: true, activeMinutesToday: 60, activityPercent: 70 },
+      { date: '2026-12-24', status: 'away', isCheckedIn: true, activeMinutesToday: 30, activityPercent: 50 },
+      { date: '2026-12-24', status: 'offline', isCheckedIn: false, activeMinutesToday: 10, activityPercent: 100 },
+      { date: '2026-12-23', status: 'active', isCheckedIn: true, activeMinutesToday: 99, activityPercent: 99 },
     ],
     '2026-12-24'
   );
-  assert.equal(summary.total, 3);
-  assert.equal(summary.todayCount, 2);
-  assert.equal(summary.averageActivityPercent, 80);
-  assert.equal(summary.uniqueMembersToday, 2);
+  assert.equal(summary.totalTracked, 4);
+  assert.equal(summary.checkedInCount, 3);
+  assert.equal(summary.activeCount, 1);
+  assert.equal(summary.idleCount, 1);
+  assert.equal(summary.awayCount, 1);
+  assert.equal(summary.offlineCount, 1);
+  assert.equal(summary.totalActiveMinutes, 220);
+  assert.equal(summary.avgActivityPercent, 78);
 });
 
 test('buildDailyQuests computes completion counts, XP rewards, and clamped progress', () => {
@@ -3077,6 +3170,282 @@ test('getTaskPermissionsForCaller mirrors Firestore task CRUD permissions across
   );
 });
 
+test('sanitizeLeadCreatePayload and sanitizeLeadUpdatePayload enforce firestore.rules isValidLead bounds', () => {
+  const dirtyCreate = {
+    title: '  ' + 'T'.repeat(200),
+    company: '  ' + 'C'.repeat(160),
+    contactName: '  ' + 'P'.repeat(140),
+    contactEmail: '  Client@Example.COM  ',
+    contactPhone: '1'.repeat(60),
+    expectedRevenue: 2_000_000_000,
+    probability: -10,
+    stage: 'invalid_stage',
+    source: 'S'.repeat(90),
+    serviceType: 'V'.repeat(100),
+    expectedCloseDate: '2026-12-31'.padEnd(50, 'x'),
+    businessUnit: 'UNKNOWN',
+    recordType: 'weird',
+    leadCode: 'L'.repeat(60),
+    dateCreated: '2026-01-01'.padEnd(40, 'z'),
+    leadOwner: 'O'.repeat(140),
+    assignedToUid: ' bad uid with spaces ',
+    assignedToEmail: '  bad-email  ',
+    secondaryPhone: '2'.repeat(60),
+    website: 'https://example.com/' + 'a'.repeat(320),
+    notes: 'N'.repeat(2500),
+    activities: { data_gathering: 'done', bogus_key: 'done', outreach_mail: 'invalid' },
+    activityDates: { data_gathering: ' 2026-01-02 ', bogus_key: '2026-01-02' },
+    extraUnknownKey: 'drop-me',
+  };
 
+  const created = sanitizeLeadCreatePayload(
+    dirtyCreate as unknown as Parameters<typeof sanitizeLeadCreatePayload>[0]
+  );
+  assert.equal('extraUnknownKey' in created, false);
+  assert.equal(created.title.length, 140);
+  assert.equal(created.company.length, 120);
+  assert.equal(created.contactName.length, 100);
+  assert.equal(created.contactEmail, 'client@example.com');
+  assert.equal(created.contactPhone.length, 40);
+  assert.equal(created.expectedRevenue, 1_000_000_000);
+  assert.equal(created.probability, 0);
+  assert.equal(created.stage, 'new');
+  assert.equal(created.businessUnit, 'ADCA');
+  assert.equal(created.recordType, 'lead');
+  assert.equal(created.assignedToUid, '');
+  assert.equal(created.assignedToEmail, '');
+  assert.equal(created.website?.length, 300);
+  assert.equal(created.notes.length, 2000);
+  assert.deepEqual(created.activities, { data_gathering: 'done' });
+  assert.deepEqual(created.activityDates, { data_gathering: '2026-01-02' });
 
+  const updated = sanitizeLeadUpdatePayload({
+    title: '   ',
+    company: '  Acme Studio  ',
+    contactEmail: '  OWNER@ACME.IO ',
+    assignedToUid: undefined,
+    expectedRevenue: '1,25,000' as unknown as number,
+    probability: NaN,
+    stage: 'proposal',
+    notes: undefined,
+    extraField: 'drop-me',
+  } as unknown as Parameters<typeof sanitizeLeadUpdatePayload>[0]);
+
+  assert.equal('title' in updated, false);
+  assert.equal('assignedToUid' in updated, false);
+  assert.equal('notes' in updated, false);
+  assert.equal('extraField' in updated, false);
+  assert.equal(updated.company, 'Acme Studio');
+  assert.equal(updated.contactEmail, 'owner@acme.io');
+  assert.equal(updated.expectedRevenue, 125000);
+  assert.equal(updated.stage, 'proposal');
+  assert.equal(updated.probability, 65);
+});
+
+test('buildLeadRepairFields fixes only broken legacy fields and leaves valid leads untouched', () => {
+  const healthy = {
+    id: 'lead-1',
+    title: 'Retainer Proposal',
+    company: 'Acme Co',
+    contactName: 'Riya Patel',
+    contactEmail: 'riya@acme.co',
+    contactPhone: '+91 9876543210',
+    expectedRevenue: 50000,
+    probability: 30,
+    stage: 'qualified' as const,
+    source: 'Referral',
+    serviceType: 'Social Media',
+    expectedCloseDate: '2026-05-01',
+    businessUnit: 'ADCA' as const,
+    recordType: 'opportunity' as const,
+    assignedToUid: 'uid_123',
+    assignedToEmail: 'owner@agency.co',
+    notes: 'Warm lead.',
+    activities: { data_gathering: 'done' as const },
+    activityDates: { data_gathering: '2026-04-01' },
+    ownerId: 'uid_123',
+  };
+  assert.deepEqual(buildLeadRepairFields(healthy), {});
+
+  const legacy = {
+    ...healthy,
+    contactEmail: '  RIYA@ACME.CO ',
+    expectedCloseDate: null as unknown as string,
+    notes: null as unknown as string,
+    website: null as unknown as string,
+    assignedToUid: 'bad uid!',
+    activities: { data_gathering: 'done', old_removed_key: 'done' } as unknown as typeof healthy.activities,
+    probability: NaN,
+  };
+  const repair = buildLeadRepairFields(legacy);
+  assert.equal(repair.contactEmail, 'riya@acme.co');
+  assert.equal(repair.expectedCloseDate, '');
+  assert.equal(repair.notes, '');
+  assert.equal(repair.website, '');
+  assert.equal(repair.assignedToUid, '');
+  assert.deepEqual(repair.activities, { data_gathering: 'done' });
+  assert.equal(repair.probability, 30);
+  assert.equal('company' in repair, false);
+});
+
+test('leadInputSchema trims and lowercases emails/IDs and formatUserFacingFirestoreError unwraps JSON errors', () => {
+  const parsed = leadInputSchema.safeParse({
+    title: 'Brand Launch',
+    company: 'Nova Labs',
+    contactName: 'Kiran',
+    contactEmail: '  Kiran@Nova.IO  ',
+    contactPhone: '',
+    expectedRevenue: 10000,
+    probability: 20,
+    stage: 'new',
+    source: 'Website',
+    serviceType: 'Branding',
+    expectedCloseDate: '',
+    assignedToUid: '  uid_99  ',
+    assignedToEmail: '  Sales@Agency.IN  ',
+    notes: '',
+  });
+  assert.equal(parsed.success, true);
+  if (parsed.success) {
+    assert.equal(parsed.data.contactEmail, 'kiran@nova.io');
+    assert.equal(parsed.data.assignedToUid, 'uid_99');
+    assert.equal(parsed.data.assignedToEmail, 'sales@agency.in');
+  }
+
+  const wrappedPerm = new Error(
+    JSON.stringify({
+      error: 'Missing or insufficient permissions.',
+      operationType: 'update',
+      path: 'leads/abc',
+    })
+  );
+  assert.match(formatUserFacingFirestoreError(wrappedPerm), /permission to update/i);
+
+  const wrappedUndef = new Error(
+    'Function updateDoc() called with invalid data. Unsupported field value: undefined'
+  );
+  assert.match(formatUserFacingFirestoreError(wrappedUndef), /missing or invalid/i);
+});
+
+test('pruneUndefinedFields removes undefined keys while preserving falsy valid values', () => {
+  const input = {
+    title: 'Sprint Review',
+    notes: '',
+    count: 0,
+    active: false,
+    assignee: null,
+    optionalField: undefined,
+    anotherOmitted: undefined,
+  };
+  const result = pruneUndefinedFields(input);
+  assert.deepEqual(result, {
+    title: 'Sprint Review',
+    notes: '',
+    count: 0,
+    active: false,
+    assignee: null,
+  });
+  assert.equal('optionalField' in result, false);
+  assert.equal('anotherOmitted' in result, false);
+});
+
+test('chunkArray splits large arrays safely below Firestore 500-op batch limits', () => {
+  assert.deepEqual(chunkArray([], 400), []);
+  assert.deepEqual(chunkArray([1, 2, 3], 0), [[1], [2], [3]]);
+  assert.deepEqual(chunkArray([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  const large = Array.from({ length: 850 }, (_, i) => i);
+  const chunks = chunkArray(large, 400);
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].length, 400);
+  assert.equal(chunks[1].length, 400);
+  assert.equal(chunks[2].length, 50);
+});
+
+test('shouldUpdateUserDirectoryDoc skips redundant writes when user fields match', () => {
+  const desired = {
+    displayName: 'Akshar Admin',
+    email: 'aksharumdigital@gmail.com',
+    memberId: 'mem_1',
+    active: true,
+  };
+  assert.equal(shouldUpdateUserDirectoryDoc(undefined, desired), true);
+  assert.equal(shouldUpdateUserDirectoryDoc({ ...desired }, desired), false);
+  assert.equal(
+    shouldUpdateUserDirectoryDoc({ ...desired, displayName: 'Old Name' }, desired),
+    true
+  );
+  assert.equal(
+    shouldUpdateUserDirectoryDoc({ ...desired, email: 'other@example.com' }, desired),
+    true
+  );
+  assert.equal(
+    shouldUpdateUserDirectoryDoc({ ...desired, memberId: 'mem_2' }, desired),
+    true
+  );
+  assert.equal(
+    shouldUpdateUserDirectoryDoc({ ...desired, active: false }, desired),
+    true
+  );
+});
+
+test('screenshot 7-day retention helpers compute expiry, detect expired items, and throttle cleanup', () => {
+  assert.equal(SCREENSHOT_RETENTION_DAYS, 7);
+  assert.equal(SCREENSHOT_RETENTION_MS, 7 * 24 * 60 * 60 * 1000);
+
+  const baseMs = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const expiry = computeScreenshotExpiryDate(baseMs);
+  assert.equal(expiry.getTime(), baseMs + SCREENSHOT_RETENTION_MS);
+
+  assert.equal(isScreenshotExpired(0, baseMs), false);
+  assert.equal(isScreenshotExpired(baseMs, baseMs + SCREENSHOT_RETENTION_MS - 1), false);
+  assert.equal(isScreenshotExpired(baseMs, baseMs + SCREENSHOT_RETENTION_MS), true);
+  assert.equal(isScreenshotExpired(baseMs, baseMs + SCREENSHOT_RETENTION_MS + 60_000), true);
+
+  const items = [
+    { id: 'old_1', capturedAtMs: baseMs },
+    { id: 'fresh_1', capturedAtMs: baseMs + 24 * 60 * 60 * 1000 },
+    { id: 'old_2', capturedAtMs: baseMs - 60_000 },
+  ];
+  const expired = findExpiredScreenshots(items, baseMs + SCREENSHOT_RETENTION_MS);
+  assert.deepEqual(
+    expired.map((x) => x.id),
+    ['old_1', 'old_2']
+  );
+
+  assert.equal(shouldRunScreenshotCleanup(null, baseMs), true);
+  assert.equal(shouldRunScreenshotCleanup(0, baseMs), true);
+  assert.equal(
+    shouldRunScreenshotCleanup(baseMs, baseMs + SCREENSHOT_CLEANUP_INTERVAL_MS - 1),
+    false
+  );
+  assert.equal(
+    shouldRunScreenshotCleanup(baseMs, baseMs + SCREENSHOT_CLEANUP_INTERVAL_MS),
+    true
+  );
+  assert.equal(SCREENSHOT_CLEANUP_INTERVAL_MS, 24 * 60 * 60 * 1000);
+  assert.equal(SCREENSHOT_PAGE_SIZE_ADMIN, 16);
+  assert.equal(SCREENSHOT_PAGE_SIZE_USER, 10);
+});
+
+test('isFirestoreQuotaError detects raw SDK codes and wrapped quota-exceeded messages', () => {
+  assert.equal(isFirestoreQuotaError(null), false);
+  assert.equal(isFirestoreQuotaError(new Error('Permission denied')), false);
+  assert.equal(isFirestoreQuotaError({ code: 'resource-exhausted' }), true);
+  assert.equal(
+    isFirestoreQuotaError(new Error('Quota exceeded for quota metric Free daily read units')),
+    true
+  );
+  assert.equal(
+    isFirestoreQuotaError(
+      new Error(
+        JSON.stringify({
+          error: 'Quota exceeded.',
+          operationType: 'list',
+          path: 'leads',
+        })
+      )
+    ),
+    true
+  );
+});
 

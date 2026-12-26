@@ -37,7 +37,7 @@ const SUGGESTED_PROMPTS = [
   'Aaje ketla leads aavya ane maru XP ketlu che? (Gujlish)',
   'Show overdue invoices and finance health in ₹',
   'Who is leading the agency leaderboard right now?',
-  'How do 5-min screenshots & idle auto check-out work?',
+  'How does live employee activity tracking work?',
 ];
 
 function renderInlineFormatted(text: string, keyPrefix: string): ReactNode[] {
@@ -437,7 +437,7 @@ export function ErpAssistantBot({
               <p className="text-[11px] text-[#525252] leading-relaxed">
                 Ask me in <strong>English, Hinglish, Gujlish, ગુજરાતી, हिन्दी</strong>, or any language.
                 I know your full organization, team attendance, deals, tasks, invoices (₹),
-                screenshots, XP rewards, and step-by-step ERP guides.
+                live activity, XP rewards, and step-by-step ERP guides.
               </p>
             </div>
 

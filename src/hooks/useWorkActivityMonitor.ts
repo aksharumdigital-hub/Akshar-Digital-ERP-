@@ -1,522 +1,289 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  calculateActivityPercent,
-  computeScreenFrameChange,
-  detectCaptureCapability,
-  evaluateIdleState,
-  IDLE_AUTO_CHECKOUT_SECONDS,
-  IDLE_WARNING_SECONDS,
-  isEntireScreenDisplaySurface,
-  SCREEN_ACTIVITY_SAMPLE_HEIGHT,
-  SCREEN_ACTIVITY_SAMPLE_WIDTH,
-  SCREENSHOT_INTERVAL_MS,
-  SCREENSHOT_MAX_DATA_URL_LENGTH,
-  shouldCaptureScreenshot,
-  shouldShowMobileCaptureReminder,
-  type IdleStateEvaluation,
+  ACTIVITY_AWAY_THRESHOLD_SECONDS,
+  ACTIVITY_HEARTBEAT_INTERVAL_MS,
+  ACTIVITY_IDLE_THRESHOLD_SECONDS,
+  ACTIVITY_STATUS_CHANGE_DEBOUNCE_MS,
+  calculatePresenceActivityPercent,
+  evaluateWorkPresence,
+  shouldSyncPresenceHeartbeat,
 } from '../lib/domain';
-import type { ScreenshotCaptureSource } from '../types/crm';
+import type { WorkActivityStatus } from '../types/crm';
 
-export type ScreenCaptureStatus =
-  | 'idle'
-  | 'active'
-  | 'mobile_ready'
-  | 'denied'
-  | 'stopped'
-  | 'unsupported'
-  | 'error';
-
-export interface CapturedScreenshotPayload {
-  imageDataUrl: string;
-  capturedAtMs: number;
-  capturedAtIso: string;
+export interface WorkPresenceSyncPayload {
+  date: string;
+  status: WorkActivityStatus;
+  isCheckedIn: boolean;
+  lastActiveMs: number;
+  lastUpdatedMs: number;
+  activeMinutesToday: number;
+  idleMinutesToday: number;
   activityPercent: number;
-  idleSecondsAtCapture: number;
-  captureSource: ScreenshotCaptureSource;
 }
 
 interface UseWorkActivityMonitorOptions {
+  userId: string | null;
   isCheckedIn: boolean;
   shiftId: string | null;
-  onSaveScreenshot: (payload: CapturedScreenshotPayload) => Promise<void>;
-  onAutoCheckOut: (idleSeconds: number) => Promise<void>;
+  onSyncPresence: (payload: WorkPresenceSyncPayload, options?: { force?: boolean }) => Promise<void>;
 }
 
-const COMPRESSION_PROFILES: { maxWidth: number; quality: number }[] = [
-  { maxWidth: 960, quality: 0.56 },
-  { maxWidth: 820, quality: 0.46 },
-  { maxWidth: 680, quality: 0.36 },
-  { maxWidth: 560, quality: 0.28 },
-  { maxWidth: 460, quality: 0.22 },
-];
+interface StoredDailyActivity {
+  activeSeconds: number;
+  idleSeconds: number;
+  lastActiveMs: number;
+}
 
-function drawSourceToCompressedJpeg(
-  source: CanvasImageSource,
-  sourceWidth: number,
-  sourceHeight: number
-): string | null {
-  if (!sourceWidth || !sourceHeight) return null;
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+const TICK_INTERVAL_MS = 15_000;
 
-  for (const profile of COMPRESSION_PROFILES) {
-    const scale = Math.min(1, profile.maxWidth / sourceWidth);
-    const width = Math.max(160, Math.round(sourceWidth * scale));
-    const height = Math.max(90, Math.round(sourceHeight * scale));
-    canvas.width = width;
-    canvas.height = height;
-    ctx.fillStyle = '#0A0A0A';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(source, 0, 0, width, height);
-    const dataUrl = canvas.toDataURL('image/jpeg', profile.quality);
-    if (
-      dataUrl.startsWith('data:image/jpeg;base64,') &&
-      dataUrl.length <= SCREENSHOT_MAX_DATA_URL_LENGTH
-    ) {
-      return dataUrl;
-    }
+function getTodayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getStorageKey(userId: string, dateIso: string): string {
+  return `akshar_work_activity_${userId}_${dateIso}`;
+}
+
+function loadDailyActivity(userId: string | null, dateIso: string): StoredDailyActivity {
+  if (!userId || typeof window === 'undefined') {
+    return { activeSeconds: 0, idleSeconds: 0, lastActiveMs: Date.now() };
   }
-  return null;
-}
-
-function captureVideoFrameAsJpeg(video: HTMLVideoElement): string | null {
-  return drawSourceToCompressedJpeg(video, video.videoWidth, video.videoHeight);
-}
-
-function sampleVideoFrameLuma(
-  video: HTMLVideoElement,
-  canvas: HTMLCanvasElement
-): Uint8Array | null {
-  if (!video.videoWidth || !video.videoHeight) return null;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return null;
   try {
-    ctx.drawImage(video, 0, 0, SCREEN_ACTIVITY_SAMPLE_WIDTH, SCREEN_ACTIVITY_SAMPLE_HEIGHT);
-    const { data } = ctx.getImageData(
-      0,
-      0,
-      SCREEN_ACTIVITY_SAMPLE_WIDTH,
-      SCREEN_ACTIVITY_SAMPLE_HEIGHT
-    );
-    const total = SCREEN_ACTIVITY_SAMPLE_WIDTH * SCREEN_ACTIVITY_SAMPLE_HEIGHT;
-    const luma = new Uint8Array(total);
-    for (let i = 0; i < total; i++) {
-      const p = i * 4;
-      // Fast perceptual luminance (BT.601 approximation)
-      luma[i] = Math.round(data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114);
-    }
-    return luma;
+    const raw = window.localStorage.getItem(getStorageKey(userId, dateIso));
+    if (!raw) return { activeSeconds: 0, idleSeconds: 0, lastActiveMs: Date.now() };
+    const parsed = JSON.parse(raw) as Partial<StoredDailyActivity>;
+    return {
+      activeSeconds:
+        typeof parsed.activeSeconds === 'number' && Number.isFinite(parsed.activeSeconds)
+          ? Math.max(0, Math.min(86_400, parsed.activeSeconds))
+          : 0,
+      idleSeconds:
+        typeof parsed.idleSeconds === 'number' && Number.isFinite(parsed.idleSeconds)
+          ? Math.max(0, Math.min(86_400, parsed.idleSeconds))
+          : 0,
+      lastActiveMs:
+        typeof parsed.lastActiveMs === 'number' && Number.isFinite(parsed.lastActiveMs) && parsed.lastActiveMs > 0
+          ? parsed.lastActiveMs
+          : Date.now(),
+    };
   } catch {
-    return null;
+    return { activeSeconds: 0, idleSeconds: 0, lastActiveMs: Date.now() };
   }
 }
 
-async function compressImageFileToJpeg(file: File): Promise<string | null> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Please choose an image file (screenshot or photo).');
-  }
-  if (file.size > 25 * 1024 * 1024) {
-    throw new Error('Image is too large (max 25 MB).');
-  }
-
-  const objectUrl = URL.createObjectURL(file);
+function saveDailyActivity(userId: string | null, dateIso: string, data: StoredDailyActivity): void {
+  if (!userId || typeof window === 'undefined') return;
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Could not read the selected image.'));
-      el.src = objectUrl;
-    });
-    return drawSourceToCompressedJpeg(img, img.naturalWidth, img.naturalHeight);
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+    window.localStorage.setItem(getStorageKey(userId, dateIso), JSON.stringify(data));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
   }
 }
 
+/**
+ * Lightweight active-work presence monitor:
+ * - Zero screenshots, zero screen-share prompts, zero 10-minute auto check-out.
+ * - Tracks mouse, keyboard, touch, scroll, and tab visibility in memory + localStorage.
+ * - Writes 1 tiny presence doc only on check-in/out, status change (60s debounce), or every 5 min max.
+ */
 export function useWorkActivityMonitor({
+  userId,
   isCheckedIn,
   shiftId,
-  onSaveScreenshot,
-  onAutoCheckOut,
+  onSyncPresence,
 }: UseWorkActivityMonitorOptions) {
-  const captureCapability = useMemo(() => detectCaptureCapability(), []);
-  const isMobileOrFallback = !captureCapability.supportsDisplayMedia || captureCapability.isMobileDevice;
+  const initialDate = getTodayIso();
+  const initialStored = loadDailyActivity(userId, initialDate);
 
+  const [status, setStatus] = useState<WorkActivityStatus>(isCheckedIn ? 'active' : 'offline');
   const [idleSeconds, setIdleSeconds] = useState(0);
-  const [activePercent, setActivePercent] = useState(100);
-  const [screenStatus, setScreenStatus] = useState<ScreenCaptureStatus>(
-    captureCapability.supportsDisplayMedia ? 'idle' : 'mobile_ready'
+  const [activeMinutesToday, setActiveMinutesToday] = useState(
+    Math.round(initialStored.activeSeconds / 60)
   );
-  const [screenError, setScreenError] = useState<string | null>(null);
-  const [lastCaptureAtMs, setLastCaptureAtMs] = useState<number | null>(null);
-  const [nextCaptureInSec, setNextCaptureInSec] = useState(0);
-  const [captureCount, setCaptureCount] = useState(0);
-  const [capturingNow, setCapturingNow] = useState(false);
-
-  // Mobile visibility / app-switch telemetry
-  const [isTabVisible, setIsTabVisible] = useState<boolean>(
-    typeof document !== 'undefined' ? !document.hidden : true
+  const [idleMinutesToday, setIdleMinutesToday] = useState(
+    Math.round(initialStored.idleSeconds / 60)
   );
-  const [tabSwitchCount, setTabSwitchCount] = useState(0);
-  const [tabAwaySeconds, setTabAwaySeconds] = useState(0);
-  const [mobileReminderDue, setMobileReminderDue] = useState(false);
-  const [lastActivitySource, setLastActivitySource] = useState<'erp_input' | 'system_screen'>(
-    'erp_input'
+  const [activityPercent, setActivityPercent] = useState(
+    calculatePresenceActivityPercent(
+      Math.round(initialStored.activeSeconds / 60),
+      Math.round(initialStored.idleSeconds / 60)
+    )
   );
+  const [lastActiveMs, setLastActiveMs] = useState(initialStored.lastActiveMs);
+  const [lastSyncedMs, setLastSyncedMs] = useState<number | null>(null);
 
-  const streamRef = useRef<MediaStream | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const prevFrameLumaRef = useRef<Uint8Array | null>(null);
-  const lastMotionSampleMsRef = useRef<number>(0);
-  const lastActivityAtMsRef = useRef<number>(Date.now());
-  const lastEventRecordMsRef = useRef<number>(0);
-  const lastCaptureAtMsRef = useRef<number | null>(null);
-  const shiftStartedAtMsRef = useRef<number>(Date.now());
-  const mobileReminderSnoozeUntilRef = useRef<number>(0);
-  const tabHiddenAtMsRef = useRef<number | null>(null);
-  const accumulatedAwaySecRef = useRef<number>(0);
-  const autoCheckoutFiredForShiftRef = useRef<string | null>(null);
-  const activeBucketsRef = useRef<number>(0);
-  const totalBucketsRef = useRef<number>(0);
-  const hadActivityInCurrentMinuteRef = useRef<boolean>(true);
-  const minuteWindowStartMsRef = useRef<number>(Date.now());
-  const saveInFlightRef = useRef<boolean>(false);
+  const dayIsoRef = useRef(initialDate);
+  const activeSecondsRef = useRef(initialStored.activeSeconds);
+  const idleSecondsTodayRef = useRef(initialStored.idleSeconds);
+  const lastActiveMsRef = useRef(Date.now());
+  const lastTickMsRef = useRef(Date.now());
+  const lastEventRecordMsRef = useRef(0);
+  const hiddenAtMsRef = useRef<number | null>(
+    typeof document !== 'undefined' && document.hidden ? Date.now() : null
+  );
+  const lastSyncMsRef = useRef<number | null>(null);
+  const lastSyncedStatusRef = useRef<WorkActivityStatus | null>(null);
+  const syncInFlightRef = useRef(false);
 
-  const onSaveScreenshotRef = useRef(onSaveScreenshot);
-  onSaveScreenshotRef.current = onSaveScreenshot;
-  const onAutoCheckOutRef = useRef(onAutoCheckOut);
-  onAutoCheckOutRef.current = onAutoCheckOut;
+  const onSyncPresenceRef = useRef(onSyncPresence);
+  onSyncPresenceRef.current = onSyncPresence;
 
-  const stopScreenCapture = useCallback(
-    (nextStatus?: ScreenCaptureStatus) => {
-      const stream = streamRef.current;
-      if (stream) {
-        for (const track of stream.getTracks()) {
-          try {
-            track.stop();
-          } catch {
-            // Ignore stop errors on already-ended tracks
-          }
-        }
-        streamRef.current = null;
+  const ensureDayRollover = useCallback(
+    (nowMs: number) => {
+      const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+      if (dayIsoRef.current !== todayIso) {
+        dayIsoRef.current = todayIso;
+        const stored = loadDailyActivity(userId, todayIso);
+        activeSecondsRef.current = stored.activeSeconds;
+        idleSecondsTodayRef.current = stored.idleSeconds;
+        const activeMin = Math.round(stored.activeSeconds / 60);
+        const idleMin = Math.round(stored.idleSeconds / 60);
+        setActiveMinutesToday(activeMin);
+        setIdleMinutesToday(idleMin);
+        setActivityPercent(calculatePresenceActivityPercent(activeMin, idleMin));
       }
-      if (videoRef.current) {
-        try {
-          videoRef.current.srcObject = null;
-        } catch {
-          // Ignore cleanup errors
-        }
-        videoRef.current = null;
-      }
-      prevFrameLumaRef.current = null;
-      lastMotionSampleMsRef.current = 0;
-      const fallbackStatus: ScreenCaptureStatus = captureCapability.supportsDisplayMedia
-        ? 'stopped'
-        : 'mobile_ready';
-      setScreenStatus((prev) =>
-        prev === 'unsupported' ? prev : (nextStatus ?? fallbackStatus)
-      );
-      if (captureCapability.supportsDisplayMedia && !captureCapability.isMobileDevice) {
-        setNextCaptureInSec(0);
+      return todayIso;
+    },
+    [userId]
+  );
+
+  const buildPayload = useCallback(
+    (nextStatus: WorkActivityStatus, checkedIn: boolean, nowMs: number): WorkPresenceSyncPayload => {
+      const date = ensureDayRollover(nowMs);
+      const activeMin = Math.round(activeSecondsRef.current / 60);
+      const idleMin = Math.round(idleSecondsTodayRef.current / 60);
+      return {
+        date,
+        status: nextStatus,
+        isCheckedIn: checkedIn,
+        lastActiveMs: Math.floor(lastActiveMsRef.current || nowMs),
+        lastUpdatedMs: Math.floor(nowMs),
+        activeMinutesToday: activeMin,
+        idleMinutesToday: idleMin,
+        activityPercent: calculatePresenceActivityPercent(activeMin, idleMin),
+      };
+    },
+    [ensureDayRollover]
+  );
+
+  const maybeSync = useCallback(
+    async (nextStatus: WorkActivityStatus, checkedIn: boolean, nowMs: number, force = false) => {
+      if (!userId || syncInFlightRef.current) return;
+      const shouldSync = shouldSyncPresenceHeartbeat({
+        lastSyncMs: lastSyncMsRef.current,
+        lastSyncedStatus: lastSyncedStatusRef.current,
+        nextStatus,
+        nowMs,
+        force,
+        heartbeatIntervalMs: ACTIVITY_HEARTBEAT_INTERVAL_MS,
+        statusDebounceMs: ACTIVITY_STATUS_CHANGE_DEBOUNCE_MS,
+      });
+      if (!shouldSync) return;
+
+      syncInFlightRef.current = true;
+      const payload = buildPayload(nextStatus, checkedIn, nowMs);
+      try {
+        await onSyncPresenceRef.current(payload, { force });
+        lastSyncMsRef.current = nowMs;
+        lastSyncedStatusRef.current = nextStatus;
+        setLastSyncedMs(nowMs);
+      } catch {
+        // Error handling (incl. quota backoff) happens inside onSyncPresence
+      } finally {
+        syncInFlightRef.current = false;
       }
     },
-    [captureCapability.supportsDisplayMedia, captureCapability.isMobileDevice]
+    [userId, buildPayload]
   );
 
-  const saveCapturedDataUrl = useCallback(
-    async (dataUrl: string, source: ScreenshotCaptureSource): Promise<boolean> => {
+  const syncNow = useCallback(
+    async (override?: { isCheckedIn?: boolean; status?: WorkActivityStatus }) => {
       const nowMs = Date.now();
-      const currentIdle = Math.max(0, Math.floor((nowMs - lastActivityAtMsRef.current) / 1000));
-      const pct = calculateActivityPercent(
-        activeBucketsRef.current + (hadActivityInCurrentMinuteRef.current ? 1 : 0),
-        totalBucketsRef.current + 1
-      );
-
-      await onSaveScreenshotRef.current({
-        imageDataUrl: dataUrl,
-        capturedAtMs: nowMs,
-        capturedAtIso: new Date(nowMs).toISOString(),
-        activityPercent: pct,
-        idleSecondsAtCapture: currentIdle,
-        captureSource: source,
-      });
-
-      lastCaptureAtMsRef.current = nowMs;
-      setLastCaptureAtMs(nowMs);
-      setCaptureCount((c) => c + 1);
-      setNextCaptureInSec(Math.round(SCREENSHOT_INTERVAL_MS / 1000));
-      setMobileReminderDue(false);
-      mobileReminderSnoozeUntilRef.current = nowMs + SCREENSHOT_INTERVAL_MS;
-      setScreenError(null);
-      return true;
-    },
-    []
-  );
-
-  const performCapture = useCallback(
-    async (source: ScreenshotCaptureSource): Promise<boolean> => {
-      const video = videoRef.current;
-      const stream = streamRef.current;
-      if (!video || !stream || !stream.active || saveInFlightRef.current) return false;
-      const liveTrack = stream.getVideoTracks()[0];
-      if (!liveTrack || liveTrack.readyState !== 'live') {
-        stopScreenCapture('stopped');
-        return false;
-      }
-
-      saveInFlightRef.current = true;
-      setCapturingNow(true);
-      try {
-        const dataUrl = captureVideoFrameAsJpeg(video);
-        if (!dataUrl) {
-          setScreenError('Could not read a frame from the shared screen yet.');
-          return false;
-        }
-        return await saveCapturedDataUrl(dataUrl, source);
-      } catch (err) {
-        setScreenError(
-          err instanceof Error ? err.message.slice(0, 140) : 'Unable to store screenshot.'
-        );
-        return false;
-      } finally {
-        saveInFlightRef.current = false;
-        setCapturingNow(false);
-      }
-    },
-    [saveCapturedDataUrl, stopScreenCapture]
-  );
-
-  /**
-   * Mobile-compatible screenshot & camera proof upload.
-   * Compresses any phone screenshot or camera photo into a JPEG under Firestore limits.
-   */
-  const uploadScreenshotFile = useCallback(
-    async (
-      file: File,
-      source: ScreenshotCaptureSource = 'manual'
-    ): Promise<boolean> => {
-      if (saveInFlightRef.current) return false;
-      saveInFlightRef.current = true;
-      setCapturingNow(true);
-      setScreenError(null);
-      try {
-        const dataUrl = await compressImageFileToJpeg(file);
-        if (!dataUrl) {
-          setScreenError('Could not compress that image below 220 KB. Try cropping or another screenshot.');
-          return false;
-        }
-        // Treat uploading a screenshot/photo as active work.
-        const now = Date.now();
-        lastActivityAtMsRef.current = now;
-        hadActivityInCurrentMinuteRef.current = true;
+      const targetCheckedIn = override?.isCheckedIn ?? isCheckedIn;
+      const targetStatus: WorkActivityStatus =
+        override?.status ?? (targetCheckedIn ? 'active' : 'offline');
+      if (targetStatus === 'active') {
+        lastActiveMsRef.current = nowMs;
+        setLastActiveMs(nowMs);
         setIdleSeconds(0);
-        return await saveCapturedDataUrl(dataUrl, source);
-      } catch (err) {
-        setScreenError(
-          err instanceof Error ? err.message.slice(0, 140) : 'Unable to upload screenshot.'
-        );
-        return false;
-      } finally {
-        saveInFlightRef.current = false;
-        setCapturingNow(false);
       }
+      setStatus(targetStatus);
+      await maybeSync(targetStatus, targetCheckedIn, nowMs, true);
     },
-    [saveCapturedDataUrl]
+    [isCheckedIn, maybeSync]
   );
-
-  const dismissMobileReminder = useCallback(() => {
-    setMobileReminderDue(false);
-    mobileReminderSnoozeUntilRef.current = Date.now() + SCREENSHOT_INTERVAL_MS;
-    setNextCaptureInSec(Math.round(SCREENSHOT_INTERVAL_MS / 1000));
-  }, []);
-
-  const startScreenCapture = useCallback(async (): Promise<boolean> => {
-    if (!captureCapability.supportsDisplayMedia || !navigator.mediaDevices?.getDisplayMedia) {
-      setScreenStatus('mobile_ready');
-      setScreenError(
-        captureCapability.isIOS
-          ? 'iPhone/iPad browsers block live screen sharing. Use Upload Screenshot or Take Work Photo — we track touch, focus, and app switches automatically.'
-          : 'This mobile browser does not allow live screen sharing. Use Upload Screenshot or Take Work Photo — we track touch, focus, and app switches automatically.'
-      );
-      return false;
-    }
-
-    stopScreenCapture('idle');
-    setScreenError(null);
-
-    try {
-      const displayConstraints = {
-        video: {
-          displaySurface: 'monitor',
-          frameRate: { ideal: 1, max: 5 },
-        },
-        audio: false,
-        preferCurrentTab: false,
-        selfBrowserSurface: 'exclude',
-        surfaceSwitching: 'exclude',
-        monitorTypeSurfaces: 'include',
-        systemAudio: 'exclude',
-      } as DisplayMediaStreamOptions;
-
-      const stream = await navigator.mediaDevices.getDisplayMedia(displayConstraints);
-
-      const [initialTrack] = stream.getVideoTracks();
-      const settings = initialTrack?.getSettings?.() as
-        | (MediaTrackSettings & { displaySurface?: string })
-        | undefined;
-
-      if (!isEntireScreenDisplaySurface(settings?.displaySurface)) {
-        for (const track of stream.getTracks()) {
-          try {
-            track.stop();
-          } catch {
-            // Ignore cleanup errors
-          }
-        }
-        setScreenStatus('denied');
-        setScreenError(
-          'Please select "Entire Screen" (not a single tab or window) to start check-in captures.'
-        );
-        return false;
-      }
-
-      const video = document.createElement('video');
-      video.muted = true;
-      video.playsInline = true;
-      video.srcObject = stream;
-      await video.play().catch(() => {
-        // Some browsers resolve play once metadata loads
-      });
-
-      streamRef.current = stream;
-      videoRef.current = video;
-      setScreenStatus('active');
-      setMobileReminderDue(false);
-
-      if (initialTrack) {
-        initialTrack.addEventListener(
-          'ended',
-          () => {
-            stopScreenCapture(captureCapability.isMobileDevice ? 'mobile_ready' : 'stopped');
-          },
-          { once: true }
-        );
-      }
-
-      window.setTimeout(() => {
-        if (streamRef.current === stream) {
-          void performCapture('check_in');
-        }
-      }, 650);
-
-      return true;
-    } catch (err) {
-      const name =
-        typeof err === 'object' && err !== null && 'name' in err
-          ? String((err as { name?: unknown }).name)
-          : '';
-      if (name === 'NotAllowedError' || name === 'AbortError') {
-        setScreenStatus(captureCapability.isMobileDevice ? 'mobile_ready' : 'denied');
-        setScreenError(
-          captureCapability.isMobileDevice
-            ? 'Live screen share was cancelled. You can upload a phone screenshot or take a work photo anytime.'
-            : 'Screen sharing permission was declined. You can enable it anytime while checked in.'
-        );
-      } else {
-        setScreenStatus(captureCapability.isMobileDevice ? 'mobile_ready' : 'error');
-        setScreenError(
-          captureCapability.isMobileDevice
-            ? 'Live screen share is restricted on this mobile browser. Use Upload Screenshot or Take Work Photo instead.'
-            : 'Unable to start screen capture on this device.'
-        );
-      }
-      return false;
-    }
-  }, [
-    captureCapability.supportsDisplayMedia,
-    captureCapability.isIOS,
-    captureCapability.isMobileDevice,
-    performCapture,
-    stopScreenCapture,
-  ]);
 
   const markActive = useCallback(() => {
-    const now = Date.now();
-    lastActivityAtMsRef.current = now;
-    lastEventRecordMsRef.current = now;
-    hadActivityInCurrentMinuteRef.current = true;
+    const nowMs = Date.now();
+    lastActiveMsRef.current = nowMs;
+    lastEventRecordMsRef.current = nowMs;
+    setLastActiveMs(nowMs);
     setIdleSeconds(0);
-  }, []);
+    if (isCheckedIn) {
+      setStatus('active');
+      void maybeSync('active', true, nowMs, false);
+    }
+  }, [isCheckedIn, maybeSync]);
 
-  // Reset shift state when check-in starts or ends
+  // Load persisted daily totals whenever user changes
   useEffect(() => {
+    const todayIso = getTodayIso();
+    dayIsoRef.current = todayIso;
+    const stored = loadDailyActivity(userId, todayIso);
+    activeSecondsRef.current = stored.activeSeconds;
+    idleSecondsTodayRef.current = stored.idleSeconds;
+    const activeMin = Math.round(stored.activeSeconds / 60);
+    const idleMin = Math.round(stored.idleSeconds / 60);
+    setActiveMinutesToday(activeMin);
+    setIdleMinutesToday(idleMin);
+    setActivityPercent(calculatePresenceActivityPercent(activeMin, idleMin));
+    setLastActiveMs(stored.lastActiveMs);
+    lastSyncMsRef.current = null;
+    lastSyncedStatusRef.current = null;
+    setLastSyncedMs(null);
+  }, [userId]);
+
+  // Update baseline status when shift check-in state changes (no auto-checkout ever)
+  useEffect(() => {
+    const nowMs = Date.now();
+    lastTickMsRef.current = nowMs;
     if (!isCheckedIn) {
-      stopScreenCapture(captureCapability.supportsDisplayMedia ? 'idle' : 'mobile_ready');
+      setStatus('offline');
       setIdleSeconds(0);
-      setActivePercent(100);
-      setLastCaptureAtMs(null);
-      setNextCaptureInSec(0);
-      setCaptureCount(0);
-      setScreenError(null);
-      setTabSwitchCount(0);
-      setTabAwaySeconds(0);
-      setMobileReminderDue(false);
-      lastCaptureAtMsRef.current = null;
-      tabHiddenAtMsRef.current = null;
-      accumulatedAwaySecRef.current = 0;
-      autoCheckoutFiredForShiftRef.current = null;
-      activeBucketsRef.current = 0;
-      totalBucketsRef.current = 0;
-      hadActivityInCurrentMinuteRef.current = true;
+      hiddenAtMsRef.current = null;
       return;
     }
 
-    const now = Date.now();
-    shiftStartedAtMsRef.current = now;
-    lastActivityAtMsRef.current = now;
-    minuteWindowStartMsRef.current = now;
-    mobileReminderSnoozeUntilRef.current = now + SCREENSHOT_INTERVAL_MS;
-    hadActivityInCurrentMinuteRef.current = true;
-    activeBucketsRef.current = 0;
-    totalBucketsRef.current = 0;
-    tabHiddenAtMsRef.current = null;
-    accumulatedAwaySecRef.current = 0;
-    autoCheckoutFiredForShiftRef.current = null;
+    lastActiveMsRef.current = nowMs;
+    setLastActiveMs(nowMs);
     setIdleSeconds(0);
-    setActivePercent(100);
-    setTabSwitchCount(0);
-    setTabAwaySeconds(0);
-    setMobileReminderDue(false);
-    if (isMobileOrFallback) {
-      setNextCaptureInSec(Math.round(SCREENSHOT_INTERVAL_MS / 1000));
-    }
-  }, [isCheckedIn, shiftId, stopScreenCapture, captureCapability.supportsDisplayMedia, isMobileOrFallback]);
+    setStatus('active');
+    hiddenAtMsRef.current =
+      typeof document !== 'undefined' && document.hidden ? nowMs : null;
+  }, [isCheckedIn, shiftId]);
 
-  // Mouse, keyboard, touch & pointer listeners (throttled to 1/sec)
+  // Lightweight passive input listeners (throttled to 1/sec in memory only, zero DB writes)
   useEffect(() => {
     if (!isCheckedIn) return;
 
     const onUserInput = () => {
-      const now = Date.now();
-      if (now - lastEventRecordMsRef.current < 1000) return;
-      lastEventRecordMsRef.current = now;
-      lastActivityAtMsRef.current = now;
-      hadActivityInCurrentMinuteRef.current = true;
+      const nowMs = Date.now();
+      if (nowMs - lastEventRecordMsRef.current < 1000) return;
+      lastEventRecordMsRef.current = nowMs;
+      lastActiveMsRef.current = nowMs;
+      setLastActiveMs(nowMs);
       setIdleSeconds((prev) => (prev > 0 ? 0 : prev));
+      setStatus((prev) => (prev === 'active' ? prev : 'active'));
     };
 
     const events: (keyof WindowEventMap)[] = [
       'mousemove',
       'mousedown',
       'pointerdown',
-      'pointermove',
       'keydown',
       'input',
       'wheel',
       'touchstart',
-      'touchmove',
       'scroll',
       'focus',
       'pageshow',
@@ -531,224 +298,100 @@ export function useWorkActivityMonitor({
     };
   }, [isCheckedIn]);
 
-  // Mobile app-switch / background tab tracking + immediate idle catch-up on return
+  // Tab visibility tracking (detects away state without interrupting employee shift)
   useEffect(() => {
     if (!isCheckedIn || typeof document === 'undefined') return;
 
     const onVisibilityChange = () => {
-      const now = Date.now();
+      const nowMs = Date.now();
       if (document.hidden) {
-        setIsTabVisible(false);
-        if (tabHiddenAtMsRef.current === null) {
-          tabHiddenAtMsRef.current = now;
-          setTabSwitchCount((c) => c + 1);
+        if (hiddenAtMsRef.current === null) {
+          hiddenAtMsRef.current = nowMs;
         }
       } else {
-        setIsTabVisible(true);
-        if (tabHiddenAtMsRef.current !== null) {
-          const awaySec = Math.max(0, Math.floor((now - tabHiddenAtMsRef.current) / 1000));
-          accumulatedAwaySecRef.current += awaySec;
-          setTabAwaySeconds(accumulatedAwaySecRef.current);
-          tabHiddenAtMsRef.current = null;
-        }
-        // Catch up immediately in case mobile OS throttled/paused setInterval
-        const elapsedIdle = Math.max(0, Math.floor((now - lastActivityAtMsRef.current) / 1000));
+        hiddenAtMsRef.current = null;
+        const elapsedIdle = Math.max(0, Math.floor((nowMs - lastActiveMsRef.current) / 1000));
         setIdleSeconds(elapsedIdle);
-        const evaluated = evaluateIdleState(
-          elapsedIdle,
-          IDLE_WARNING_SECONDS,
-          IDLE_AUTO_CHECKOUT_SECONDS
-        );
-        if (
-          evaluated.shouldAutoCheckOut &&
-          shiftId &&
-          autoCheckoutFiredForShiftRef.current !== shiftId
-        ) {
-          autoCheckoutFiredForShiftRef.current = shiftId;
-          stopScreenCapture();
-          void onAutoCheckOutRef.current(elapsedIdle);
-        }
+        const nextStatus = evaluateWorkPresence({
+          isCheckedIn: true,
+          idleSeconds: elapsedIdle,
+          isHidden: false,
+          hiddenSeconds: 0,
+          idleThresholdSeconds: ACTIVITY_IDLE_THRESHOLD_SECONDS,
+          awayThresholdSeconds: ACTIVITY_AWAY_THRESHOLD_SECONDS,
+        });
+        setStatus(nextStatus);
+        void maybeSync(nextStatus, true, nowMs, false);
       }
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [isCheckedIn, shiftId, stopScreenCapture]);
+  }, [isCheckedIn, maybeSync]);
 
-  // 1-second monitor ticker: idle countdown, 10-min auto check-out, 5-min capture / mobile reminder
+  // 15-second local ticker + throttled heartbeat sync (max 1 write per 5 min or debounced status change)
   useEffect(() => {
     if (!isCheckedIn) return;
 
     const timer = window.setInterval(() => {
-      const now = Date.now();
+      const nowMs = Date.now();
+      const todayIso = ensureDayRollover(nowMs);
+      const rawDeltaSec = Math.max(0, (nowMs - lastTickMsRef.current) / 1000);
+      lastTickMsRef.current = nowMs;
+      // Cap catch-up delta so sleep/hibernate doesn't distort daily active counters
+      const deltaSec = Math.min(rawDeltaSec, 120);
 
-      // Track live away time while tab/app is backgrounded
-      if (tabHiddenAtMsRef.current !== null) {
-        const liveAway =
-          accumulatedAwaySecRef.current +
-          Math.max(0, Math.floor((now - tabHiddenAtMsRef.current) / 1000));
-        setTabAwaySeconds(liveAway);
-      }
-
-      // Whole-system activity detection via shared entire-screen pixel changes (every 5s)
-      if (
-        streamRef.current &&
-        streamRef.current.active &&
-        videoRef.current &&
-        now - lastMotionSampleMsRef.current >= 5000
-      ) {
-        lastMotionSampleMsRef.current = now;
-        if (!motionCanvasRef.current) {
-          const c = document.createElement('canvas');
-          c.width = SCREEN_ACTIVITY_SAMPLE_WIDTH;
-          c.height = SCREEN_ACTIVITY_SAMPLE_HEIGHT;
-          motionCanvasRef.current = c;
-        }
-        const currLuma = sampleVideoFrameLuma(videoRef.current, motionCanvasRef.current);
-        if (currLuma) {
-          if (prevFrameLumaRef.current) {
-            const diff = computeScreenFrameChange(prevFrameLumaRef.current, currLuma);
-            if (diff.isActive) {
-              lastActivityAtMsRef.current = now;
-              hadActivityInCurrentMinuteRef.current = true;
-              setIdleSeconds((prev) => (prev > 0 ? 0 : prev));
-              setLastActivitySource('system_screen');
-            }
-          }
-          prevFrameLumaRef.current = currLuma;
-        }
-      }
-
-      // Roll 60-second activity buckets
-      if (now - minuteWindowStartMsRef.current >= 60_000) {
-        totalBucketsRef.current += 1;
-        if (hadActivityInCurrentMinuteRef.current) {
-          activeBucketsRef.current += 1;
-        }
-        hadActivityInCurrentMinuteRef.current = false;
-        minuteWindowStartMsRef.current = now;
-        setActivePercent(
-          calculateActivityPercent(activeBucketsRef.current, totalBucketsRef.current)
-        );
-      }
-
-      const elapsedIdle = Math.max(0, Math.floor((now - lastActivityAtMsRef.current) / 1000));
+      const isHidden = typeof document !== 'undefined' && document.hidden;
+      const hiddenSeconds =
+        isHidden && hiddenAtMsRef.current !== null
+          ? Math.max(0, Math.floor((nowMs - hiddenAtMsRef.current) / 1000))
+          : 0;
+      const elapsedIdle = Math.max(0, Math.floor((nowMs - lastActiveMsRef.current) / 1000));
       setIdleSeconds(elapsedIdle);
 
-      const evaluated = evaluateIdleState(
-        elapsedIdle,
-        IDLE_WARNING_SECONDS,
-        IDLE_AUTO_CHECKOUT_SECONDS
-      );
+      const nextStatus = evaluateWorkPresence({
+        isCheckedIn: true,
+        idleSeconds: elapsedIdle,
+        isHidden,
+        hiddenSeconds,
+        idleThresholdSeconds: ACTIVITY_IDLE_THRESHOLD_SECONDS,
+        awayThresholdSeconds: ACTIVITY_AWAY_THRESHOLD_SECONDS,
+      });
+      setStatus(nextStatus);
 
-      if (
-        evaluated.shouldAutoCheckOut &&
-        shiftId &&
-        autoCheckoutFiredForShiftRef.current !== shiftId
-      ) {
-        autoCheckoutFiredForShiftRef.current = shiftId;
-        stopScreenCapture();
-        void onAutoCheckOutRef.current(elapsedIdle);
-        return;
+      if (nextStatus === 'active') {
+        activeSecondsRef.current += deltaSec;
+      } else {
+        idleSecondsTodayRef.current += deltaSec;
       }
 
-      // 5-minute automatic screen capture when live screen sharing is active
-      if (streamRef.current && streamRef.current.active) {
-        if (lastCaptureAtMsRef.current) {
-          const remainingMs = Math.max(
-            0,
-            SCREENSHOT_INTERVAL_MS - (now - lastCaptureAtMsRef.current)
-          );
-          setNextCaptureInSec(Math.ceil(remainingMs / 1000));
-        }
-        if (
-          shouldCaptureScreenshot(lastCaptureAtMsRef.current, now, SCREENSHOT_INTERVAL_MS) &&
-          !saveInFlightRef.current
-        ) {
-          void performCapture('auto_5m');
-        }
-      } else if (isMobileOrFallback) {
-        const anchor = Math.max(
-          lastCaptureAtMsRef.current ?? shiftStartedAtMsRef.current,
-          mobileReminderSnoozeUntilRef.current - SCREENSHOT_INTERVAL_MS
-        );
-        const remainingMs = Math.max(0, SCREENSHOT_INTERVAL_MS - (now - anchor));
-        setNextCaptureInSec(Math.ceil(remainingMs / 1000));
+      const activeMin = Math.round(activeSecondsRef.current / 60);
+      const idleMin = Math.round(idleSecondsTodayRef.current / 60);
+      setActiveMinutesToday(activeMin);
+      setIdleMinutesToday(idleMin);
+      setActivityPercent(calculatePresenceActivityPercent(activeMin, idleMin));
 
-        const due =
-          now >= mobileReminderSnoozeUntilRef.current &&
-          shouldShowMobileCaptureReminder({
-            isCheckedIn,
-            isSharingScreen: false,
-            isMobileOrFallback: true,
-            lastCaptureAtMs: lastCaptureAtMsRef.current,
-            shiftStartedAtMs: shiftStartedAtMsRef.current,
-            nowMs: now,
-            intervalMs: SCREENSHOT_INTERVAL_MS,
-          });
-        if (due) {
-          setMobileReminderDue((prev) => {
-            if (!prev && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-              try {
-                navigator.vibrate([120, 60, 120]);
-              } catch {
-                // Ignore vibration restrictions
-              }
-            }
-            return true;
-          });
-        }
-      }
-    }, 1000);
+      saveDailyActivity(userId, todayIso, {
+        activeSeconds: activeSecondsRef.current,
+        idleSeconds: idleSecondsTodayRef.current,
+        lastActiveMs: lastActiveMsRef.current,
+      });
+
+      void maybeSync(nextStatus, true, nowMs, false);
+    }, TICK_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [isCheckedIn, shiftId, performCapture, stopScreenCapture, isMobileOrFallback]);
-
-  // Clean up tracks on unmount
-  useEffect(() => {
-    return () => {
-      if (streamRef.current) {
-        for (const track of streamRef.current.getTracks()) {
-          try {
-            track.stop();
-          } catch {
-            // Ignore cleanup errors
-          }
-        }
-      }
-    };
-  }, []);
-
-  const idleState: IdleStateEvaluation = evaluateIdleState(
-    idleSeconds,
-    IDLE_WARNING_SECONDS,
-    IDLE_AUTO_CHECKOUT_SECONDS
-  );
+  }, [isCheckedIn, userId, ensureDayRollover, maybeSync]);
 
   return {
-    idleState,
+    status,
     idleSeconds,
-    activePercent,
-    screenStatus,
-    screenError,
-    isCapturingScreen: screenStatus === 'active',
-    systemScreenTracking: screenStatus === 'active',
-    lastActivitySource,
-    captureCapability,
-    isMobileOrFallback,
-    isTabVisible,
-    tabSwitchCount,
-    tabAwaySeconds,
-    mobileReminderDue,
-    lastCaptureAtMs,
-    nextCaptureInSec,
-    captureCount,
-    capturingNow,
-    startScreenCapture,
-    stopScreenCapture,
-    captureNow: () => performCapture('manual'),
-    uploadScreenshotFile,
-    dismissMobileReminder,
+    activeMinutesToday,
+    idleMinutesToday,
+    activePercent: activityPercent,
+    lastActiveMs,
+    lastSyncedMs,
     markActive,
+    syncNow,
   };
 }

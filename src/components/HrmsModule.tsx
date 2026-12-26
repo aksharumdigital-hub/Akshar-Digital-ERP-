@@ -73,14 +73,12 @@ import {
   teamMemberInputSchema,
   timesheetInputSchema,
 } from '../lib/validation';
-import { EmployeeScreenshotsPanel } from './EmployeeScreenshotsPanel';
-import type { ScreenCaptureStatus } from '../hooks/useWorkActivityMonitor';
+import { EmployeeActivityPanel } from './EmployeeActivityPanel';
 import type {
   AttendanceRecord,
   AttendanceStatus,
   BusinessUnit,
   CurrencyCode,
-  EmployeeScreenshot,
   EmploymentType,
   FunctionalTeam,
   HrDocument,
@@ -97,6 +95,8 @@ import type {
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
+  WorkActivityRecord,
+  WorkActivityStatus,
   WorkMode,
   WorkspaceUser,
 } from '../types/crm';
@@ -106,7 +106,7 @@ type HrmsTab =
   | 'employees'
   | 'attendance'
   | 'timesheets'
-  | 'screenshots'
+  | 'activity'
   | 'leave'
   | 'payroll'
   | 'holidays'
@@ -182,22 +182,16 @@ interface HrmsModuleProps {
     data: Omit<HrDocument, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
   onDeleteDocument: (doc: HrDocument) => void;
-  screenshots?: EmployeeScreenshot[];
-  screenStatus?: ScreenCaptureStatus;
-  screenError?: string | null;
+  workActivities?: WorkActivityRecord[];
+  activityStatus?: WorkActivityStatus;
+  activeMinutesToday?: number;
+  idleMinutesToday?: number;
   activityPercent?: number;
   idleSeconds?: number;
-  nextCaptureInSec?: number;
-  capturingNow?: boolean;
-  onStartScreenCapture?: () => Promise<boolean>;
-  onStopScreenCapture?: () => void;
-  onCaptureNow?: () => Promise<boolean>;
-  onUploadScreenshotFile?: (file: File, source?: 'check_in' | 'auto_5m' | 'manual') => Promise<boolean>;
-  onDeleteScreenshot?: (shot: EmployeeScreenshot) => void;
-  isMobileDevice?: boolean;
-  supportsDisplayMedia?: boolean;
-  tabSwitchCount?: number;
-  tabAwaySeconds?: number;
+  activityLastSyncedMs?: number | null;
+  activityLoading?: boolean;
+  onRefreshWorkActivity?: () => void;
+  onMarkActive?: () => void;
 }
 
 const DOC_TYPES: { id: HrDocumentType; label: string }[] = [
@@ -231,22 +225,16 @@ export function HrmsModule(props: HrmsModuleProps) {
     selectedUnit,
     onCheckIn,
     onCheckOut,
-    screenshots = [],
-    screenStatus = 'idle',
-    screenError = null,
+    workActivities = [],
+    activityStatus = 'offline',
+    activeMinutesToday = 0,
+    idleMinutesToday = 0,
     activityPercent = 100,
     idleSeconds = 0,
-    nextCaptureInSec = 0,
-    capturingNow = false,
-    onStartScreenCapture,
-    onStopScreenCapture,
-    onCaptureNow,
-    onUploadScreenshotFile,
-    onDeleteScreenshot,
-    isMobileDevice = false,
-    supportsDisplayMedia = true,
-    tabSwitchCount = 0,
-    tabAwaySeconds = 0,
+    activityLastSyncedMs = null,
+    activityLoading = false,
+    onRefreshWorkActivity,
+    onMarkActive,
   } = props;
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -944,7 +932,11 @@ export function HrmsModule(props: HrmsModuleProps) {
     { id: 'employees', label: 'Employees', count: scopedMembers.length },
     { id: 'attendance', label: 'Attendance' },
     { id: 'timesheets', label: 'Timesheets', count: filteredTimesheets.length },
-    { id: 'screenshots', label: 'Screenshots', count: screenshots.length },
+    {
+      id: 'activity',
+      label: 'Live Activity',
+      count: workActivities.filter((a) => a.date === todayIso && a.isCheckedIn).length,
+    },
     { id: 'leave', label: 'Leave', count: summary.pendingLeaves },
     { id: 'payroll', label: 'Payroll', count: monthPayroll.length },
     { id: 'holidays', label: 'Holidays & Docs' },
@@ -2385,29 +2377,23 @@ export function HrmsModule(props: HrmsModuleProps) {
         </div>
       )}
 
-      {/* 7.5 EMPLOYEE SCREENSHOTS */}
-      {tab === 'screenshots' && (
-        <EmployeeScreenshotsPanel
-          screenshots={screenshots}
+      {/* 7.5 LIVE WORK ACTIVITY */}
+      {tab === 'activity' && (
+        <EmployeeActivityPanel
+          activities={workActivities}
           members={members}
           currentUserUid={currentUserUid}
           isAdmin={isPrimaryAdmin || isCrmAdmin || linkedMember?.permissions?.workforce === 'admin'}
           isCheckedIn={Boolean(openShift)}
-          screenStatus={screenStatus}
-          screenError={screenError}
-          activePercent={activityPercent}
-          idleSeconds={idleSeconds}
-          nextCaptureInSec={nextCaptureInSec}
-          capturingNow={capturingNow}
-          onStartScreenCapture={onStartScreenCapture ?? (async () => false)}
-          onStopScreenCapture={onStopScreenCapture ?? (() => {})}
-          onCaptureNow={onCaptureNow ?? (async () => false)}
-          onUploadScreenshotFile={onUploadScreenshotFile}
-          onDeleteScreenshot={onDeleteScreenshot ?? (() => {})}
-          isMobileDevice={isMobileDevice}
-          supportsDisplayMedia={supportsDisplayMedia}
-          tabSwitchCount={tabSwitchCount}
-          tabAwaySeconds={tabAwaySeconds}
+          myStatus={activityStatus}
+          myActiveMinutesToday={activeMinutesToday}
+          myIdleMinutesToday={idleMinutesToday}
+          myActivityPercent={activityPercent}
+          myIdleSeconds={idleSeconds}
+          myLastSyncedMs={activityLastSyncedMs}
+          loading={activityLoading}
+          onRefresh={onRefreshWorkActivity}
+          onMarkActive={onMarkActive}
         />
       )}
 
