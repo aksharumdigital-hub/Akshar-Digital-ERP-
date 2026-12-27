@@ -10,6 +10,7 @@ import {
   Download,
   Flame,
   Kanban,
+  LayoutGrid,
   ListTodo,
   LogIn,
   LogOut,
@@ -53,6 +54,7 @@ import { FinanceModule } from './components/FinanceModule';
 import { ApprovalsModule } from './components/ApprovalsModule';
 import { TasksModule } from './components/TasksModule';
 import { ProfileModule } from './components/ProfileModule';
+import { ModuleLauncher, type LauncherModuleItem } from './components/ModuleLauncher';
 import { useWorkActivityMonitor, type WorkPresenceSyncPayload } from './hooks/useWorkActivityMonitor';
 import { LanguageSelector, useLanguage } from './lib/i18n';
 import {
@@ -294,6 +296,7 @@ function CrmApp() {
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
 
   const [activeSection, setActiveSection] = useState<AppSection>('overview');
+  const [showLauncher, setShowLauncher] = useState(true);
   const [discussionsInitialTab, setDiscussionsInitialTab] = useState<'chats' | 'alerts'>('chats');
   const [discussionsTabToken, setDiscussionsTabToken] = useState(0);
   const [selectedUnit, setSelectedUnit] = useState<'ALL' | BusinessUnit>('ALL');
@@ -310,6 +313,7 @@ function CrmApp() {
     setDiscussionsInitialTab(tab);
     setDiscussionsTabToken((n) => n + 1);
     setActiveSection('discussions');
+    setShowLauncher(false);
   }, []);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
@@ -619,23 +623,29 @@ function CrmApp() {
       linkedMember.permissions?.crm === 'admin'
   );
 
-  const needsWorkActivity = activeSection === 'workforce';
-  const needsPayroll = activeSection === 'workforce' || activeSection === 'profile' || assistantOpen;
-  const needsHrDocs = activeSection === 'workforce' || activeSection === 'profile';
-  const needsHolidays =
-    activeSection === 'workforce' || activeSection === 'overview' || assistantOpen;
-  const needsCrmHistory =
-    activeSection === 'leads' ||
-    activeSection === 'opportunities' ||
-    activeSection === 'activities' ||
-    activeSection === 'bi' ||
+  const needsWorkActivity = !showLauncher && activeSection === 'workforce';
+  const needsPayroll =
+    (!showLauncher && (activeSection === 'workforce' || activeSection === 'profile')) ||
     assistantOpen;
-  const needsFinance = activeSection === 'finance' || activeSection === 'bi' || assistantOpen;
+  const needsHrDocs = !showLauncher && (activeSection === 'workforce' || activeSection === 'profile');
+  const needsHolidays =
+    (!showLauncher && (activeSection === 'workforce' || activeSection === 'overview')) ||
+    assistantOpen;
+  const needsCrmHistory =
+    (!showLauncher &&
+      (activeSection === 'leads' ||
+        activeSection === 'opportunities' ||
+        activeSection === 'activities' ||
+        activeSection === 'bi')) ||
+    assistantOpen;
+  const needsFinance =
+    (!showLauncher && (activeSection === 'finance' || activeSection === 'bi')) || assistantOpen;
   const needsClients =
-    activeSection === 'clients' ||
-    activeSection === 'finance' ||
-    activeSection === 'projects' ||
-    activeSection === 'bi' ||
+    (!showLauncher &&
+      (activeSection === 'clients' ||
+        activeSection === 'finance' ||
+        activeSection === 'projects' ||
+        activeSection === 'bi')) ||
     assistantOpen;
 
   // Core workforce collections (tightly bounded, kept mounted once for RBAC, Check-In, My Day).
@@ -1345,6 +1355,7 @@ function CrmApp() {
       const result = await emailSignIn(email, password);
       setUser(result.user);
       setNeedsAuth(false);
+      setShowLauncher(true);
     } catch (err) {
       setAuthNotice(formatAuthError(err));
     } finally {
@@ -1360,6 +1371,7 @@ function CrmApp() {
       const result = await emailSignUp(fullName, email, password);
       setUser(result.user);
       setNeedsAuth(false);
+      setShowLauncher(true);
     } catch (err) {
       setAuthNotice(formatAuthError(err));
     } finally {
@@ -1414,6 +1426,7 @@ function CrmApp() {
     setApprovals([]);
     setFocusLeadId(null);
     setActiveSection('overview');
+    setShowLauncher(true);
   };
 
   const runConfirmAction = async (fn: () => Promise<void>) => {
@@ -2432,6 +2445,7 @@ function CrmApp() {
     const target = leads.find((l) => l.id === leadId);
     setFocusLeadId(leadId);
     setActiveSection(target && getLeadRecordType(target) === 'opportunity' ? 'opportunities' : 'leads');
+    setShowLauncher(false);
   };
 
   // --- HRMS & Workforce CRUD Handlers ---
@@ -3564,6 +3578,7 @@ function CrmApp() {
 
   const handleQuickCreate = (type: 'lead' | 'opportunity') => {
     setActiveSection(type === 'lead' ? 'leads' : 'opportunities');
+    setShowLauncher(false);
     setAutoOpenCreate(type);
   };
 
@@ -3749,10 +3764,57 @@ function CrmApp() {
       count: item.count,
     }));
 
+  const moduleIconStyles: Record<AppSection, { bg: string; color: string }> = {
+    overview: { bg: 'bg-[#FECD04]', color: 'text-[#0A0A0A]' },
+    bi: { bg: 'bg-[#0A0A0A]', color: 'text-[#FECD04]' },
+    rewards: { bg: 'bg-[#FEF3C7]', color: 'text-[#92400E]' },
+    leads: { bg: 'bg-[#DBEAFE]', color: 'text-[#1E40AF]' },
+    opportunities: { bg: 'bg-[#E0F2FE]', color: 'text-[#075985]' },
+    activities: { bg: 'bg-[#DCFCE7]', color: 'text-[#166534]' },
+    clients: { bg: 'bg-[#F1F5F9]', color: 'text-[#0F172A]' },
+    tasks: { bg: 'bg-[#E0E7FF]', color: 'text-[#312E81]' },
+    projects: { bg: 'bg-[#CCFBF1]', color: 'text-[#115E59]' },
+    approvals: { bg: 'bg-[#FCE7F3]', color: 'text-[#9D174D]' },
+    discussions: { bg: 'bg-[#FFEDD5]', color: 'text-[#9A3412]' },
+    finance: { bg: 'bg-[#D1FAE5]', color: 'text-[#065F46]' },
+    notifications: { bg: 'bg-[#FEE2E2]', color: 'text-[#991B1B]' },
+    workforce: { bg: 'bg-[#E5E7EB]', color: 'text-[#111827]' },
+    profile: { bg: 'bg-[#F4F4F1]', color: 'text-[#0A0A0A]' },
+  };
+
+  const launcherDescriptions: Partial<Record<AppSection, string>> = {
+    overview: 'Your daily focus, hours & check-in',
+    ...shortcutDescriptions,
+  };
+
+  const launcherModules: LauncherModuleItem[] = navGroups.flatMap((group) =>
+    group.items.map((item) => ({
+      id: item.id,
+      label: item.label,
+      description: launcherDescriptions[item.id] || 'Open workspace module',
+      groupId: group.heading,
+      groupLabel: group.heading,
+      icon: item.icon,
+      count: item.count,
+      iconBg: moduleIconStyles[item.id]?.bg || 'bg-[#F4F4F1]',
+      iconColor: moduleIconStyles[item.id]?.color || 'text-[#0A0A0A]',
+    }))
+  );
+
   const sidebarContent = (
     <div className="flex flex-col h-full bg-black text-white">
       <div className="h-16 px-4 flex items-center justify-between border-b border-[#1F1F1F]">
-        <AksharLogo variant="dark" className="w-[144px] h-[46px]" />
+        <button
+          type="button"
+          onClick={() => {
+            setShowLauncher(true);
+            setMobileNavOpen(false);
+          }}
+          title="Back to all modules"
+          className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FECD04] rounded-md"
+        >
+          <AksharLogo variant="dark" className="w-[144px] h-[46px]" />
+        </button>
         <button
           type="button"
           onClick={toggleSidebar}
@@ -3773,6 +3835,17 @@ function CrmApp() {
       </div>
 
       <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <button
+          type="button"
+          onClick={() => {
+            setShowLauncher(true);
+            setMobileNavOpen(false);
+          }}
+          className="w-full flex items-center gap-3 px-3 py-2.5 text-sm font-semibold rounded-md bg-[#161616] border border-[#262626] text-white hover:border-[#FECD04] hover:text-[#FECD04] transition-colors whitespace-nowrap"
+        >
+          <LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>All Modules</span>
+        </button>
         {navGroups.map((group) => (
           <div key={group.heading} className="space-y-1">
             <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#666666]">
@@ -3906,6 +3979,54 @@ function CrmApp() {
 
   return (
     <div className="min-h-screen bg-[#F7F7F5] flex">
+      {showLauncher ? (
+        <div className="flex-1 min-w-0">
+          {quotaExceeded && (
+            <div
+              role="alert"
+              className="mx-auto max-w-[1200px] mt-4 px-4 sm:px-6 lg:px-10"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]">
+                <p className="leading-relaxed">
+                  <strong className="font-semibold text-[#78350F]">Daily database read limit reached:</strong>{' '}
+                  Showing cached records until the free daily quota resets at midnight Pacific (1:30 PM IST).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setQuotaExceeded(false)}
+                  className="shrink-0 self-start sm:self-center rounded-md border border-[#F59E0B]/40 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#78350F] hover:bg-[#FEF3C7]"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+          <ModuleLauncher
+            userName={linkedMember?.name || currentUserName}
+            userRole={linkedMember?.role || (isCrmAdmin ? 'Admin' : 'Team Member')}
+            selectedUnit={selectedUnit}
+            modules={launcherModules}
+            openShift={openShift}
+            shiftElapsedSeconds={shiftElapsedSeconds}
+            onSelectModule={(id) => {
+              setActiveSection(id as AppSection);
+              setShowLauncher(false);
+            }}
+            onOpenProfile={() => {
+              setActiveSection('profile');
+              setShowLauncher(false);
+            }}
+            onToggleShift={() =>
+              void (openShift
+                ? handleCheckOut(openShift)
+                : handleCheckIn(linkedMember?.workMode || 'office'))
+            }
+            onSignOut={() => void handleLogout()}
+            onChangeUnit={(unit) => setSelectedUnit(unit)}
+          />
+        </div>
+      ) : (
+        <>
       {/* Desktop Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 bg-black h-screen sticky top-0 transition-[width] duration-200 overflow-hidden ${
@@ -3956,8 +4077,25 @@ function CrmApp() {
               )}
             </button>
             <AksharLogo variant="mark-light" className="lg:hidden w-6 h-6" />
+            <button
+              type="button"
+              onClick={() => setShowLauncher(true)}
+              aria-label="Back to all modules"
+              title="Back to all modules"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] hover:border-[#0A0A0A] hover:bg-white rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Apps</span>
+            </button>
             <p className="text-sm text-[#666666] truncate">
-              <span className="hidden sm:inline">Akshar Digital / </span>
+              <button
+                type="button"
+                onClick={() => setShowLauncher(true)}
+                className="hidden sm:inline hover:text-[#0A0A0A] transition-colors"
+              >
+                All Modules
+              </button>
+              <span className="hidden sm:inline"> / </span>
               <span className="font-semibold text-[#0A0A0A]">{t(SECTION_TITLE_KEYS[resolvedActiveSection])}</span>
             </p>
           </div>
@@ -4488,6 +4626,8 @@ function CrmApp() {
           )}
         </main>
       </div>
+        </>
+      )}
 
       {/* Confirmation Modal */}
       <ConfirmModal
