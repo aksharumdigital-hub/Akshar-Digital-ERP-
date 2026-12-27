@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { AksharLogo } from './AksharLogo';
+import { AksharCoreScene } from './three/AksharCoreScene';
+import { useInteractiveFx } from './InteractiveFxProvider';
 import { LanguageSelector, useLanguage } from '../lib/i18n';
 
 interface SignedOutLandingProps {
@@ -23,6 +25,7 @@ export function SignedOutLanding({
   onClearNotices,
 }: SignedOutLandingProps) {
   const { t } = useLanguage();
+  const { soundEnabled, toggleSound, playSound } = useInteractiveFx();
   const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -32,6 +35,7 @@ export function SignedOutLanding({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const switchMode = (next: 'signin' | 'signup' | 'reset') => {
+    playSound('tab');
     setMode(next);
     setLocalError(null);
     onClearNotices();
@@ -44,264 +48,335 @@ export function SignedOutLanding({
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      playSound('error');
       setLocalError('Please enter a valid email address.');
       return;
     }
 
     if (mode === 'reset') {
+      playSound('click');
       await onResetPassword(cleanEmail);
       return;
     }
 
     if (password.length < 6) {
+      playSound('error');
       setLocalError('Password must be at least 6 characters long.');
       return;
     }
 
     if (mode === 'signup') {
       if (!fullName.trim()) {
+        playSound('error');
         setLocalError('Please enter your full name.');
         return;
       }
       if (password !== confirmPassword) {
+        playSound('error');
         setLocalError('Passwords do not match.');
         return;
       }
+      playSound('success');
       await onSignUp(fullName.trim(), cleanEmail, password);
       return;
     }
 
+    playSound('click');
     await onSignIn(cleanEmail, password);
   };
 
   const errorMessage = localError || notice;
 
   return (
-    <div className="min-h-screen bg-[#F7F7F5] text-[#0A0A0A] flex flex-col items-center justify-center px-5 py-10">
-      <main className="w-full max-w-[420px]">
-        <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
-          <div className="h-1 w-full bg-[#FECD04]" aria-hidden="true" />
-          <div className="px-7 sm:px-8 pt-4 pb-8">
-            <div className="flex justify-end mb-2">
-              <LanguageSelector compact />
+    <div className="relative min-h-screen bg-[#0D0D0F] text-white flex flex-col lg:flex-row items-center justify-center overflow-hidden">
+      {/* Full-bleed Three.js Akshar Core 3D studio scene */}
+      <div className="absolute inset-0 z-0">
+        <AksharCoreScene intensity="hero" className="w-full h-full" />
+      </div>
+
+      {/* Subtle directional vignette for legibility (no backdrop-blur over WebGL) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[1]"
+        style={{
+          background:
+            'linear-gradient(105deg, rgba(10,10,12,0.72) 0%, rgba(10,10,12,0.22) 48%, rgba(10,10,12,0.72) 100%)',
+        }}
+      />
+
+      {/* Top utility controls */}
+      <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-20 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={toggleSound}
+          aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+          title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+          className="inline-flex items-center justify-center w-9 h-9 rounded-md bg-[#161618] border border-[#2D2D32] text-[#E5E5E2] hover:text-[#FECD04] hover:border-[#FECD04]/60 transition-colors"
+        >
+          {soundEnabled ? (
+            <Volume2 className="w-4 h-4 fx-icon-anim" aria-hidden="true" />
+          ) : (
+            <VolumeX className="w-4 h-4" aria-hidden="true" />
+          )}
+        </button>
+        <div className="bg-white rounded-md">
+          <LanguageSelector compact />
+        </div>
+      </div>
+
+      {/* Split Editorial Showcase + Crisp Auth Card */}
+      <div className="relative z-10 w-full max-w-[1160px] mx-auto px-5 sm:px-8 py-16 lg:py-10 flex flex-col lg:flex-row items-center justify-between gap-10 lg:gap-14">
+        {/* Left: Akshar Group Narrative */}
+        <section className="max-w-lg text-center lg:text-left space-y-5 [text-shadow:0_2px_14px_rgba(0,0,0,0.85)]">
+          <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.2em] text-[#FECD04]">
+            <Sparkles className="w-3.5 h-3.5 fx-icon-anim" aria-hidden="true" />
+            <span>Akshar Group of Companies</span>
+          </div>
+
+          <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-white leading-[1.08] text-balance">
+            Unified Operations, Sales &amp; Field Command.
+          </h1>
+
+          <p className="text-sm sm:text-base text-[#E4E4E7] leading-relaxed">
+            Run CRM pipelines, tour planning, client visits, SLA &amp; AMC service desks, orders, inventory, finance, HRMS, and team XP missions from one connected 3D workspace.
+          </p>
+
+          <div className="pt-2 grid grid-cols-3 gap-4 border-t border-white/25 max-w-md mx-auto lg:mx-0 text-left">
+            <div>
+              <p className="font-display text-lg font-semibold text-[#FECD04] tabular-nums">6</p>
+              <p className="text-[11px] font-medium text-[#E4E4E7]">Industry presets</p>
             </div>
-            <div className="flex justify-center">
-              <AksharLogo variant="light" className="w-[172px] h-[56px]" />
+            <div>
+              <p className="font-display text-lg font-semibold text-white tabular-nums">17</p>
+              <p className="text-[11px] font-medium text-[#E4E4E7]">Connected modules</p>
             </div>
-
-            {mode !== 'reset' && (
-              <div
-                role="tablist"
-                aria-label="Account access"
-                className="mt-6 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-md"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'signin'}
-                  onClick={() => switchMode('signin')}
-                  className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
-                    mode === 'signin'
-                      ? 'bg-[#0A0A0A] text-white'
-                      : 'text-[#525252] hover:text-[#0A0A0A]'
-                  }`}
-                >
-                  {t('action.signIn')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'signup'}
-                  onClick={() => switchMode('signup')}
-                  className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
-                    mode === 'signup'
-                      ? 'bg-[#0A0A0A] text-white'
-                      : 'text-[#525252] hover:text-[#0A0A0A]'
-                  }`}
-                >
-                  {t('action.createAccount')}
-                </button>
-              </div>
-            )}
-
-            <div className="mt-6 text-center">
-              <h1 className="font-display text-xl font-semibold tracking-tight text-[#0A0A0A]">
-                {mode === 'signin'
-                  ? 'Welcome back'
-                  : mode === 'signup'
-                  ? 'Create your account'
-                  : 'Reset password'}
-              </h1>
-              <p className="mt-1 text-sm text-[#525252] leading-relaxed">
-                {mode === 'signin'
-                  ? 'Sign in to access Akshar Digital CRM.'
-                  : mode === 'signup'
-                  ? 'Set up your account to manage leads and opportunities.'
-                  : 'Enter your email and we will send a reset link.'}
-              </p>
+            <div>
+              <p className="font-display text-lg font-semibold text-white tabular-nums">3D</p>
+              <p className="text-[11px] font-medium text-[#E4E4E7]">Command hub</p>
             </div>
+          </div>
+        </section>
 
-            <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
-              {mode === 'signup' && (
-                <div>
-                  <label
-                    htmlFor="auth-fullname"
-                    className="block text-xs font-medium text-[#525252] mb-1.5"
-                  >
-                    {t('auth.fullName')}
-                  </label>
-                  <input
-                    id="auth-fullname"
-                    type="text"
-                    autoComplete="name"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Your name"
-                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="auth-email"
-                  className="block text-xs font-medium text-[#525252] mb-1.5"
-                >
-                  {t('auth.email')}
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@company.com"
-                  className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
-                />
+        {/* Right: Crisp Solid Auth Card (no backdrop-filter) */}
+        <main className="w-full max-w-[420px] shrink-0">
+          <div className="bg-white text-[#0A0A0A] border border-[#E5E5E2] rounded-xl overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
+            <div className="h-1.5 w-full bg-[#FECD04]" aria-hidden="true" />
+            <div className="px-7 sm:px-8 pt-6 pb-8">
+              <div className="flex justify-center">
+                <AksharLogo variant="light" className="w-[172px] h-[56px]" />
               </div>
 
               {mode !== 'reset' && (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label
-                      htmlFor="auth-password"
-                      className="block text-xs font-medium text-[#525252]"
-                    >
-                      {t('auth.password')}
-                    </label>
-                    {mode === 'signin' && (
-                      <button
-                        type="button"
-                        onClick={() => switchMode('reset')}
-                        className="text-xs font-medium text-[#525252] hover:text-[#0A0A0A] underline underline-offset-2"
-                      >
-                        {t('auth.forgot')}
-                      </button>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <input
-                      id="auth-password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'signup' ? 'Minimum 6 characters' : 'Enter your password'}
-                      className="w-full pl-3 pr-10 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#666666] hover:text-[#0A0A0A] rounded"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                <div
+                  role="tablist"
+                  aria-label="Account access"
+                  className="mt-6 grid grid-cols-2 gap-1 p-1 bg-[#F2F2EE] rounded-md"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'signin'}
+                    onClick={() => switchMode('signin')}
+                    className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
+                      mode === 'signin'
+                        ? 'bg-[#0A0A0A] text-[#FECD04]'
+                        : 'text-[#525252] hover:text-[#0A0A0A]'
+                    }`}
+                  >
+                    {t('action.signIn')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'signup'}
+                    onClick={() => switchMode('signup')}
+                    className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
+                      mode === 'signup'
+                        ? 'bg-[#0A0A0A] text-[#FECD04]'
+                        : 'text-[#525252] hover:text-[#0A0A0A]'
+                    }`}
+                  >
+                    {t('action.createAccount')}
+                  </button>
                 </div>
               )}
 
-              {mode === 'signup' && (
+              <div className="mt-6 text-center">
+                <h2 className="font-display text-xl font-semibold tracking-tight text-[#0A0A0A]">
+                  {mode === 'signin'
+                    ? 'Welcome back'
+                    : mode === 'signup'
+                    ? 'Create your account'
+                    : 'Reset password'}
+                </h2>
+                <p className="mt-1 text-sm text-[#525252] leading-relaxed">
+                  {mode === 'signin'
+                    ? 'Sign in to access Akshar Group ERP & CRM.'
+                    : mode === 'signup'
+                    ? 'Set up your account to launch your workspace.'
+                    : 'Enter your email and we will send a reset link.'}
+                </p>
+              </div>
+
+              <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
+                {mode === 'signup' && (
+                  <div>
+                    <label
+                      htmlFor="auth-fullname"
+                      className="block text-xs font-medium text-[#525252] mb-1.5"
+                    >
+                      {t('auth.fullName')}
+                    </label>
+                    <input
+                      id="auth-fullname"
+                      type="text"
+                      autoComplete="name"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Your name"
+                      className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label
-                    htmlFor="auth-confirm-password"
+                    htmlFor="auth-email"
                     className="block text-xs font-medium text-[#525252] mb-1.5"
                   >
-                    {t('auth.confirmPassword')}
+                    {t('auth.email')}
                   </label>
                   <input
-                    id="auth-confirm-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
+                    id="auth-email"
+                    type="email"
+                    autoComplete="email"
                     required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter your password"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@company.com"
                     className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
                   />
                 </div>
-              )}
 
-              {errorMessage && (
-                <p
-                  role="alert"
-                  className="text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-3 py-2 leading-relaxed"
-                >
-                  {errorMessage}
-                </p>
-              )}
+                {mode !== 'reset' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="auth-password"
+                        className="block text-xs font-medium text-[#525252]"
+                      >
+                        {t('auth.password')}
+                      </label>
+                      {mode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={() => switchMode('reset')}
+                          className="text-xs font-medium text-[#525252] hover:text-[#0A0A0A] underline underline-offset-2"
+                        >
+                          {t('auth.forgot')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="auth-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                        required
+                        minLength={6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={mode === 'signup' ? 'Minimum 6 characters' : 'Enter your password'}
+                        className="w-full pl-3 pr-10 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playSound('tab');
+                          setShowPassword((prev) => !prev);
+                        }}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#666666] hover:text-[#0A0A0A] rounded"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-              {successNotice && (
-                <p
-                  role="status"
-                  className="text-xs text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md px-3 py-2 leading-relaxed"
-                >
-                  {successNotice}
-                </p>
-              )}
+                {mode === 'signup' && (
+                  <div>
+                    <label
+                      htmlFor="auth-confirm-password"
+                      className="block text-xs font-medium text-[#525252] mb-1.5"
+                    >
+                      {t('auth.confirmPassword')}
+                    </label>
+                    <input
+                      id="auth-confirm-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your password"
+                      className="w-full px-3 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                    />
+                  </div>
+                )}
 
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] focus-visible:ring-offset-2 disabled:opacity-60"
-              >
-                {isSubmitting
-                  ? t('action.saving')
-                  : mode === 'signin'
-                  ? t('action.signIn')
-                  : mode === 'signup'
-                  ? t('action.createAccount')
-                  : 'Send reset link'}
-              </button>
+                {errorMessage && (
+                  <p
+                    role="alert"
+                    className="text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-3 py-2 leading-relaxed"
+                  >
+                    {errorMessage}
+                  </p>
+                )}
 
-              {mode === 'reset' && (
+                {successNotice && (
+                  <p
+                    role="status"
+                    className="text-xs text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md px-3 py-2 leading-relaxed"
+                  >
+                    {successNotice}
+                  </p>
+                )}
+
                 <button
-                  type="button"
-                  onClick={() => switchMode('signin')}
-                  className="w-full py-2 text-xs font-medium text-[#525252] hover:text-[#0A0A0A]"
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="fx-btn-primary w-full py-2.5 px-4 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] focus-visible:ring-offset-2 disabled:opacity-60"
                 >
-                  Back to sign in
+                  {isSubmitting
+                    ? t('action.saving')
+                    : mode === 'signin'
+                    ? t('action.signIn')
+                    : mode === 'signup'
+                    ? t('action.createAccount')
+                    : 'Send reset link'}
                 </button>
-              )}
-            </form>
 
-            <p className="mt-6 pt-5 border-t border-[#ECECE8] text-center text-[11px] leading-relaxed text-[#666666]">
-              Secured with Firebase Authentication &amp; Firestore.
-            </p>
+                {mode === 'reset' && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('signin')}
+                    className="w-full py-2 text-xs font-medium text-[#525252] hover:text-[#0A0A0A]"
+                  >
+                    Back to sign in
+                  </button>
+                )}
+              </form>
+
+              <p className="mt-6 pt-5 border-t border-[#ECECE8] text-center text-[11px] leading-relaxed text-[#666666]">
+                Akshar Group of Companies · ADCA · SB · SBS
+              </p>
+            </div>
           </div>
-        </div>
-
-        <footer className="mt-6 flex items-center justify-center gap-2 text-[11px] text-[#666666]">
-          <span>Akshar Digital Creative Agency</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono">ADCA · SB · SBS</span>
-        </footer>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

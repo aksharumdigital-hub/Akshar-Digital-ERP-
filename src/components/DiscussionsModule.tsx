@@ -122,6 +122,7 @@ interface DiscussionsModuleProps {
   ) => Promise<void>;
   onMarkNotificationRead: (item: AppNotification, read: boolean) => Promise<void>;
   onMarkAllNotificationsRead: () => Promise<void>;
+  onAutoDeleteNotifications?: (items: AppNotification[]) => Promise<void>;
   onDeleteNotification: (item: AppNotification) => void;
   initialTab?: 'chats' | 'alerts';
   initialTabToken?: number;
@@ -446,6 +447,7 @@ export function DiscussionsModule({
   onSendInMail,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
+  onAutoDeleteNotifications,
   onDeleteNotification,
   initialTab,
   initialTabToken,
@@ -2003,6 +2005,7 @@ export function DiscussionsModule({
                   onSendMessage={onSendInMail}
                   onMarkRead={onMarkNotificationRead}
                   onMarkAllRead={onMarkAllNotificationsRead}
+                  onAutoDeleteItems={onAutoDeleteNotifications}
                   onDeleteNotification={onDeleteNotification}
                   onOpenLead={onOpenLead}
                 />

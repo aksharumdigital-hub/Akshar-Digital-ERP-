@@ -41,6 +41,7 @@ interface NotificationBellPopoverProps {
   unreadCount: number;
   onMarkRead: (item: AppNotification, read: boolean) => Promise<void>;
   onMarkAllRead: () => Promise<void>;
+  onAutoDeleteItems?: (items: AppNotification[]) => Promise<void>;
   onOpenLead: (leadId: string) => void;
   onOpenInbox: () => void;
 }
@@ -52,12 +53,15 @@ export function NotificationBellPopover({
   unreadCount,
   onMarkRead,
   onMarkAllRead,
+  onAutoDeleteItems,
   onOpenLead,
   onOpenInbox,
 }: NotificationBellPopoverProps) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<'all' | 'personal' | 'admin'>('all');
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const autoDeleteRef = useRef(onAutoDeleteItems);
+  autoDeleteRef.current = onAutoDeleteItems;
 
   useEffect(() => {
     if (!open) return;
@@ -90,11 +94,19 @@ export function NotificationBellPopover({
       .slice(0, 8);
   }, [notifications, isCrmAdmin, currentUserUid, filter]);
 
+  // Auto-read & permanently delete visible items shortly after viewing the popover
+  useEffect(() => {
+    if (!open || sortedItems.length === 0 || !autoDeleteRef.current) return;
+    const idsToSweep = [...sortedItems];
+    const timer = window.setTimeout(() => {
+      void autoDeleteRef.current?.(idsToSweep);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [open, sortedItems]);
+
   const handleSelectItem = async (item: AppNotification) => {
     setOpen(false);
-    if (!item.read) {
-      void onMarkRead(item, true);
-    }
+    void onMarkRead(item, true);
     if (item.linkedLeadId) {
       onOpenLead(item.linkedLeadId);
     } else {
@@ -118,7 +130,7 @@ export function NotificationBellPopover({
       >
         <Bell className="w-4 h-4" />
         {unreadCount > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 flex items-center justify-center text-[10px] font-bold bg-[#FECD04] text-[#0A0A0A] rounded-full">
+          <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 flex items-center justify-center text-[10px] font-bold bg-[#FECD04] text-[#0A0A0A] rounded-full tabular-nums">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
@@ -135,23 +147,26 @@ export function NotificationBellPopover({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Bell className="w-3.5 h-3.5 text-[#FECD04] shrink-0" />
-                <span className="text-xs font-semibold tracking-tight">Notifications</span>
+                <span className="text-xs font-semibold tracking-tight">Alerts &amp; Notifications</span>
                 {unreadCount > 0 && (
-                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#FECD04] text-[#0A0A0A]">
-                    {unreadCount} new
+                  <span className="text-[10px] font-mono font-semibold text-[#FECD04] tabular-nums">
+                    · {unreadCount}
                   </span>
                 )}
               </div>
+              <p className="text-[10px] text-[#A3A3A3] mt-0.5">
+                Auto-reads &amp; deletes permanently once viewed
+              </p>
             </div>
             <div className="flex items-center gap-1">
-              {unreadCount > 0 && (
+              {sortedItems.length > 0 && (
                 <button
                   type="button"
                   onClick={() => void onMarkAllRead()}
-                  className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#FECD04] hover:bg-white/10 rounded transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#FECD04] hover:bg-white/10 rounded transition-colors whitespace-nowrap"
                 >
                   <CheckCheck className="w-3 h-3" />
-                  Mark read
+                  Clear all
                 </button>
               )}
               <button
@@ -191,11 +206,11 @@ export function NotificationBellPopover({
           {/* List */}
           <div className="max-h-[360px] overflow-y-auto divide-y divide-[#E5E5E2]">
             {sortedItems.length === 0 ? (
-              <div className="px-4 py-8 text-center">
-                <Bell className="w-6 h-6 text-[#A3A3A3] mx-auto mb-2" />
-                <p className="text-xs font-medium text-[#0A0A0A]">All caught up</p>
+              <div className="px-4 py-10 text-center">
+                <Bell className="w-5 h-5 text-[#A3A3A3] mx-auto mb-2" />
+                <p className="text-xs font-medium text-[#0A0A0A]">Zero pending alerts</p>
                 <p className="text-[11px] text-[#666666] mt-0.5">
-                  No notifications in this view right now.
+                  Read alerts are removed permanently to keep your workspace clean.
                 </p>
               </div>
             ) : (
@@ -207,9 +222,7 @@ export function NotificationBellPopover({
                     key={item.id}
                     type="button"
                     onClick={() => void handleSelectItem(item)}
-                    className={`w-full text-left px-4 py-3 flex items-start gap-3 hover:bg-[#F7F7F5] transition-colors ${
-                      !item.read ? 'bg-[#FFFDF2]' : 'bg-white'
-                    }`}
+                    className="w-full text-left px-4 py-3 flex items-start gap-3 hover:bg-[#F7F7F5] bg-white transition-colors"
                   >
                     <div
                       className={`w-7 h-7 rounded-md shrink-0 flex items-center justify-center mt-0.5 ${
@@ -229,11 +242,11 @@ export function NotificationBellPopover({
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#666666] truncate">
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-[#666666]">
+                        <span className="font-mono uppercase tracking-wider truncate">
                           {CATEGORY_LABELS[item.category] || 'Alert'}
                         </span>
-                        <span className="text-[10px] text-[#666666] shrink-0 tabular-nums">
+                        <span className="shrink-0 tabular-nums">
                           {formatShortTime(item.createdAt)}
                         </span>
                       </div>
@@ -244,12 +257,6 @@ export function NotificationBellPopover({
                         {item.body}
                       </p>
                     </div>
-                    {!item.read && (
-                      <span
-                        aria-label="Unread"
-                        className="w-2 h-2 rounded-full bg-[#FECD04] border border-[#0A0A0A]/20 shrink-0 mt-1.5"
-                      />
-                    )}
                   </button>
                 );
               })
@@ -265,7 +272,7 @@ export function NotificationBellPopover({
             }}
             className="w-full px-4 py-2.5 bg-[#F7F7F5] hover:bg-[#EFEFEB] border-t border-[#E5E5E2] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#0A0A0A] transition-colors"
           >
-            View all in Discussions
+            Open Discussions &amp; Alerts
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>

@@ -19,18 +19,26 @@ import {
   formatCurrency,
   formatHoursCompact,
 } from '../lib/domain';
+import { calculateOperationsBiStats } from '../lib/effezientOps';
 import type {
+  AmcContract,
   AttendanceRecord,
   BusinessUnit,
+  EquipmentAsset,
+  FieldVisit,
+  InventoryItem,
   Lead,
   LeadActivityItem,
   LeaveRequest,
   PayrollRecord,
+  SalesOrder,
+  ServiceTicket,
   TeamMember,
   TimesheetEntry,
+  TourPlan,
 } from '../types/crm';
 
-type BiTab = 'sales' | 'activity' | 'hrms';
+type BiTab = 'sales' | 'activity' | 'hrms' | 'operations';
 
 interface BiDashboardsModuleProps {
   leads: Lead[];
@@ -42,6 +50,13 @@ interface BiDashboardsModuleProps {
   members: TeamMember[];
   selectedUnit: 'ALL' | BusinessUnit;
   onExportCsv: () => void;
+  fieldVisits?: FieldVisit[];
+  tourPlans?: TourPlan[];
+  serviceTickets?: ServiceTicket[];
+  amcContracts?: AmcContract[];
+  equipmentAssets?: EquipmentAsset[];
+  salesOrders?: SalesOrder[];
+  inventoryItems?: InventoryItem[];
 }
 
 const CHART_COLORS = ['#FECD04', '#0A0A0A', '#525866', '#15803D', '#0369A1', '#B45309', '#DC2626'];
@@ -56,8 +71,29 @@ export function BiDashboardsModule({
   members,
   selectedUnit,
   onExportCsv,
+  fieldVisits = [],
+  tourPlans = [],
+  serviceTickets = [],
+  amcContracts = [],
+  equipmentAssets = [],
+  salesOrders = [],
+  inventoryItems = [],
 }: BiDashboardsModuleProps) {
   const [tab, setTab] = useState<BiTab>('sales');
+
+  const opsStats = useMemo(
+    () =>
+      calculateOperationsBiStats({
+        fieldVisits,
+        tourPlans,
+        serviceTickets,
+        amcContracts,
+        equipmentAssets,
+        salesOrders,
+        inventoryItems,
+      }),
+    [fieldVisits, tourPlans, serviceTickets, amcContracts, equipmentAssets, salesOrders, inventoryItems]
+  );
 
   const stats = useMemo(
     () =>
@@ -97,6 +133,7 @@ export function BiDashboardsModule({
     { id: 'sales', label: 'Sales & Funnel' },
     { id: 'activity', label: 'Activities & Time' },
     { id: 'hrms', label: 'Workforce & HRMS' },
+    { id: 'operations', label: 'Field, Service & Orders' },
   ];
 
   return (
@@ -713,6 +750,96 @@ export function BiDashboardsModule({
               </ResponsiveContainer>
             </div>
           </section>
+        </div>
+      )}
+
+      {tab === 'operations' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+              <p className="text-xs text-[#687080]">Field Visits Logged</p>
+              <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+                {opsStats.totalVisits}
+              </p>
+              <p className="mt-1 text-[11px] text-[#687080] tabular-nums">
+                {opsStats.totalDistanceKm} km · {opsStats.ordersFromVisits} orders taken
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+              <p className="text-xs text-[#687080]">Service SLA Compliance</p>
+              <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+                {opsStats.slaCompliancePercent}%
+              </p>
+              <p className="mt-1 text-[11px] text-[#687080] tabular-nums">
+                {opsStats.openTickets} open · {opsStats.breachedTickets} overdue
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+              <p className="text-xs text-[#687080]">Active AMC Value</p>
+              <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+                {formatCurrency(opsStats.amcAnnualValue, 'INR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#687080] tabular-nums">
+                {opsStats.activeAmcCount} contracts · {opsStats.amcRenewingSoon} due in 30d
+              </p>
+            </div>
+            <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
+              <p className="text-xs text-[#687080]">Confirmed Order Value</p>
+              <p className="mt-1 font-mono text-2xl font-semibold text-[#15803D] tabular-nums">
+                {formatCurrency(opsStats.confirmedOrderValue, 'INR')}
+              </p>
+              <p className="mt-1 text-[11px] text-[#687080] tabular-nums">
+                {opsStats.lowStockSkus + opsStats.outOfStockSkus} SKUs need reorder
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <section className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">Order Book by Status</h2>
+              <p className="text-xs text-[#687080] mt-0.5">Total order value (INR ₹) across B2B pipeline</p>
+              {opsStats.orderStatusBreakdown.length === 0 ? (
+                <p className="py-12 text-center text-xs text-[#687080]">No sales orders recorded yet.</p>
+              ) : (
+                <div className="mt-4 h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={opsStats.orderStatusBreakdown}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#ECECE8" />
+                      <XAxis dataKey="status" tick={{ fill: '#525866', fontSize: 12 }} />
+                      <YAxis tick={{ fill: '#687080', fontSize: 11 }} width={58} />
+                      <Tooltip
+                        formatter={(val) => [formatCurrency(Number(val), 'INR'), 'Value']}
+                        contentStyle={{ borderColor: '#E5E5E2', borderRadius: 6, fontSize: 12 }}
+                      />
+                      <Bar dataKey="value" fill="#FECD04" radius={[4, 4, 0, 0]} maxBarSize={48} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </section>
+
+            <section className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+              <h2 className="text-sm font-semibold text-[#0A0A0A]">Industry Sector Activity</h2>
+              <p className="text-xs text-[#687080] mt-0.5">Service tickets &amp; catalog SKUs across verticals</p>
+              {opsStats.sectorBreakdown.length === 0 ? (
+                <p className="py-12 text-center text-xs text-[#687080]">No sector data logged yet.</p>
+              ) : (
+                <div className="mt-4 h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={opsStats.sectorBreakdown}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#ECECE8" />
+                      <XAxis dataKey="label" tick={{ fill: '#525866', fontSize: 11 }} />
+                      <YAxis tick={{ fill: '#687080', fontSize: 11 }} width={36} allowDecimals={false} />
+                      <Tooltip contentStyle={{ borderColor: '#E5E5E2', borderRadius: 6, fontSize: 12 }} />
+                      <Legend wrapperStyle={{ fontSize: 12 }} />
+                      <Bar dataKey="tickets" name="Service Tickets" fill="#0A0A0A" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="skus" name="Inventory SKUs" fill="#FECD04" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </section>
+          </div>
         </div>
       )}
     </div>

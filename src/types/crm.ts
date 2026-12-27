@@ -34,6 +34,22 @@ export type LeadActivityKey =
   | 'onboarding_formalities'
   | 'invoice_payment';
 
+export type LeadTagColor =
+  | 'amber'
+  | 'blue'
+  | 'emerald'
+  | 'rose'
+  | 'violet'
+  | 'cyan'
+  | 'orange'
+  | 'slate';
+
+export interface LeadTag {
+  id: string;
+  label: string;
+  color: LeadTagColor;
+}
+
 export interface Lead {
   id: string;
   title: string;
@@ -63,6 +79,7 @@ export interface Lead {
   convertedAt?: string;
   activities?: Partial<Record<LeadActivityKey, LeadActivityStatus>>;
   activityDates?: Partial<Record<LeadActivityKey, string>>;
+  tags?: LeadTag[];
   notes: string;
   ownerId: string;
   createdAt?: unknown;
@@ -840,4 +857,166 @@ export interface WorkActivityRecord {
   ownerId: string;
   updatedAt?: unknown;
 }
+
+// --- Effezient Operations Suite: Field Sales, Service/SLA, AMC, Equipment & Inventory ---
+
+export type IndustrySectorId =
+  | 'medical_diagnostics'
+  | 'industrial_manufacturing'
+  | 'textile_apparel'
+  | 'distribution_wholesale'
+  | 'solar_renewable'
+  | 'lab_scientific';
+
+export type TourPlanStatus = 'planned' | 'active' | 'completed' | 'cancelled';
+
+export interface TourPlan {
+  id: string;
+  title: string;
+  date: string;
+  territory: string;
+  repUid: string;
+  repName: string;
+  targetVisits: number;
+  completedVisits: number;
+  estimatedKm: number;
+  status: TourPlanStatus;
+  businessUnit: BusinessUnit;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type FieldVisitOutcome =
+  | 'interested'
+  | 'demo_done'
+  | 'order_taken'
+  | 'follow_up'
+  | 'service_completed'
+  | 'no_response';
+
+export interface FieldVisit {
+  id: string;
+  tourPlanId: string;
+  leadId: string;
+  clientId: string;
+  clientName: string;
+  locationLabel: string;
+  latitude: number | null;
+  longitude: number | null;
+  visitDate: string;
+  checkInTime: string;
+  checkOutTime: string;
+  distanceKm: number;
+  ratePerKm: number;
+  travelAllowance: number;
+  expenseClaimed: boolean;
+  outcome: FieldVisitOutcome;
+  repUid: string;
+  repName: string;
+  businessUnit: BusinessUnit;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ServiceTicketPriority = 'low' | 'medium' | 'high' | 'critical';
+export type ServiceTicketStatus = 'open' | 'assigned' | 'in_progress' | 'resolved' | 'closed';
+
+export interface ServiceTicket {
+  id: string;
+  ticketNumber: string;
+  title: string;
+  clientId: string;
+  clientName: string;
+  equipmentId: string;
+  equipmentName: string;
+  sector: IndustrySectorId;
+  priority: ServiceTicketPriority;
+  status: ServiceTicketStatus;
+  engineerUid: string;
+  engineerName: string;
+  slaHours: number;
+  slaDueIso: string;
+  resolvedAtIso: string;
+  visitNotes: string;
+  businessUnit: BusinessUnit;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AmcStatus = 'active' | 'due_soon' | 'expired' | 'cancelled';
+
+export interface AmcContract {
+  id: string;
+  contractNumber: string;
+  clientId: string;
+  clientName: string;
+  equipmentName: string;
+  sector: IndustrySectorId;
+  startDate: string;
+  endDate: string;
+  annualValue: number;
+  currency: CurrencyCode;
+  visitsPerYear: number;
+  visitsCompleted: number;
+  status: AmcStatus;
+  businessUnit: BusinessUnit;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type EquipmentStatus = 'active' | 'maintenance' | 'warranty_expiring' | 'retired';
+
+export interface EquipmentAsset {
+  id: string;
+  serialNumber: string;
+  name: string;
+  model: string;
+  sector: IndustrySectorId;
+  clientId: string;
+  clientName: string;
+  installDate: string;
+  warrantyUntil: string;
+  nextCalibrationDate: string;
+  status: EquipmentStatus;
+  businessUnit: BusinessUnit;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type InventoryCategory =
+  | 'equipment'
+  | 'spares'
+  | 'consumables'
+  | 'panels'
+  | 'textiles'
+  | 'services';
+
+export interface InventoryItem {
+  id: string;
+  sku: string;
+  name: string;
+  category: InventoryCategory;
+  unit: string;
+  unitPrice: number;
+  currency: CurrencyCode;
+  stockQty: number;
+  reorderLevel: number;
+  warehouseBin: string;
+  sector: IndustrySectorId;
+  businessUnit: BusinessUnit;
+  notes: string;
+  ownerId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 

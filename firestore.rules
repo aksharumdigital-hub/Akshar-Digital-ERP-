@@ -118,6 +118,30 @@ service cloud.firestore {
       ]);
     }
 
+    function isValidLeadTag(tag) {
+      return tag is map
+        && tag.keys().hasAll(['id', 'label', 'color'])
+        && tag.keys().hasOnly(['id', 'label', 'color'])
+        && tag.id is string && tag.id.size() >= 1 && tag.id.size() <= 40 && tag.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && tag.label is string && tag.label.size() >= 1 && tag.label.size() <= 28
+        && tag.color is string && tag.color in ['amber', 'blue', 'emerald', 'rose', 'violet', 'cyan', 'orange', 'slate'];
+    }
+
+    function isValidLeadTags(tags) {
+      return tags is list
+        && tags.size() <= 10
+        && (tags.size() < 1 || isValidLeadTag(tags[0]))
+        && (tags.size() < 2 || isValidLeadTag(tags[1]))
+        && (tags.size() < 3 || isValidLeadTag(tags[2]))
+        && (tags.size() < 4 || isValidLeadTag(tags[3]))
+        && (tags.size() < 5 || isValidLeadTag(tags[4]))
+        && (tags.size() < 6 || isValidLeadTag(tags[5]))
+        && (tags.size() < 7 || isValidLeadTag(tags[6]))
+        && (tags.size() < 8 || isValidLeadTag(tags[7]))
+        && (tags.size() < 9 || isValidLeadTag(tags[8]))
+        && (tags.size() < 10 || isValidLeadTag(tags[9]));
+    }
+
     function isValidLead(data) {
       return data.keys().hasAll([
           'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
@@ -130,7 +154,7 @@ service cloud.firestore {
           'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
           'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
           'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
-          'socialLn', 'convertedAt', 'activities', 'activityDates', 'notes',
+          'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes',
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
@@ -160,6 +184,7 @@ service cloud.firestore {
         && isOptionalString(data, 'convertedAt', 32)
         && (!('activities' in data) || isValidLeadActivityMap(data.activities))
         && (!('activityDates' in data) || isValidLeadActivityMap(data.activityDates))
+        && (!('tags' in data) || isValidLeadTags(data.tags))
         && data.notes is string && data.notes.size() <= 2000
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
@@ -981,6 +1006,199 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSector(val) {
+      return val is string && val in [
+        'medical_diagnostics', 'industrial_manufacturing', 'textile_apparel',
+        'distribution_wholesale', 'solar_renewable', 'lab_scientific'
+      ];
+    }
+
+    function isValidTourPlan(data) {
+      return data.keys().hasAll([
+          'title', 'date', 'territory', 'repUid', 'repName', 'targetVisits',
+          'completedVisits', 'estimatedKm', 'status', 'businessUnit', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'date', 'territory', 'repUid', 'repName', 'targetVisits',
+          'completedVisits', 'estimatedKm', 'status', 'businessUnit', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.date is string && data.date.size() <= 32
+        && data.territory is string && data.territory.size() <= 100
+        && isOptionalId(data.repUid)
+        && data.repName is string && data.repName.size() <= 100
+        && data.targetVisits is number && data.targetVisits >= 0 && data.targetVisits <= 500
+        && data.completedVisits is number && data.completedVisits >= 0 && data.completedVisits <= 500
+        && data.estimatedKm is number && data.estimatedKm >= 0 && data.estimatedKm <= 5000
+        && data.status is string && data.status in ['planned', 'active', 'completed', 'cancelled']
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.notes is string && data.notes.size() <= 1000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFieldVisit(data) {
+      return data.keys().hasAll([
+          'tourPlanId', 'leadId', 'clientId', 'clientName', 'locationLabel',
+          'visitDate', 'checkInTime', 'checkOutTime', 'distanceKm', 'ratePerKm',
+          'travelAllowance', 'expenseClaimed', 'outcome', 'repUid', 'repName',
+          'businessUnit', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tourPlanId', 'leadId', 'clientId', 'clientName', 'locationLabel',
+          'latitude', 'longitude', 'visitDate', 'checkInTime', 'checkOutTime',
+          'distanceKm', 'ratePerKm', 'travelAllowance', 'expenseClaimed', 'outcome',
+          'repUid', 'repName', 'businessUnit', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isOptionalId(data.tourPlanId)
+        && isOptionalId(data.leadId)
+        && isOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.locationLabel is string && data.locationLabel.size() <= 180
+        && (!('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.visitDate is string && data.visitDate.size() <= 32
+        && data.checkInTime is string && data.checkInTime.size() <= 16
+        && data.checkOutTime is string && data.checkOutTime.size() <= 16
+        && data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 5000
+        && data.ratePerKm is number && data.ratePerKm >= 0 && data.ratePerKm <= 500
+        && data.travelAllowance is number && data.travelAllowance >= 0 && data.travelAllowance <= 2500000
+        && data.expenseClaimed is bool
+        && data.outcome is string && data.outcome in ['interested', 'demo_done', 'order_taken', 'follow_up', 'service_completed', 'no_response']
+        && isOptionalId(data.repUid)
+        && data.repName is string && data.repName.size() <= 100
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.notes is string && data.notes.size() <= 1200
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidServiceTicket(data) {
+      return data.keys().hasAll([
+          'ticketNumber', 'title', 'clientId', 'clientName', 'equipmentId',
+          'equipmentName', 'sector', 'priority', 'status', 'engineerUid',
+          'engineerName', 'slaHours', 'slaDueIso', 'resolvedAtIso', 'visitNotes',
+          'businessUnit', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ticketNumber', 'title', 'clientId', 'clientName', 'equipmentId',
+          'equipmentName', 'sector', 'priority', 'status', 'engineerUid',
+          'engineerName', 'slaHours', 'slaDueIso', 'resolvedAtIso', 'visitNotes',
+          'businessUnit', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.ticketNumber is string && data.ticketNumber.size() >= 1 && data.ticketNumber.size() <= 40
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && isOptionalId(data.equipmentId)
+        && data.equipmentName is string && data.equipmentName.size() <= 120
+        && isValidSector(data.sector)
+        && data.priority is string && data.priority in ['low', 'medium', 'high', 'critical']
+        && data.status is string && data.status in ['open', 'assigned', 'in_progress', 'resolved', 'closed']
+        && isOptionalId(data.engineerUid)
+        && data.engineerName is string && data.engineerName.size() <= 100
+        && data.slaHours is number && data.slaHours >= 1 && data.slaHours <= 720
+        && data.slaDueIso is string && data.slaDueIso.size() <= 40
+        && data.resolvedAtIso is string && data.resolvedAtIso.size() <= 40
+        && data.visitNotes is string && data.visitNotes.size() <= 1200
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAmcContract(data) {
+      return data.keys().hasAll([
+          'contractNumber', 'clientId', 'clientName', 'equipmentName', 'sector',
+          'startDate', 'endDate', 'annualValue', 'currency', 'visitsPerYear',
+          'visitsCompleted', 'status', 'businessUnit', 'notes', 'ownerId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'contractNumber', 'clientId', 'clientName', 'equipmentName', 'sector',
+          'startDate', 'endDate', 'annualValue', 'currency', 'visitsPerYear',
+          'visitsCompleted', 'status', 'businessUnit', 'notes', 'ownerId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.contractNumber is string && data.contractNumber.size() >= 1 && data.contractNumber.size() <= 40
+        && isOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.equipmentName is string && data.equipmentName.size() <= 120
+        && isValidSector(data.sector)
+        && data.startDate is string && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() <= 32
+        && data.annualValue is number && data.annualValue >= 0 && data.annualValue <= 1000000000
+        && data.currency is string && data.currency in ['USD', 'INR', 'EUR', 'GBP']
+        && data.visitsPerYear is number && data.visitsPerYear >= 0 && data.visitsPerYear <= 365
+        && data.visitsCompleted is number && data.visitsCompleted >= 0 && data.visitsCompleted <= 365
+        && data.status is string && data.status in ['active', 'due_soon', 'expired', 'cancelled']
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.notes is string && data.notes.size() <= 1000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEquipmentAsset(data) {
+      return data.keys().hasAll([
+          'serialNumber', 'name', 'model', 'sector', 'clientId', 'clientName',
+          'installDate', 'warrantyUntil', 'nextCalibrationDate', 'status',
+          'businessUnit', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'serialNumber', 'name', 'model', 'sector', 'clientId', 'clientName',
+          'installDate', 'warrantyUntil', 'nextCalibrationDate', 'status',
+          'businessUnit', 'notes', 'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.serialNumber is string && data.serialNumber.size() >= 1 && data.serialNumber.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.model is string && data.model.size() <= 100
+        && isValidSector(data.sector)
+        && isOptionalId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.installDate is string && data.installDate.size() <= 32
+        && data.warrantyUntil is string && data.warrantyUntil.size() <= 32
+        && data.nextCalibrationDate is string && data.nextCalibrationDate.size() <= 32
+        && data.status is string && data.status in ['active', 'maintenance', 'warranty_expiring', 'retired']
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.notes is string && data.notes.size() <= 1000
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll([
+          'sku', 'name', 'category', 'unit', 'unitPrice', 'currency', 'stockQty',
+          'reorderLevel', 'warehouseBin', 'sector', 'businessUnit', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sku', 'name', 'category', 'unit', 'unitPrice', 'currency', 'stockQty',
+          'reorderLevel', 'warehouseBin', 'sector', 'businessUnit', 'notes',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.category is string && data.category in ['equipment', 'spares', 'consumables', 'panels', 'textiles', 'services']
+        && data.unit is string && data.unit.size() <= 24
+        && data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000000
+        && data.currency is string && data.currency in ['USD', 'INR', 'EUR', 'GBP']
+        && data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 10000000
+        && data.reorderLevel is number && data.reorderLevel >= 0 && data.reorderLevel <= 10000000
+        && data.warehouseBin is string && data.warehouseBin.size() <= 40
+        && isValidSector(data.sector)
+        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
+        && data.notes is string && data.notes.size() <= 800
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /leads/{leadId} {
@@ -1014,6 +1232,7 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'probability', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['activities', 'activityDates', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['tags', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'convertedAt', 'stage', 'probability', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
@@ -1021,7 +1240,7 @@ service cloud.firestore {
             'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
             'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
             'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
-            'socialLn', 'convertedAt', 'activities', 'activityDates', 'notes', 'updatedAt'
+            'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes', 'updatedAt'
           ])
         );
       allow delete: if isVerified() && isValidId(leadId) && (
@@ -1913,6 +2132,162 @@ service cloud.firestore {
         userId == request.auth.uid
         || isPrimaryAdmin()
         || isWorkforceAdmin()
+      );
+    }
+
+    match /tourPlans/{planId} {
+      allow get: if isVerified() && isValidId(planId) && (
+        existing().ownerId == request.auth.uid || existing().repUid == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.repUid == request.auth.uid || isCrmAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(planId)
+        && isValidTourPlan(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(planId)
+        && isValidTourPlan(incoming())
+        && (existing().ownerId == request.auth.uid || existing().repUid == request.auth.uid || isCrmAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedVisits', 'notes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(planId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+    }
+
+    match /fieldVisits/{visitId} {
+      allow get: if isVerified() && isValidId(visitId) && (
+        existing().ownerId == request.auth.uid || existing().repUid == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.repUid == request.auth.uid || isCrmAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(visitId)
+        && isValidFieldVisit(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(visitId)
+        && isValidFieldVisit(incoming())
+        && (existing().ownerId == request.auth.uid || existing().repUid == request.auth.uid || isCrmAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['expenseClaimed', 'checkOutTime', 'outcome', 'notes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(visitId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+    }
+
+    match /serviceTickets/{ticketId} {
+      allow get: if isVerified() && isValidId(ticketId) && (
+        existing().ownerId == request.auth.uid || existing().engineerUid == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || resource.data.engineerUid == request.auth.uid || isCrmAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(ticketId)
+        && isValidServiceTicket(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(ticketId)
+        && isValidServiceTicket(incoming())
+        && (existing().ownerId == request.auth.uid || existing().engineerUid == request.auth.uid || isCrmAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAtIso', 'engineerUid', 'engineerName', 'visitNotes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(ticketId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+    }
+
+    match /amcContracts/{contractId} {
+      allow get: if isVerified() && isValidId(contractId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(contractId)
+        && isValidAmcContract(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(contractId)
+        && isValidAmcContract(incoming())
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['visitsCompleted', 'status', 'notes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(contractId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+    }
+
+    match /equipmentAssets/{assetId} {
+      allow get: if isVerified() && isValidId(assetId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(assetId)
+        && isValidEquipmentAsset(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(assetId)
+        && isValidEquipmentAsset(incoming())
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'nextCalibrationDate', 'warrantyUntil', 'notes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(assetId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+    }
+
+    match /inventoryItems/{itemId} {
+      allow get: if isVerified() && isValidId(itemId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow list: if isVerified() && (
+        resource.data.ownerId == request.auth.uid || isCrmAdmin()
+      );
+      allow create: if isVerified()
+        && isValidId(itemId)
+        && isValidInventoryItem(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(itemId)
+        && isValidInventoryItem(incoming())
+        && (existing().ownerId == request.auth.uid || isCrmAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'unitPrice', 'reorderLevel', 'warehouseBin', 'notes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(itemId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin()
       );
     }
   }

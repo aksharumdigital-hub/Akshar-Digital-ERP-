@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { buildSafeMailtoUrl, toTimestampMs } from '../lib/domain';
+import { buildSafeMailtoUrl, canAutoDeleteNotification, toTimestampMs } from '../lib/domain';
 import { notificationInputSchema } from '../lib/validation';
 import type { AppNotification, NotificationCategory } from '../types/crm';
 
@@ -34,6 +34,7 @@ interface NotificationsModuleProps {
   ) => Promise<void>;
   onMarkRead: (item: AppNotification, read: boolean) => Promise<void>;
   onMarkAllRead: () => Promise<void>;
+  onAutoDeleteItems?: (items: AppNotification[]) => Promise<void>;
   onDeleteNotification: (item: AppNotification) => void;
   onOpenLead?: (leadId: string) => void;
 }
@@ -71,11 +72,14 @@ export function NotificationsModule({
   onSendMessage,
   onMarkRead,
   onMarkAllRead,
+  onAutoDeleteItems,
   onDeleteNotification,
   onOpenLead,
 }: NotificationsModuleProps) {
   const [tab, setTab] = useState<'alerts' | 'admin' | 'inbox' | 'sent'>(isCrmAdmin ? 'admin' : 'alerts');
   const userPickedTabRef = useRef(false);
+  const autoDeleteRef = useRef(onAutoDeleteItems);
+  autoDeleteRef.current = onAutoDeleteItems;
 
   useEffect(() => {
     if (isCrmAdmin && !userPickedTabRef.current) {
@@ -164,6 +168,24 @@ export function NotificationsModule({
   const activeList =
     tab === 'admin' ? adminFeed : tab === 'alerts' ? alerts : tab === 'inbox' ? inboxMail : sentMail;
 
+  // Automatically read & permanently delete items currently viewed (never auto-deletes Sent In-Mail)
+  useEffect(() => {
+    if (tab === 'sent' || activeList.length === 0) return;
+    const caller = { uid: currentUserUid, isCrmAdmin };
+    const eligible = activeList.filter((item) => canAutoDeleteNotification(item, caller));
+    if (eligible.length === 0) return;
+    const timer = window.setTimeout(() => {
+      if (autoDeleteRef.current) {
+        void autoDeleteRef.current(eligible);
+      } else {
+        for (const item of eligible) {
+          void onMarkRead(item, true);
+        }
+      }
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [tab, activeList, currentUserUid, isCrmAdmin, onMarkRead]);
+
   const selectedRecipient = useMemo(
     () => assignableUsers.find((u) => u.uid === recipientUid) || null,
     [assignableUsers, recipientUid]
@@ -230,7 +252,7 @@ export function NotificationsModule({
             Notifications &amp; In-Mail
           </h1>
           <p className="mt-1 text-sm text-[#687080] tabular-nums">
-            {unreadCount} unread alert{unreadCount === 1 ? '' : 's'} · Internal agency mail &amp; one-click email dispatch
+            {unreadCount} active alert{unreadCount === 1 ? '' : 's'} · Auto-read &amp; deleted permanently once viewed
           </p>
         </div>
         <div className="flex items-center gap-2 self-start md:self-auto">
@@ -241,7 +263,7 @@ export function NotificationsModule({
               className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md"
             >
               <CheckCheck className="w-4 h-4" />
-              Mark all read
+              Read &amp; clear all
             </button>
           )}
           <button
@@ -258,13 +280,13 @@ export function NotificationsModule({
         </div>
       </div>
 
-      {/* Info bar explaining zero-billing mail delivery */}
-      <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-lg px-4 py-3 text-xs text-[#525866] flex items-center gap-2.5">
-        <Mail className="w-4 h-4 text-[#0A0A0A] shrink-0" />
+      {/* Info line for auto-delete lifecycle */}
+      <p className="text-xs text-[#525866] flex items-center gap-2 border-b border-[#E5E5E2] pb-3">
+        <Mail className="w-3.5 h-3.5 text-[#0A0A0A] shrink-0" />
         <span>
-          Internal <strong>In-Mail</strong> and <strong>Notifications</strong> deliver instantly inside the app. Click the <strong>Email</strong> icon on any item to launch your mail client prefilled with the full alert (zero extra billing or SMTP keys needed).
+          Incoming alerts and In-Mail are marked read and permanently deleted 3.5 seconds after you view them. Sent In-Mail copies stay until the recipient reads them.
         </span>
-      </div>
+      </p>
 
       {/* Tabs */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -335,12 +357,12 @@ export function NotificationsModule({
           </p>
         </div>
       ) : (
-        <ul className="space-y-2.5">
+        <ul className="divide-y divide-[#E5E5E2] bg-white border border-[#E5E5E2] rounded-xl overflow-hidden">
           {activeList.map((item) => {
             const isAdminEvent = item.category === 'admin_event';
-            const canToggleRead =
-              item.recipientUid === currentUserUid || (isAdminEvent && isCrmAdmin);
-            const isIncomingUnread = !item.read && canToggleRead;
+            const canReadDelete =
+              tab !== 'sent' &&
+              canAutoDeleteNotification(item, { uid: currentUserUid, isCrmAdmin });
             const timeLabel = formatAlertTime(item.createdAt);
             const targetEmail =
               tab === 'sent'
@@ -359,36 +381,29 @@ export function NotificationsModule({
             return (
               <li
                 key={item.id}
-                className={`bg-white border rounded-lg p-4 transition-colors ${
-                  isIncomingUnread ? 'border-[#FECD04] bg-[#FFFDF4]' : 'border-[#E5E5E2]'
-                }`}
+                className="p-4 hover:bg-[#FAF9F6] transition-colors"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#687080]">
                       <span
-                        className={`text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded ${
-                          isAdminEvent
-                            ? 'bg-[#0A0A0A] text-[#FECD04]'
-                            : 'bg-[#F2F2EE] text-[#525866]'
+                        className={`font-mono font-semibold uppercase tracking-wider text-[10px] ${
+                          isAdminEvent ? 'text-[#0A0A0A]' : 'text-[#525866]'
                         }`}
                       >
                         {CATEGORY_LABELS[item.category]}
                       </span>
-                      {isIncomingUnread && (
-                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#FECD04] text-[#0A0A0A]">
-                          Unread
-                        </span>
-                      )}
-                      <span className="text-[11px] text-[#687080]">
+                      <span aria-hidden="true">·</span>
+                      <span>
                         {tab === 'sent'
-                          ? `To: ${item.recipientName || item.recipientEmail}`
-                          : `By: ${item.senderName || item.senderEmail}`}
+                          ? `To ${item.recipientName || item.recipientEmail}`
+                          : `By ${item.senderName || item.senderEmail}`}
                       </span>
                       {timeLabel && (
-                        <span className="text-[11px] font-mono text-[#8A92A0] tabular-nums">
-                          {timeLabel}
-                        </span>
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[#8A92A0] tabular-nums">{timeLabel}</span>
+                        </>
                       )}
                     </div>
                     <h2 className="text-sm font-semibold text-[#0A0A0A]">{item.title}</h2>
@@ -401,10 +416,13 @@ export function NotificationsModule({
                     {item.linkedLeadId && onOpenLead && (
                       <button
                         type="button"
-                        onClick={() => onOpenLead(item.linkedLeadId)}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded hover:bg-[#ECECE8]"
+                        onClick={() => {
+                          if (canReadDelete) void onMarkRead(item, true);
+                          onOpenLead(item.linkedLeadId);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded-md hover:bg-[#ECECE8]"
                       >
-                        Lead
+                        Open
                         <ExternalLink className="w-3 h-3" />
                       </button>
                     )}
@@ -412,18 +430,19 @@ export function NotificationsModule({
                       <a
                         href={mailtoUrl}
                         title="Send via Email client"
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] rounded hover:bg-[#F7F7F5]"
+                        aria-label="Send via Email client"
+                        className="p-1.5 text-[#525866] hover:text-[#0A0A0A] rounded-md border border-[#E5E5E2] hover:bg-white"
                       >
                         <Mail className="w-3.5 h-3.5" />
-                        Email
                       </a>
                     )}
-                    {canToggleRead && (
+                    {canReadDelete && (
                       <button
                         type="button"
-                        onClick={() => void onMarkRead(item, !item.read)}
-                        title={item.read ? 'Mark unread' : 'Mark read'}
-                        className="p-1.5 text-[#525866] hover:text-[#0A0A0A] rounded border border-[#E5E5E2]"
+                        onClick={() => void onMarkRead(item, true)}
+                        title="Mark read & delete permanently"
+                        aria-label={`Mark read and delete ${item.title}`}
+                        className="p-1.5 text-[#0A0A0A] hover:bg-[#FECD04]/30 rounded-md border border-[#E5E5E2]"
                       >
                         <Check className="w-3.5 h-3.5" />
                       </button>
@@ -432,7 +451,7 @@ export function NotificationsModule({
                       type="button"
                       onClick={() => onDeleteNotification(item)}
                       aria-label={`Delete notification ${item.title}`}
-                      className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
+                      className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded-md"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

@@ -21,11 +21,24 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+function hasValidFirebaseConfig(): boolean {
+  const projectId = firebaseConfig?.projectId?.trim();
+  const databaseId = firebaseConfig?.firestoreDatabaseId?.trim();
+  const apiKey = firebaseConfig?.apiKey?.trim();
+  return Boolean(
+    projectId &&
+      projectId !== 'remixed-project-id' &&
+      databaseId &&
+      apiKey
+  );
+}
+
 function createOptimizedFirestore(): Firestore {
   try {
     return initializeFirestore(
       app,
       {
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -115,19 +128,66 @@ export function formatAuthError(error: unknown): string {
 
 // Startup Firestore connectivity check (non-blocking, max once per tab session)
 export async function testConnection(): Promise<void> {
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage.getItem('akshar_fs_connected') === '1') {
-      return;
-    }
-    await getDocFromServer(doc(db, 'test', 'connection'));
+  if (!hasValidFirebaseConfig()) {
+    console.error('Please check your Firebase configuration.');
+    return;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  if (typeof window !== 'undefined' && window.sessionStorage.getItem('akshar_fs_connected') === '1') {
+    return;
+  }
+
+  const markConnected = () => {
     try {
       window.sessionStorage.setItem('akshar_fs_connected', '1');
     } catch {
       // Ignore storage access errors
     }
+  };
+
+  const probe = async () => {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    markConnected();
+  };
+
+  try {
+    await probe();
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    const message = error instanceof Error ? error.message : String(error);
+
+    // A permission-denied or not-found response confirms the Firestore server responded.
+    if (code === 'permission-denied' || code === 'not-found') {
+      markConnected();
+      return;
+    }
+
+    if (message.includes('the client is offline') || code === 'unavailable') {
+      // Retry once after a short delay for transient network/iframe proxy blips.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        await probe();
+      } catch (retryError) {
+        const retryCode =
+          typeof retryError === 'object' && retryError !== null && 'code' in retryError
+            ? String((retryError as { code?: unknown }).code)
+            : '';
+        if (retryCode === 'permission-denied' || retryCode === 'not-found') {
+          markConnected();
+          return;
+        }
+        const retryMessage = retryError instanceof Error ? retryError.message : String(retryError);
+        if (retryMessage.includes('the client is offline') || retryCode === 'unavailable') {
+          console.warn(
+            'Firestore backend is temporarily unreachable; continuing with local cache until connection resumes.'
+          );
+        }
+      }
     }
   }
 }

@@ -739,6 +739,36 @@ export async function moveLeadStage(
   });
 }
 
+export async function batchMoveLeadsStage(
+  updates: {
+    id: string;
+    stage: LeadStage;
+    repairFields?: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>;
+  }[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  try {
+    for (const chunk of chunkArray(updates, 400)) {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const clean = sanitizeLeadUpdatePayload({
+          ...(item.repairFields ?? {}),
+          stage: item.stage,
+          probability: getDefaultProbabilityForStage(item.stage),
+        });
+        if (Object.keys(clean).length === 0) continue;
+        batch.update(doc(db, 'leads', item.id), {
+          ...clean,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'leads');
+  }
+}
+
 export async function deleteLead(leadId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'leads', leadId));
@@ -779,6 +809,26 @@ export async function updateLeadActivity(
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `leadActivities/${activityId}`);
+  }
+}
+
+export async function batchUpdateLeadActivitiesStatus(
+  updates: { id: string; status: LeadActivityItem['status'] }[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  try {
+    for (const chunk of chunkArray(updates, 400)) {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.update(doc(db, 'leadActivities', item.id), {
+          status: item.status,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'leadActivities');
   }
 }
 
@@ -868,6 +918,22 @@ export async function deleteNotification(notificationId: string): Promise<void> 
     await deleteDoc(doc(db, 'notifications', notificationId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `notifications/${notificationId}`);
+  }
+}
+
+export async function deleteNotificationsBatch(notificationIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(notificationIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  try {
+    for (const chunk of chunkArray(uniqueIds, 400)) {
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'notifications', id));
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'notifications');
   }
 }
 
@@ -1666,6 +1732,31 @@ export async function updateTask(
 
 export async function updateTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
   await updateTask(taskId, { status });
+}
+
+export async function batchUpdateTasks(
+  updates: {
+    id: string;
+    data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>;
+  }[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  try {
+    for (const chunk of chunkArray(updates, 400)) {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const clean = pruneUndefinedFields(item.data as Record<string, unknown>);
+        if (Object.keys(clean).length === 0) continue;
+        batch.update(doc(db, 'tasks', item.id), {
+          ...clean,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'tasks');
+  }
 }
 
 export async function deleteTask(taskId: string): Promise<void> {

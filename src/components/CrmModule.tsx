@@ -14,14 +14,18 @@ import {
   ArrowRight,
   ArrowUp,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Columns3,
   Download,
   ExternalLink,
+  GripVertical,
   History,
   List,
   Pencil,
   Plus,
   RotateCcw,
+  Rows3,
   Search,
   Trash2,
   X,
@@ -31,6 +35,7 @@ import {
   BUSINESS_UNITS,
   calculatePipelineSummary,
   collectUniqueSortedOptions,
+  computeSelectAllState,
   DUE_DATE_BUCKET_OPTIONS,
   formatCurrency,
   formatDurationSeconds,
@@ -44,15 +49,26 @@ import {
   LEAD_SOURCES,
   matchesDueDateBucket,
   PIPELINE_STAGES,
+  pruneBulkSelection,
   sortLeads,
   STAGE_LABELS,
+  toggleBulkSelectionId,
   type DueDateBucketFilter,
   type LeadSortField,
   type SortDirection,
 } from '../lib/domain';
+import {
+  buildCustomTagCatalog,
+  canDropLeadToStage,
+  collectUniqueLeadTags,
+  computeSwimlaneMetrics,
+  leadMatchesTagFilter,
+  sanitizeLeadTags,
+} from '../lib/leadTags';
 import { leadInputSchema } from '../lib/validation';
 import { LeadActivitiesPanel } from './LeadActivitiesPanel';
 import { CrmHistoryTimeline } from './CrmHistoryTimeline';
+import { LeadTagEditorField, LeadTagList } from './LeadTagControls';
 import type {
   BusinessUnit,
   CrmHistoryEntry,
@@ -61,6 +77,7 @@ import type {
   LeadActivityItem,
   LeadRecordType,
   LeadStage,
+  LeadTag,
 } from '../types/crm';
 
 export interface AssignableUserOption {
@@ -95,6 +112,7 @@ interface CrmModuleProps {
     data: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => Promise<void>;
   onMoveStage: (lead: Lead, nextStage: LeadStage) => Promise<void>;
+  onBulkMoveStage?: (leads: Lead[], nextStage: LeadStage) => Promise<void>;
   onDeleteLead: (lead: Lead) => void;
   onCreateActivity: (
     data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
@@ -136,6 +154,7 @@ const EMPTY_FORM = {
   serviceType: AGENCY_SERVICES[0],
   expectedCloseDate: '',
   businessUnit: 'ADCA' as BusinessUnit,
+  tags: [] as LeadTag[],
   notes: '',
 };
 
@@ -161,6 +180,7 @@ export function CrmModule({
   onCreateLead,
   onUpdateLead,
   onMoveStage,
+  onBulkMoveStage,
   onDeleteLead,
   onCreateActivity,
   onUpdateActivity,
@@ -173,7 +193,7 @@ export function CrmModule({
   const todayIso = new Date().toISOString().slice(0, 10);
   const section = activeView;
   const setSection = onChangeView;
-  const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
+  const [viewMode, setViewMode] = useState<'kanban' | 'swimlanes' | 'list'>('kanban');
   const [showHistoryView, setShowHistoryView] = useState(false);
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'created'>('all');
@@ -181,6 +201,7 @@ export function CrmModule({
   const [ownerFilter, setOwnerFilter] = useState<string>('all');
   const [sourceFilter, setSourceFilter] = useState<string>('all');
   const [serviceFilter, setServiceFilter] = useState<string>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
   const [dueFilter, setDueFilter] = useState<DueDateBucketFilter>('all');
   const [sortBy, setSortBy] = useState<LeadSortField>('dateCreated');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
@@ -193,6 +214,12 @@ export function CrmModule({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [mutatingLeadId, setMutatingLeadId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkStage, setBulkStage] = useState<LeadStage>('qualified');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [collapsedStages, setCollapsedStages] = useState<Set<LeadStage>>(() => new Set());
+  const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<LeadStage | null>(null);
 
   const rawLeads = useMemo(
     () => leads.filter((l) => getLeadRecordType(l) === 'lead'),
@@ -226,6 +253,16 @@ export function CrmModule({
 
   const serviceOptions = useMemo(
     () => collectUniqueSortedOptions(activeCollection.map((l) => l.serviceType)),
+    [activeCollection]
+  );
+
+  const tagCatalog = useMemo(
+    () => buildCustomTagCatalog(allLeads ?? leads),
+    [allLeads, leads]
+  );
+
+  const tagFilterOptions = useMemo(
+    () => collectUniqueLeadTags(activeCollection),
     [activeCollection]
   );
 
@@ -269,6 +306,7 @@ export function CrmModule({
       ) {
         return false;
       }
+      if (!leadMatchesTagFilter(lead, tagFilter)) return false;
       const isClosed = lead.stage === 'won' || lead.stage === 'lost';
       if (!matchesDueDateBucket(lead.expectedCloseDate, dueFilter, todayIso, isClosed)) return false;
       if (!q) return true;
@@ -280,7 +318,8 @@ export function CrmModule({
         (lead.source || '').toLowerCase().includes(q) ||
         (lead.leadCode || '').toLowerCase().includes(q) ||
         (lead.leadOwner || '').toLowerCase().includes(q) ||
-        lead.contactPhone.toLowerCase().includes(q)
+        lead.contactPhone.toLowerCase().includes(q) ||
+        sanitizeLeadTags(lead.tags).some((t) => t.label.toLowerCase().includes(q))
       );
     });
     return sortLeads(matched, sortBy, sortDir, activitySecondsByLeadId);
@@ -293,12 +332,74 @@ export function CrmModule({
     ownerFilter,
     sourceFilter,
     serviceFilter,
+    tagFilter,
     dueFilter,
     todayIso,
     sortBy,
     sortDir,
     activitySecondsByLeadId,
   ]);
+
+  const editableFilteredLeadIds = useMemo(
+    () =>
+      filteredRecords
+        .filter(
+          (l) => isCrmAdmin || l.ownerId === currentUserUid || l.assignedToUid === currentUserUid
+        )
+        .map((l) => l.id),
+    [filteredRecords, isCrmAdmin, currentUserUid]
+  );
+
+  // Clear selection when switching between Leads and Opportunities tabs
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [section]);
+
+  // Prune IDs no longer visible or editable after filtering
+  useEffect(() => {
+    setSelectedIds((prev) => pruneBulkSelection(prev, editableFilteredLeadIds));
+  }, [editableFilteredLeadIds]);
+
+  const selectAllState = useMemo(
+    () => computeSelectAllState(selectedIds, editableFilteredLeadIds),
+    [selectedIds, editableFilteredLeadIds]
+  );
+
+  const selectedLeadsList = useMemo(
+    () => filteredRecords.filter((l) => selectedIds.has(l.id)),
+    [filteredRecords, selectedIds]
+  );
+
+  const toggleSelectOne = (leadId: string) => {
+    setSelectedIds((prev) => toggleBulkSelectionId(prev, leadId));
+  };
+
+  const toggleSelectAll = () => {
+    if (selectAllState.allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(editableFilteredLeadIds));
+    }
+  };
+
+  const handleApplyBulkStage = async (targetStage: LeadStage) => {
+    if (selectedLeadsList.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      if (onBulkMoveStage) {
+        await onBulkMoveStage(selectedLeadsList, targetStage);
+      } else {
+        for (const lead of selectedLeadsList) {
+          if (lead.stage !== targetStage) {
+            await onMoveStage(lead, targetStage);
+          }
+        }
+      }
+      setSelectedIds(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const hasActiveFilterOrSort =
     search.trim() !== '' ||
@@ -307,6 +408,7 @@ export function CrmModule({
     ownerFilter !== 'all' ||
     sourceFilter !== 'all' ||
     serviceFilter !== 'all' ||
+    tagFilter !== 'all' ||
     dueFilter !== 'all' ||
     sortBy !== 'dateCreated' ||
     sortDir !== 'desc';
@@ -318,6 +420,7 @@ export function CrmModule({
     setOwnerFilter('all');
     setSourceFilter('all');
     setServiceFilter('all');
+    setTagFilter('all');
     setDueFilter('all');
     setSortBy('dateCreated');
     setSortDir('desc');
@@ -425,6 +528,7 @@ export function CrmModule({
       serviceType: lead.serviceType || AGENCY_SERVICES[0],
       expectedCloseDate: lead.expectedCloseDate || '',
       businessUnit: lead.businessUnit ?? 'ADCA',
+      tags: sanitizeLeadTags(lead.tags),
       notes: lead.notes || '',
     });
     setShowCreateModal(true);
@@ -514,6 +618,72 @@ export function CrmModule({
     } finally {
       setMutatingLeadId(null);
     }
+  };
+
+  const handleQuickUpdateTags = async (lead: Lead, nextTags: LeadTag[]) => {
+    if (mutatingLeadId === lead.id) return;
+    setMutatingLeadId(lead.id);
+    try {
+      await onUpdateLead(lead.id, { tags: sanitizeLeadTags(nextTags) });
+    } catch {
+      // Error toast is already displayed by the parent handler.
+    } finally {
+      setMutatingLeadId(null);
+    }
+  };
+
+  const toggleSwimlaneCollapsed = (stageId: LeadStage) => {
+    setCollapsedStages((prev) => {
+      const next = new Set(prev);
+      if (next.has(stageId)) next.delete(stageId);
+      else next.add(stageId);
+      return next;
+    });
+  };
+
+  const handleCardDragStart = (e: React.DragEvent<HTMLElement>, lead: Lead) => {
+    setDraggingLeadId(lead.id);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', lead.id);
+  };
+
+  const handleCardDragEnd = () => {
+    setDraggingLeadId(null);
+    setDragOverStage(null);
+  };
+
+  const handleStageDragOver = (e: React.DragEvent<HTMLElement>, stageId: LeadStage) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverStage !== stageId) {
+      setDragOverStage(stageId);
+    }
+  };
+
+  const handleStageDragLeave = (e: React.DragEvent<HTMLElement>, stageId: LeadStage) => {
+    const related = e.relatedTarget as Node | null;
+    if (!related || !e.currentTarget.contains(related)) {
+      if (dragOverStage === stageId) {
+        setDragOverStage(null);
+      }
+    }
+  };
+
+  const handleStageDrop = (e: React.DragEvent<HTMLElement>, stageId: LeadStage) => {
+    e.preventDefault();
+    const droppedId = e.dataTransfer.getData('text/plain') || draggingLeadId;
+    setDragOverStage(null);
+    setDraggingLeadId(null);
+    if (!droppedId) return;
+    const draggedLead = opportunities.find((l) => l.id === droppedId);
+    if (!draggedLead || !canDropLeadToStage(draggedLead.stage, stageId)) return;
+    setCollapsedStages((prev) => {
+      if (!prev.has(stageId)) return prev;
+      const next = new Set(prev);
+      next.delete(stageId);
+      return next;
+    });
+    void handleStageChange(draggedLead, stageId);
   };
 
   const handleConvertToOpportunity = async (lead: Lead) => {
@@ -746,6 +916,22 @@ export function CrmModule({
           </select>
 
           <select
+            id="crm-tag-filter"
+            aria-label="Filter by tag"
+            value={tagFilter}
+            onChange={(e) => setTagFilter(e.target.value)}
+            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+          >
+            <option value="all">All tags</option>
+            <option value="untagged">Untagged</option>
+            {tagFilterOptions.map((tag) => (
+              <option key={tag.id} value={tag.id}>
+                {tag.label}
+              </option>
+            ))}
+          </select>
+
+          <select
             aria-label="Filter by close date"
             value={dueFilter}
             onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
@@ -836,6 +1022,16 @@ export function CrmModule({
             </button>
             <button
               type="button"
+              onClick={() => setViewMode('swimlanes')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                viewMode === 'swimlanes' ? 'bg-white text-[#0A0A0A] shadow-sm' : 'text-[#525866] hover:text-[#0A0A0A]'
+              }`}
+            >
+              <Rows3 className="w-3.5 h-3.5" />
+              Swimlanes
+            </button>
+            <button
+              type="button"
               onClick={() => setViewMode('list')}
               className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                 viewMode === 'list' ? 'bg-white text-[#0A0A0A] shadow-sm' : 'text-[#525866] hover:text-[#0A0A0A]'
@@ -878,6 +1074,19 @@ export function CrmModule({
             <table className="w-full text-left border-collapse min-w-[1040px]">
               <thead>
                 <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080]">
+                  <th className="py-3 pl-4 pr-2 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all visible leads"
+                      disabled={editableFilteredLeadIds.length === 0 || bulkBusy}
+                      checked={selectAllState.allSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = selectAllState.someSelected;
+                      }}
+                      onChange={toggleSelectAll}
+                      className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer disabled:opacity-40"
+                    />
+                  </th>
                   <th className="py-3 px-4">Lead ID</th>
                   <th className="py-3 px-4">Business &amp; Contact</th>
                   <th className="py-3 px-4">Owner</th>
@@ -891,12 +1100,17 @@ export function CrmModule({
               <tbody className="divide-y divide-[#E5E5E2] text-sm">
                 {filteredRecords.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-[#687080]">
+                    <td colSpan={9} className="py-10 text-center text-[#687080]">
                       No leads match your current filter.
                     </td>
                   </tr>
                 ) : (
                   filteredRecords.map((lead) => {
+                    const canBulkEdit =
+                      isCrmAdmin ||
+                      lead.ownerId === currentUserUid ||
+                      lead.assignedToUid === currentUserUid;
+                    const isSelected = selectedIds.has(lead.id);
                     const prog = activityStatsByLead.get(lead.id) ?? {
                       total: 0,
                       done: 0,
@@ -913,7 +1127,22 @@ export function CrmModule({
                     ].filter(([, v]) => Boolean(v && v.trim())) as [string, string][];
 
                     return (
-                      <tr key={lead.id} className="hover:bg-[#F7F7F5] transition-colors">
+                      <tr
+                        key={lead.id}
+                        className={`transition-colors ${
+                          isSelected ? 'bg-[#FFFDF0]' : 'hover:bg-[#F7F7F5]'
+                        }`}
+                      >
+                        <td className="py-3 pl-4 pr-2 w-10">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select lead ${lead.company}`}
+                            disabled={!canBulkEdit || bulkBusy}
+                            checked={isSelected}
+                            onChange={() => toggleSelectOne(lead.id)}
+                            className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer disabled:opacity-30"
+                          />
+                        </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <span className="font-mono text-xs font-semibold text-[#0A0A0A]">
                             {lead.leadCode || '—'}
@@ -948,6 +1177,20 @@ export function CrmModule({
                             {lead.serviceType}
                           </p>
                           <p className="text-[#687080]">{lead.source}</p>
+                          <div className="mt-1.5">
+                            <LeadTagList
+                              tags={lead.tags}
+                              catalog={tagCatalog}
+                              maxVisible={2}
+                              disabled={!canBulkEdit || mutatingLeadId === lead.id}
+                              onFilterByTag={(id) => setTagFilter(id)}
+                              onUpdateTags={
+                                canBulkEdit
+                                  ? (next) => handleQuickUpdateTags(lead, next)
+                                  : undefined
+                              }
+                            />
+                          </div>
                         </td>
                         <td className="py-3 px-4">
                           {hasChannels.length === 0 ? (
@@ -1078,21 +1321,29 @@ export function CrmModule({
         </div>
       ) : viewMode === 'kanban' ? (
         <div className="overflow-x-auto pb-2">
-          <div className="grid grid-flow-col auto-cols-[268px] gap-4 min-w-max">
+          <div className="grid grid-flow-col auto-cols-[276px] gap-4 min-w-max">
             {PIPELINE_STAGES.filter((s) => stageFilter === 'all' || s.id === stageFilter).map((stage) => {
               const stageLeads = filteredRecords.filter((l) => l.stage === stage.id);
-              const stageTotal = stageLeads.reduce((sum, l) => sum + l.expectedRevenue, 0);
+              const metrics = computeSwimlaneMetrics(filteredRecords, stage.id);
+              const isDropActive = dragOverStage === stage.id;
               return (
                 <section
                   key={stage.id}
                   aria-label={`${stage.label} stage`}
-                  className="bg-[#F2F4F7] rounded-lg p-3 flex flex-col min-h-[320px]"
+                  onDragOver={(e) => handleStageDragOver(e, stage.id)}
+                  onDragLeave={(e) => handleStageDragLeave(e, stage.id)}
+                  onDrop={(e) => handleStageDrop(e, stage.id)}
+                  className={`rounded-lg p-3 flex flex-col min-h-[340px] transition-all border-2 ${
+                    isDropActive
+                      ? 'bg-[#FFFBEB] border-dashed border-[#D97706] ring-2 ring-[#FECD04]/60'
+                      : 'bg-[#F2F4F7] border-transparent'
+                  }`}
                 >
                   <div className="flex items-baseline justify-between gap-2 px-1 pb-3 border-b border-[#E5E5E2]">
                     <div>
                       <h2 className={`text-sm font-semibold ${stage.accentClass}`}>{stage.label}</h2>
                       <p className="text-xs font-mono text-[#687080] tabular-nums mt-0.5">
-                        {formatCurrency(stageTotal, 'INR')} · {stageLeads.length}
+                        {formatCurrency(metrics.totalValue, 'INR')} · {metrics.count}
                       </p>
                     </div>
                     <button
@@ -1107,9 +1358,23 @@ export function CrmModule({
 
                   <div className="mt-3 space-y-2.5 flex-1">
                     {stageLeads.length === 0 ? (
-                      <p className="text-xs text-[#687080] px-1 py-4">No deals in {stage.label}.</p>
+                      <div
+                        className={`rounded-md border border-dashed px-3 py-6 text-center text-xs transition-colors ${
+                          isDropActive
+                            ? 'border-[#D97706] bg-[#FEF3C7]/40 font-medium text-[#92400E]'
+                            : 'border-[#D0D5DD] text-[#687080]'
+                        }`}
+                      >
+                        {isDropActive ? `Drop to move to ${stage.label}` : `No deals in ${stage.label}.`}
+                      </div>
                     ) : (
                       stageLeads.map((lead) => {
+                        const canBulkEdit =
+                          isCrmAdmin ||
+                          lead.ownerId === currentUserUid ||
+                          lead.assignedToUid === currentUserUid;
+                        const isSelected = selectedIds.has(lead.id);
+                        const isDragging = draggingLeadId === lead.id;
                         const prog = activityStatsByLead.get(lead.id) ?? {
                           total: 0,
                           done: 0,
@@ -1119,33 +1384,76 @@ export function CrmModule({
                         return (
                           <article
                             key={lead.id}
-                            className="bg-white border border-[#E5E5E2] rounded-md p-3.5 hover:border-[#D0D5DD] transition-colors"
+                            draggable={canBulkEdit && mutatingLeadId !== lead.id}
+                            onDragStart={(e) => canBulkEdit && handleCardDragStart(e, lead)}
+                            onDragEnd={handleCardDragEnd}
+                            className={`bg-white border rounded-md p-3.5 transition-all ${
+                              isDragging
+                                ? 'opacity-45 scale-[0.98] ring-2 ring-[#FECD04]'
+                                : isSelected
+                                  ? 'border-[#0A0A0A] ring-1 ring-[#FECD04] bg-[#FFFDF4]'
+                                  : 'border-[#E5E5E2] hover:border-[#D0D5DD]'
+                            } ${canBulkEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
                           >
-                            <button
-                              type="button"
-                              onClick={() => openDrawer(lead, 'overview')}
-                              className="text-left w-full"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono text-[10px] font-semibold text-[#687080]">
-                                  {lead.leadCode || lead.businessUnit || 'ADCA'}
-                                </span>
-                                <span className="font-mono text-[10px] text-[#525866] tabular-nums">
-                                  {prog.done}/{prog.total} act.
-                                  {prog.seconds > 0 ? ` · ${formatDurationSeconds(prog.seconds)}` : ''}
-                                </span>
+                            <div className="flex items-start gap-2">
+                              {canBulkEdit && (
+                                <div className="flex flex-col items-center gap-1.5 pt-0.5 shrink-0">
+                                  <GripVertical
+                                    className="w-3.5 h-3.5 text-[#9CA3AF]"
+                                    aria-hidden="true"
+                                  />
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Select opportunity ${lead.title}`}
+                                    disabled={bulkBusy}
+                                    checked={isSelected}
+                                    onChange={() => toggleSelectOne(lead.id)}
+                                    className="w-3.5 h-3.5 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer"
+                                  />
+                                </div>
+                              )}
+                              <div className="w-full min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openDrawer(lead, 'overview')}
+                                  className="text-left w-full min-w-0"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono text-[10px] font-semibold text-[#687080]">
+                                      {lead.leadCode || lead.businessUnit || 'ADCA'}
+                                    </span>
+                                    <span className="font-mono text-[10px] text-[#525866] tabular-nums">
+                                      {prog.done}/{prog.total} act.
+                                      {prog.seconds > 0 ? ` · ${formatDurationSeconds(prog.seconds)}` : ''}
+                                    </span>
+                                  </div>
+                                  <h3 className="mt-1 text-sm font-semibold text-[#0A0A0A] leading-snug">
+                                    {lead.title}
+                                  </h3>
+                                  <p className="mt-0.5 text-xs text-[#525866] truncate">{lead.company}</p>
+                                  <p className="mt-2 font-mono text-sm font-semibold text-[#0A0A0A] tabular-nums">
+                                    {formatCurrency(lead.expectedRevenue, 'INR')}
+                                  </p>
+                                  <p className="mt-1 text-xs text-[#687080] truncate tabular-nums">
+                                    {lead.probability}% · {lead.serviceType}
+                                  </p>
+                                </button>
+                                <div className="mt-2">
+                                  <LeadTagList
+                                    tags={lead.tags}
+                                    catalog={tagCatalog}
+                                    maxVisible={3}
+                                    disabled={!canBulkEdit || mutatingLeadId === lead.id}
+                                    onFilterByTag={(id) => setTagFilter(id)}
+                                    onUpdateTags={
+                                      canBulkEdit
+                                        ? (next) => handleQuickUpdateTags(lead, next)
+                                        : undefined
+                                    }
+                                  />
+                                </div>
                               </div>
-                              <h3 className="mt-1 text-sm font-semibold text-[#0A0A0A] leading-snug">
-                                {lead.title}
-                              </h3>
-                              <p className="mt-0.5 text-xs text-[#525866] truncate">{lead.company}</p>
-                              <p className="mt-2 font-mono text-sm font-semibold text-[#0A0A0A] tabular-nums">
-                                {formatCurrency(lead.expectedRevenue, 'INR')}
-                              </p>
-                              <p className="mt-1 text-xs text-[#687080] truncate tabular-nums">
-                                {lead.probability}% · {lead.serviceType}
-                              </p>
-                            </button>
+                            </div>
                             <div className="mt-3 pt-2.5 border-t border-[#F0F1F4] flex items-center justify-between gap-2">
                               <label htmlFor={`move-${lead.id}`} className="sr-only">
                                 Move {lead.title} stage
@@ -1205,11 +1513,256 @@ export function CrmModule({
             })}
           </div>
         </div>
+      ) : viewMode === 'swimlanes' ? (
+        <div className="space-y-3">
+          {PIPELINE_STAGES.filter((s) => stageFilter === 'all' || s.id === stageFilter).map((stage) => {
+            const stageLeads = filteredRecords.filter((l) => l.stage === stage.id);
+            const metrics = computeSwimlaneMetrics(filteredRecords, stage.id);
+            const isCollapsed = collapsedStages.has(stage.id);
+            const isDropActive = dragOverStage === stage.id;
+            return (
+              <section
+                key={stage.id}
+                aria-label={`${stage.label} swimlane`}
+                onDragOver={(e) => handleStageDragOver(e, stage.id)}
+                onDragLeave={(e) => handleStageDragLeave(e, stage.id)}
+                onDrop={(e) => handleStageDrop(e, stage.id)}
+                className={`rounded-lg border-2 transition-all overflow-hidden ${
+                  isDropActive
+                    ? 'border-dashed border-[#D97706] bg-[#FFFBEB] ring-2 ring-[#FECD04]/60'
+                    : 'border-[#E5E5E2] bg-white'
+                }`}
+              >
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b transition-colors ${
+                    isDropActive ? 'border-[#FCD34D] bg-[#FEF3C7]/60' : 'border-[#E5E5E2] bg-[#FAF9F7]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSwimlaneCollapsed(stage.id)}
+                    aria-expanded={!isCollapsed}
+                    className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+                  >
+                    {isCollapsed ? (
+                      <ChevronRight className="w-4 h-4 text-[#525866] shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-[#525866] shrink-0" />
+                    )}
+                    <h2 className={`text-sm font-semibold ${stage.accentClass}`}>{stage.label}</h2>
+                    <span className="inline-flex items-center rounded border border-[#E5E5E2] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-[#0A0A0A] tabular-nums">
+                      {metrics.count}
+                    </span>
+                    {isDropActive && (
+                      <span className="rounded bg-[#0A0A0A] px-2 py-0.5 text-[10px] font-semibold text-[#FECD04]">
+                        Drop to move here
+                      </span>
+                    )}
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+                    <span className="text-[#0A0A0A] font-semibold">
+                      {formatCurrency(metrics.totalValue, 'INR')}
+                    </span>
+                    <span className="text-[#687080]">
+                      Weighted: {formatCurrency(metrics.weightedValue, 'INR')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openNewModal('opportunity', stage.id)}
+                      className="inline-flex items-center gap-1 rounded border border-[#D0D5DD] bg-white px-2.5 py-1 font-sans text-xs font-semibold text-[#0A0A0A] hover:border-[#0A0A0A] hover:bg-[#FFFBEB] transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add
+                    </button>
+                  </div>
+                </div>
+
+                {!isCollapsed && (
+                  <div className="p-4">
+                    {stageLeads.length === 0 ? (
+                      <div
+                        className={`rounded-md border border-dashed px-4 py-6 text-center text-xs transition-colors ${
+                          isDropActive
+                            ? 'border-[#D97706] bg-[#FEF3C7]/40 font-semibold text-[#92400E]'
+                            : 'border-[#D6D6D1] bg-[#FAF9F7] text-[#687080]'
+                        }`}
+                      >
+                        {isDropActive
+                          ? `Release to move opportunity into ${stage.label}`
+                          : `Drag an opportunity card here or click Add to populate ${stage.label}.`}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3">
+                        {stageLeads.map((lead) => {
+                          const canBulkEdit =
+                            isCrmAdmin ||
+                            lead.ownerId === currentUserUid ||
+                            lead.assignedToUid === currentUserUid;
+                          const isSelected = selectedIds.has(lead.id);
+                          const isDragging = draggingLeadId === lead.id;
+                          const prog = activityStatsByLead.get(lead.id) ?? {
+                            total: 0,
+                            done: 0,
+                            running: false,
+                            seconds: 0,
+                          };
+                          return (
+                            <article
+                              key={lead.id}
+                              draggable={canBulkEdit && mutatingLeadId !== lead.id}
+                              onDragStart={(e) => canBulkEdit && handleCardDragStart(e, lead)}
+                              onDragEnd={handleCardDragEnd}
+                              className={`flex flex-col justify-between rounded-md border p-3.5 transition-all ${
+                                isDragging
+                                  ? 'opacity-45 scale-[0.98] ring-2 ring-[#FECD04] bg-white'
+                                  : isSelected
+                                    ? 'border-[#0A0A0A] ring-1 ring-[#FECD04] bg-[#FFFDF4]'
+                                    : 'border-[#E5E5E2] bg-white hover:border-[#0A0A0A]/40'
+                              } ${canBulkEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                            >
+                              <div className="flex items-start gap-2">
+                                {canBulkEdit && (
+                                  <div className="flex flex-col items-center gap-1.5 pt-0.5 shrink-0">
+                                    <GripVertical
+                                      className="w-3.5 h-3.5 text-[#9CA3AF]"
+                                      aria-hidden="true"
+                                    />
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Select opportunity ${lead.title}`}
+                                      disabled={bulkBusy}
+                                      checked={isSelected}
+                                      onChange={() => toggleSelectOne(lead.id)}
+                                      className="w-3.5 h-3.5 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer"
+                                    />
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => openDrawer(lead, 'overview')}
+                                    className="text-left w-full min-w-0"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-mono text-[10px] font-semibold text-[#687080]">
+                                        {lead.leadCode || lead.businessUnit || 'ADCA'}
+                                      </span>
+                                      <span className="font-mono text-[10px] text-[#525866] tabular-nums">
+                                        {prog.done}/{prog.total} act.
+                                      </span>
+                                    </div>
+                                    <h3 className="mt-1 text-sm font-semibold text-[#0A0A0A] leading-snug truncate">
+                                      {lead.title}
+                                    </h3>
+                                    <p className="text-xs text-[#525866] truncate">
+                                      {lead.company}
+                                      {lead.leadOwner ? ` · ${lead.leadOwner}` : ''}
+                                    </p>
+                                    <div className="mt-2 flex items-baseline justify-between gap-2">
+                                      <span className="font-mono text-sm font-semibold text-[#0A0A0A] tabular-nums">
+                                        {formatCurrency(lead.expectedRevenue, 'INR')}
+                                      </span>
+                                      <span className="text-[11px] text-[#687080] tabular-nums">
+                                        {lead.probability}%
+                                      </span>
+                                    </div>
+                                  </button>
+                                  <div className="mt-2">
+                                    <LeadTagList
+                                      tags={lead.tags}
+                                      catalog={tagCatalog}
+                                      maxVisible={3}
+                                      disabled={!canBulkEdit || mutatingLeadId === lead.id}
+                                      onFilterByTag={(id) => setTagFilter(id)}
+                                      onUpdateTags={
+                                        canBulkEdit
+                                          ? (next) => handleQuickUpdateTags(lead, next)
+                                          : undefined
+                                      }
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="mt-3 pt-2.5 border-t border-[#F0F1F4] flex items-center justify-between gap-2">
+                                <label htmlFor={`swim-move-${lead.id}`} className="sr-only">
+                                  Move {lead.title} stage
+                                </label>
+                                <select
+                                  id={`swim-move-${lead.id}`}
+                                  value={lead.stage}
+                                  disabled={mutatingLeadId === lead.id}
+                                  onChange={(e) => void handleStageChange(lead, e.target.value as LeadStage)}
+                                  className="text-xs bg-transparent text-[#525866] hover:text-[#0A0A0A] focus:outline-none cursor-pointer min-w-0 flex-1 truncate disabled:opacity-60"
+                                >
+                                  {PIPELINE_STAGES.map((st) => (
+                                    <option key={st.id} value={st.id}>
+                                      Move to {st.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="inline-flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(lead)}
+                                    aria-label={`Edit opportunity ${lead.title}`}
+                                    title="Edit"
+                                    className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openDrawer(lead, 'history')}
+                                    aria-label={`History for ${lead.title}`}
+                                    title="History"
+                                    className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                  >
+                                    <History className="w-3.5 h-3.5" />
+                                  </button>
+                                  {(lead.ownerId === currentUserUid || isCrmAdmin) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteLead(lead)}
+                                      aria-label={`Delete opportunity ${lead.title}`}
+                                      title="Delete"
+                                      className="p-1 text-[#687080] hover:text-[#DC2626] rounded"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
       ) : (
         <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[840px]">
             <thead>
               <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080]">
+                <th className="py-3 pl-4 pr-2 w-10">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible opportunities"
+                    disabled={editableFilteredLeadIds.length === 0 || bulkBusy}
+                    checked={selectAllState.allSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = selectAllState.someSelected;
+                    }}
+                    onChange={toggleSelectAll}
+                    className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer disabled:opacity-40"
+                  />
+                </th>
                 <th className="py-3 px-4">ID</th>
                 <th className="py-3 px-4">Opportunity</th>
                 <th className="py-3 px-4">Business &amp; Contact</th>
@@ -1222,6 +1775,11 @@ export function CrmModule({
             </thead>
             <tbody className="divide-y divide-[#E5E5E2] text-sm">
               {filteredRecords.map((lead) => {
+                const canBulkEdit =
+                  isCrmAdmin ||
+                  lead.ownerId === currentUserUid ||
+                  lead.assignedToUid === currentUserUid;
+                const isSelected = selectedIds.has(lead.id);
                 const prog = activityStatsByLead.get(lead.id) ?? {
                   total: 0,
                   done: 0,
@@ -1229,7 +1787,22 @@ export function CrmModule({
                   seconds: 0,
                 };
                 return (
-                  <tr key={lead.id} className="hover:bg-[#F7F7F5] transition-colors">
+                  <tr
+                    key={lead.id}
+                    className={`transition-colors ${
+                      isSelected ? 'bg-[#FFFDF0]' : 'hover:bg-[#F7F7F5]'
+                    }`}
+                  >
+                    <td className="py-3 pl-4 pr-2 w-10">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select opportunity ${lead.title}`}
+                        disabled={!canBulkEdit || bulkBusy}
+                        checked={isSelected}
+                        onChange={() => toggleSelectOne(lead.id)}
+                        className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer disabled:opacity-30"
+                      />
+                    </td>
                     <td className="py-3 px-4 font-mono text-xs text-[#687080]">
                       {lead.leadCode || '—'}
                     </td>
@@ -1246,7 +1819,23 @@ export function CrmModule({
                       {lead.company}
                       <span className="text-[#687080]"> · {lead.contactName}</span>
                     </td>
-                    <td className="py-3 px-4 text-[#525866]">{lead.serviceType}</td>
+                    <td className="py-3 px-4 text-[#525866]">
+                      <div>{lead.serviceType}</div>
+                      <div className="mt-1">
+                        <LeadTagList
+                          tags={lead.tags}
+                          catalog={tagCatalog}
+                          maxVisible={2}
+                          disabled={!canBulkEdit || mutatingLeadId === lead.id}
+                          onFilterByTag={(id) => setTagFilter(id)}
+                          onUpdateTags={
+                            canBulkEdit
+                              ? (next) => handleQuickUpdateTags(lead, next)
+                              : undefined
+                          }
+                        />
+                      </div>
+                    </td>
                     <td className="py-3 px-4">
                       <select
                         aria-label={`Stage for ${lead.title}`}
@@ -1530,6 +2119,38 @@ export function CrmModule({
                     {renderLinkItem('Google My Business (GMB)', activeSelected.socialGmb)}
                     {renderLinkItem('LinkedIn (LN)', activeSelected.socialLn)}
                   </dl>
+
+                  <div className="pt-4 border-t border-[#E5E5E2]">
+                    <p className="text-xs font-medium text-[#687080] mb-2">
+                      Industry &amp; Service Tags
+                    </p>
+                    <LeadTagList
+                      tags={activeSelected.tags}
+                      catalog={tagCatalog}
+                      maxVisible={10}
+                      size="sm"
+                      addLabel="Add tag"
+                      disabled={
+                        mutatingLeadId === activeSelected.id ||
+                        !(
+                          isCrmAdmin ||
+                          activeSelected.ownerId === currentUserUid ||
+                          activeSelected.assignedToUid === currentUserUid
+                        )
+                      }
+                      onFilterByTag={(id) => {
+                        setTagFilter(id);
+                        setSelectedLead(null);
+                      }}
+                      onUpdateTags={
+                        isCrmAdmin ||
+                        activeSelected.ownerId === currentUserUid ||
+                        activeSelected.assignedToUid === currentUserUid
+                          ? (next) => handleQuickUpdateTags(activeSelected, next)
+                          : undefined
+                      }
+                    />
+                  </div>
 
                   {activeSelected.notes && (
                     <div className="pt-4 border-t border-[#E5E5E2]">
@@ -1943,6 +2564,13 @@ export function CrmModule({
                       className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <LeadTagEditorField
+                      value={form.tags}
+                      catalog={tagCatalog}
+                      onChange={(nextTags) => setForm({ ...form, tags: nextTags })}
+                    />
+                  </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2061,6 +2689,77 @@ export function CrmModule({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Bulk Action Toolbar for Selected Leads / Opportunities */}
+      {selectedLeadsList.length > 0 && (
+        <div
+          role="region"
+          aria-label="Bulk actions for selected records"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-24px)] max-w-2xl bg-[#0A0A0A] text-white border border-[#2E2E2E] rounded-xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="font-mono text-xs font-bold text-[#FECD04] tabular-nums whitespace-nowrap">
+              {selectedLeadsList.length} selected
+            </span>
+            {selectAllState.selectedCount < selectAllState.eligibleCount && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set(editableFilteredLeadIds))}
+                className="text-xs text-[#D4D4D4] hover:text-white underline whitespace-nowrap"
+              >
+                Select all {selectAllState.eligibleCount}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="crm-bulk-stage-select" className="sr-only">
+              Target stage for selected records
+            </label>
+            <select
+              id="crm-bulk-stage-select"
+              value={bulkStage}
+              disabled={bulkBusy}
+              onChange={(e) => setBulkStage(e.target.value as LeadStage)}
+              className="px-2.5 py-1.5 text-xs font-medium bg-[#1A1A1A] text-white border border-[#3A3A3A] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/60"
+            >
+              {PIPELINE_STAGES.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.label}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => void handleApplyBulkStage(bulkStage)}
+              className="px-3 py-1.5 text-xs font-semibold bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800] rounded-md transition-colors disabled:opacity-60 whitespace-nowrap"
+            >
+              {bulkBusy ? 'Updating...' : 'Apply stage'}
+            </button>
+
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => void handleApplyBulkStage('won')}
+              className="hidden sm:inline-flex px-2.5 py-1.5 text-xs font-medium bg-[#15803D] text-white hover:bg-[#166534] rounded-md transition-colors disabled:opacity-60 whitespace-nowrap"
+            >
+              Mark won
+            </button>
+
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => setSelectedIds(new Set())}
+              aria-label="Clear selection"
+              className="p-1.5 text-[#A3A3A3] hover:text-white hover:bg-white/10 rounded-md transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
       )}

@@ -48,16 +48,22 @@ import {
   STAGE_LABELS,
 } from '../lib/domain';
 import { useLanguage } from '../lib/i18n';
+import { buildMyDayOperationsSummary } from '../lib/effezientOps';
 import type {
   AgencyTask,
+  AmcContract,
   ApprovalItem,
   AttendanceRecord,
   BusinessUnit,
   CustomActivityStatus,
+  FieldVisit,
+  InventoryItem,
   Lead,
   LeadActivityItem,
   MyDayShortcutId,
   Project,
+  SalesOrder,
+  ServiceTicket,
   TaskStatus,
   TeamMember,
   TimesheetEntry,
@@ -120,6 +126,12 @@ interface MyDayViewProps {
   projects?: Project[];
   approvals?: ApprovalItem[];
   messages?: { ownerId: string }[];
+  fieldVisits?: FieldVisit[];
+  serviceTickets?: ServiceTicket[];
+  amcContracts?: AmcContract[];
+  inventoryItems?: InventoryItem[];
+  salesOrders?: SalesOrder[];
+  onOpenOpsModule?: (section: 'field-sales' | 'field-service' | 'orders') => void;
 }
 
 function getGreetingKey(hour: number): string {
@@ -175,9 +187,34 @@ export function MyDayView({
   projects = [],
   approvals = [],
   messages = [],
+  fieldVisits = [],
+  serviceTickets = [],
+  amcContracts = [],
+  inventoryItems = [],
+  salesOrders = [],
+  onOpenOpsModule,
 }: MyDayViewProps) {
   const { t, locale } = useLanguage();
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const opsSummary = useMemo(
+    () =>
+      buildMyDayOperationsSummary({
+        fieldVisits,
+        serviceTickets,
+        amcContracts,
+        inventoryItems,
+        salesOrders,
+        uid: currentUserUid,
+        isAdmin: isCrmAdmin,
+      }),
+    [fieldVisits, serviceTickets, amcContracts, inventoryItems, salesOrders, currentUserUid, isCrmAdmin]
+  );
+  const hasOpsPulse =
+    fieldVisits.length > 0 ||
+    serviceTickets.length > 0 ||
+    amcContracts.length > 0 ||
+    inventoryItems.length > 0 ||
+    salesOrders.length > 0;
   const [selectedScope, setSelectedScope] = useState<string>(currentUserUid);
   const [shiftWorkMode, setShiftWorkMode] = useState<WorkMode>(linkedMember?.workMode || 'office');
   const [shiftBusy, setShiftBusy] = useState(false);
@@ -604,6 +641,90 @@ export function MyDayView({
           </button>
         </div>
       </div>
+
+      {/* Connected Field, Service & Stock Pulse */}
+      {hasOpsPulse && (
+        <div className="bg-white border border-[#E5E5E2] rounded-xl p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#0A0A0A]" aria-hidden="true" />
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#525866]">
+                Field, Service &amp; Stock Pulse
+              </h2>
+            </div>
+            <span className="text-[11px] font-mono text-[#687080]">
+              {opsSummary.activeOrders} active {opsSummary.activeOrders === 1 ? 'order' : 'orders'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <button
+              type="button"
+              onClick={() => onOpenOpsModule?.('field-sales')}
+              className="group text-left p-3 rounded-lg bg-[#F7F7F5] border border-[#E5E5E2] hover:border-[#0A0A0A] hover:bg-white transition-all"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#525866]">Visits Today</span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#0A0A0A] transition-colors" />
+              </div>
+              <p className="mt-1 font-display text-xl font-semibold text-[#0A0A0A] tabular-nums">
+                {opsSummary.visitsToday}
+              </p>
+              <p className="text-[11px] text-[#687080]">Open Field Sales</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenOpsModule?.('field-service')}
+              className="group text-left p-3 rounded-lg bg-[#F7F7F5] border border-[#E5E5E2] hover:border-[#0A0A0A] hover:bg-white transition-all"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#525866]">Service Tickets</span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#0A0A0A] transition-colors" />
+              </div>
+              <p className="mt-1 font-display text-xl font-semibold text-[#0A0A0A] tabular-nums">
+                {opsSummary.openTickets}
+              </p>
+              <p className={`text-[11px] ${opsSummary.overdueTickets > 0 ? 'text-[#B91C1C] font-semibold' : 'text-[#687080]'}`}>
+                {opsSummary.overdueTickets > 0 ? `${opsSummary.overdueTickets} SLA overdue` : 'Within SLA'}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenOpsModule?.('field-service')}
+              className="group text-left p-3 rounded-lg bg-[#F7F7F5] border border-[#E5E5E2] hover:border-[#0A0A0A] hover:bg-white transition-all"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#525866]">AMC Renewing (30d)</span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#0A0A0A] transition-colors" />
+              </div>
+              <p className="mt-1 font-display text-xl font-semibold text-[#0A0A0A] tabular-nums">
+                {opsSummary.amcRenewingSoon}
+              </p>
+              <p className={`text-[11px] ${opsSummary.amcRenewingSoon > 0 ? 'text-[#B45309] font-medium' : 'text-[#687080]'}`}>
+                {opsSummary.amcRenewingSoon > 0 ? 'Follow up renewal' : 'All AMCs healthy'}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenOpsModule?.('orders')}
+              className="group text-left p-3 rounded-lg bg-[#F7F7F5] border border-[#E5E5E2] hover:border-[#0A0A0A] hover:bg-white transition-all"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#525866]">Low Stock Alerts</span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#9CA3AF] group-hover:text-[#0A0A0A] transition-colors" />
+              </div>
+              <p className="mt-1 font-display text-xl font-semibold text-[#0A0A0A] tabular-nums">
+                {opsSummary.lowStockAlerts}
+              </p>
+              <p className={`text-[11px] ${opsSummary.lowStockAlerts > 0 ? 'text-[#B91C1C] font-medium' : 'text-[#687080]'}`}>
+                {opsSummary.lowStockAlerts > 0 ? 'Review SKUs to reorder' : 'Stock levels healthy'}
+              </p>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Admin Viewing Indicator Banner */}
       {isCrmAdmin && !isSelfView && (

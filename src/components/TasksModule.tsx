@@ -25,6 +25,7 @@ import {
   BUSINESS_UNITS,
   calculateTaskSummary,
   collectUniqueSortedOptions,
+  computeSelectAllState,
   DUE_DATE_BUCKET_OPTIONS,
   formatDurationSeconds,
   formatHoursCompact,
@@ -34,11 +35,13 @@ import {
   getTaskPermissionsForCaller,
   isTaskCheckedIn,
   matchesDueDateBucket,
+  pruneBulkSelection,
   sortTasks,
   TASK_CATEGORIES,
   TASK_PRIORITY_META,
   TASK_SORT_OPTIONS,
   TASK_STATUS_META,
+  toggleBulkSelectionId,
   type DueDateBucketFilter,
   type SortDirection,
   type TaskSortField,
@@ -78,6 +81,8 @@ interface TasksModuleProps {
     notifyAssignee?: boolean
   ) => Promise<void>;
   onUpdateStatus: (taskId: string, status: TaskStatus) => Promise<void>;
+  onBulkUpdateStatus?: (tasks: AgencyTask[], status: TaskStatus) => Promise<void>;
+  onBulkUpdatePriority?: (tasks: AgencyTask[], priority: TaskPriority) => Promise<void>;
   onCheckInTask: (task: AgencyTask) => Promise<void>;
   onCheckOutTask: (task: AgencyTask) => Promise<void>;
   onDeleteTask: (task: AgencyTask) => void;
@@ -123,6 +128,8 @@ export function TasksModule({
   onCreateTask,
   onUpdateTask,
   onUpdateStatus,
+  onBulkUpdateStatus,
+  onBulkUpdatePriority,
   onCheckInTask,
   onCheckOutTask,
   onDeleteTask,
@@ -159,6 +166,9 @@ export function TasksModule({
   const [viewingTask, setViewingTask] = useState<AgencyTask | null>(null);
   const [historyTask, setHistoryTask] = useState<AgencyTask | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkPriority, setBulkPriority] = useState<TaskPriority>('medium');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notifyAssignee, setNotifyAssignee] = useState(true);
@@ -346,6 +356,85 @@ export function TasksModule({
     () => calculateTaskSummary(filteredTasks, todayIso, nowMs),
     [filteredTasks, todayIso, nowMs]
   );
+
+  const editableFilteredTaskIds = useMemo(
+    () =>
+      filteredTasks
+        .filter(
+          (tk) =>
+            getTaskPermissionsForCaller(tk, {
+              uid: currentUserUid,
+              isCrmAdmin,
+              accessLevel,
+            }).canEdit
+        )
+        .map((tk) => tk.id),
+    [filteredTasks, currentUserUid, isCrmAdmin, accessLevel]
+  );
+
+  useEffect(() => {
+    setSelectedIds((prev) => pruneBulkSelection(prev, editableFilteredTaskIds));
+  }, [editableFilteredTaskIds]);
+
+  const selectAllState = useMemo(
+    () => computeSelectAllState(selectedIds, editableFilteredTaskIds),
+    [selectedIds, editableFilteredTaskIds]
+  );
+
+  const selectedTasksList = useMemo(
+    () => filteredTasks.filter((tk) => selectedIds.has(tk.id)),
+    [filteredTasks, selectedIds]
+  );
+
+  const toggleSelectOne = (taskId: string) => {
+    setSelectedIds((prev) => toggleBulkSelectionId(prev, taskId));
+  };
+
+  const toggleSelectAll = () => {
+    if (selectAllState.allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(editableFilteredTaskIds));
+    }
+  };
+
+  const handleApplyBulkStatus = async (status: TaskStatus) => {
+    if (selectedTasksList.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      if (onBulkUpdateStatus) {
+        await onBulkUpdateStatus(selectedTasksList, status);
+      } else {
+        for (const task of selectedTasksList) {
+          if (task.status !== status) {
+            await onUpdateStatus(task.id, status);
+          }
+        }
+      }
+      setSelectedIds(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleApplyBulkPriority = async (priority: TaskPriority) => {
+    if (selectedTasksList.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      if (onBulkUpdatePriority) {
+        await onBulkUpdatePriority(selectedTasksList, priority);
+      } else {
+        for (const task of selectedTasksList) {
+          if (task.priority !== priority) {
+            await onUpdateTask(task.id, { priority }, false);
+          }
+        }
+      }
+      setSelectedIds(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const historySessions = useMemo(() => {
     if (!historyTask) return [];
@@ -1006,15 +1095,32 @@ export function TasksModule({
                         accessLevel,
                       });
 
+                      const isSelected = selectedIds.has(task.id);
+
                       return (
                         <article
                           key={task.id}
                           className={`bg-white rounded-md p-3.5 border transition-colors space-y-3 ${
-                            live ? 'border-[#16A34A] ring-1 ring-[#16A34A]/30' : 'border-[#E5E5E2]'
+                            isSelected
+                              ? 'border-[#0A0A0A] ring-1 ring-[#FECD04] bg-[#FFFDF4]'
+                              : live
+                                ? 'border-[#16A34A] ring-1 ring-[#16A34A]/30'
+                                : 'border-[#E5E5E2]'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 space-y-1">
+                            <div className="min-w-0 space-y-1 flex items-start gap-2">
+                              {perms.canEdit && (
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select task ${task.title}`}
+                                  disabled={bulkBusy}
+                                  checked={isSelected}
+                                  onChange={() => toggleSelectOne(task.id)}
+                                  className="mt-0.5 w-4 h-4 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
                                   className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide rounded ${
@@ -1044,6 +1150,7 @@ export function TasksModule({
                               >
                                 {task.title}
                               </button>
+                              </div>
                             </div>
 
                             <div className="flex items-center gap-0.5 shrink-0">
@@ -1207,6 +1314,19 @@ export function TasksModule({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#F7F7F5] border-b border-[#E5E5E2] text-[11px] uppercase tracking-wider text-[#525866]">
+                  <th className="py-3 pl-4 pr-2 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all visible tasks"
+                      disabled={editableFilteredTaskIds.length === 0 || bulkBusy}
+                      checked={selectAllState.allSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = selectAllState.someSelected;
+                      }}
+                      onChange={toggleSelectAll}
+                      className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer disabled:opacity-40"
+                    />
+                  </th>
                   <th className="py-3 px-4 font-semibold">Task</th>
                   <th className="py-3 px-3 font-semibold">Assignee / Team</th>
                   <th className="py-3 px-3 font-semibold">Status</th>
@@ -1230,12 +1350,29 @@ export function TasksModule({
                     isCrmAdmin,
                     accessLevel,
                   });
+                  const isSelected = selectedIds.has(task.id);
 
                   return (
                     <tr
                       key={task.id}
-                      className={live ? 'bg-[#F0FDF4]' : 'hover:bg-[#FAFAFA]'}
+                      className={
+                        isSelected
+                          ? 'bg-[#FFFDF0]'
+                          : live
+                            ? 'bg-[#F0FDF4]'
+                            : 'hover:bg-[#FAFAFA]'
+                      }
                     >
+                      <td className="py-3 pl-4 pr-2 w-10">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select task ${task.title}`}
+                          disabled={!perms.canEdit || bulkBusy}
+                          checked={isSelected}
+                          onChange={() => toggleSelectOne(task.id)}
+                          className="w-4 h-4 rounded border-[#D0D5DD] accent-[#0A0A0A] cursor-pointer disabled:opacity-30"
+                        />
+                      </td>
                       <td className="py-3 px-4 min-w-[240px]">
                         <div className="flex items-center gap-1.5 mb-0.5">
                           <span
@@ -2004,6 +2141,85 @@ export function TasksModule({
                 </ul>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Bulk Action Toolbar for Selected Tasks */}
+      {selectedTasksList.length > 0 && (
+        <div
+          role="region"
+          aria-label="Bulk actions for selected tasks"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-24px)] max-w-3xl bg-[#0A0A0A] text-white border border-[#2E2E2E] rounded-xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="font-mono text-xs font-bold text-[#FECD04] tabular-nums whitespace-nowrap">
+              {selectedTasksList.length} selected
+            </span>
+            {selectAllState.selectedCount < selectAllState.eligibleCount && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set(editableFilteredTaskIds))}
+                className="text-xs text-[#D4D4D4] hover:text-white underline whitespace-nowrap"
+              >
+                Select all {selectAllState.eligibleCount}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {TASK_STATUS_META.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => void handleApplyBulkStatus(st.id)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors disabled:opacity-60 whitespace-nowrap ${
+                  st.id === 'done'
+                    ? 'bg-[#FECD04] text-[#0A0A0A] hover:bg-[#E5B800]'
+                    : 'bg-[#1A1A1A] text-white border border-[#3A3A3A] hover:bg-[#2A2A2A]'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+
+            <div className="hidden sm:flex items-center gap-1.5 pl-1 border-l border-[#2E2E2E]">
+              <label htmlFor="task-bulk-priority-select" className="sr-only">
+                Set priority for selected tasks
+              </label>
+              <select
+                id="task-bulk-priority-select"
+                value={bulkPriority}
+                disabled={bulkBusy}
+                onChange={(e) => setBulkPriority(e.target.value as TaskPriority)}
+                className="px-2 py-1.5 text-xs bg-[#1A1A1A] text-white border border-[#3A3A3A] rounded-md focus:outline-none"
+              >
+                {TASK_PRIORITY_META.map((pr) => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => void handleApplyBulkPriority(bulkPriority)}
+                className="px-2.5 py-1.5 text-xs font-medium bg-white/10 text-white hover:bg-white/20 rounded-md transition-colors disabled:opacity-60 whitespace-nowrap"
+              >
+                Set priority
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => setSelectedIds(new Set())}
+              aria-label="Clear selection"
+              className="p-1.5 text-[#A3A3A3] hover:text-white hover:bg-white/10 rounded-md transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
       )}

@@ -33,6 +33,20 @@
         "convertedAt": { "type": "string", "maxLength": 32 },
         "activities": { "type": "object", "description": "Bounded map of up to 22 CRM activity keys to pending/done/na status." },
         "activityDates": { "type": "object", "description": "Bounded map of up to 22 CRM activity keys to ISO completion date strings." },
+        "tags": {
+          "type": "array",
+          "maxItems": 10,
+          "description": "Custom color-coded industry or service tags embedded on the lead or opportunity.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 28 },
+              "color": { "type": "string", "enum": ["amber", "blue", "emerald", "rose", "violet", "cyan", "orange", "slate"] }
+            },
+            "required": ["id", "label", "color"]
+          }
+        },
         "notes": { "type": "string", "maxLength": 2000 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "object", "format": "timestamp" },
@@ -478,6 +492,183 @@
         "lastActiveMs", "lastUpdatedMs", "activeMinutesToday", "idleMinutesToday",
         "activityPercent", "businessUnit", "functionalTeam", "ownerId", "updatedAt"
       ]
+    },
+    "TourPlan": {
+      "title": "Field Sales Tour Plan",
+      "description": "Scheduled territory beat or tour plan for a field sales representative.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "date": { "type": "string", "maxLength": 32 },
+        "territory": { "type": "string", "maxLength": 100 },
+        "repUid": { "type": "string", "maxLength": 128 },
+        "repName": { "type": "string", "maxLength": 100 },
+        "targetVisits": { "type": "number" },
+        "completedVisits": { "type": "number" },
+        "estimatedKm": { "type": "number" },
+        "status": { "type": "string", "enum": ["planned", "active", "completed", "cancelled"] },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "title", "date", "territory", "repUid", "repName", "targetVisits",
+        "completedVisits", "estimatedKm", "status", "businessUnit", "notes",
+        "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "FieldVisit": {
+      "title": "Geo-Verified Field Visit",
+      "description": "Client site visit check-in/out with distance, allowance, and expense claim link.",
+      "type": "object",
+      "properties": {
+        "tourPlanId": { "type": "string", "maxLength": 128 },
+        "leadId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "locationLabel": { "type": "string", "maxLength": 180 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "visitDate": { "type": "string", "maxLength": 32 },
+        "checkInTime": { "type": "string", "maxLength": 16 },
+        "checkOutTime": { "type": "string", "maxLength": 16 },
+        "distanceKm": { "type": "number" },
+        "ratePerKm": { "type": "number" },
+        "travelAllowance": { "type": "number" },
+        "expenseClaimed": { "type": "boolean" },
+        "outcome": { "type": "string", "enum": ["interested", "demo_done", "order_taken", "follow_up", "service_completed", "no_response"] },
+        "repUid": { "type": "string", "maxLength": 128 },
+        "repName": { "type": "string", "maxLength": 100 },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "notes": { "type": "string", "maxLength": 1200 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "tourPlanId", "leadId", "clientId", "clientName", "locationLabel",
+        "visitDate", "checkInTime", "checkOutTime", "distanceKm", "ratePerKm",
+        "travelAllowance", "expenseClaimed", "outcome", "repUid", "repName",
+        "businessUnit", "notes", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "ServiceTicket": {
+      "title": "Field Service Ticket",
+      "description": "Service call with SLA timer, engineer assignment, and sector preset.",
+      "type": "object",
+      "properties": {
+        "ticketNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "equipmentId": { "type": "string", "maxLength": 128 },
+        "equipmentName": { "type": "string", "maxLength": 120 },
+        "sector": { "type": "string", "enum": ["medical_diagnostics", "industrial_manufacturing", "textile_apparel", "distribution_wholesale", "solar_renewable", "lab_scientific"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "status": { "type": "string", "enum": ["open", "assigned", "in_progress", "resolved", "closed"] },
+        "engineerUid": { "type": "string", "maxLength": 128 },
+        "engineerName": { "type": "string", "maxLength": 100 },
+        "slaHours": { "type": "number" },
+        "slaDueIso": { "type": "string", "maxLength": 40 },
+        "resolvedAtIso": { "type": "string", "maxLength": 40 },
+        "visitNotes": { "type": "string", "maxLength": 1200 },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "ticketNumber", "title", "clientId", "clientName", "equipmentId",
+        "equipmentName", "sector", "priority", "status", "engineerUid",
+        "engineerName", "slaHours", "slaDueIso", "resolvedAtIso", "visitNotes",
+        "businessUnit", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "AmcContract": {
+      "title": "Annual Maintenance Contract",
+      "description": "Preventive maintenance contract with renewal countdown and visit quota.",
+      "type": "object",
+      "properties": {
+        "contractNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "equipmentName": { "type": "string", "maxLength": 120 },
+        "sector": { "type": "string", "enum": ["medical_diagnostics", "industrial_manufacturing", "textile_apparel", "distribution_wholesale", "solar_renewable", "lab_scientific"] },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "annualValue": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "INR", "EUR", "GBP"] },
+        "visitsPerYear": { "type": "number" },
+        "visitsCompleted": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "due_soon", "expired", "cancelled"] },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "contractNumber", "clientId", "clientName", "equipmentName", "sector",
+        "startDate", "endDate", "annualValue", "currency", "visitsPerYear",
+        "visitsCompleted", "status", "businessUnit", "notes", "ownerId",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "EquipmentAsset": {
+      "title": "Equipment & Warranty Asset",
+      "description": "Installed customer asset with warranty and calibration schedule tracking.",
+      "type": "object",
+      "properties": {
+        "serialNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "model": { "type": "string", "maxLength": 100 },
+        "sector": { "type": "string", "enum": ["medical_diagnostics", "industrial_manufacturing", "textile_apparel", "distribution_wholesale", "solar_renewable", "lab_scientific"] },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "installDate": { "type": "string", "maxLength": 32 },
+        "warrantyUntil": { "type": "string", "maxLength": 32 },
+        "nextCalibrationDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "maintenance", "warranty_expiring", "retired"] },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "serialNumber", "name", "model", "sector", "clientId", "clientName",
+        "installDate", "warrantyUntil", "nextCalibrationDate", "status",
+        "businessUnit", "notes", "ownerId", "createdAt", "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "Product / Inventory SKU",
+      "description": "Catalog SKU with live warehouse stock quantity and reorder level.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["equipment", "spares", "consumables", "panels", "textiles", "services"] },
+        "unit": { "type": "string", "maxLength": 24 },
+        "unitPrice": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "INR", "EUR", "GBP"] },
+        "stockQty": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "warehouseBin": { "type": "string", "maxLength": 40 },
+        "sector": { "type": "string", "enum": ["medical_diagnostics", "industrial_manufacturing", "textile_apparel", "distribution_wholesale", "solar_renewable", "lab_scientific"] },
+        "businessUnit": { "type": "string", "enum": ["ADCA", "SB", "SBS"] },
+        "notes": { "type": "string", "maxLength": 800 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": [
+        "sku", "name", "category", "unit", "unitPrice", "currency", "stockQty",
+        "reorderLevel", "warehouseBin", "sector", "businessUnit", "notes",
+        "ownerId", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -573,7 +764,44 @@
     "/workActivity/{userId}": {
       "schema": { "$ref": "#/entities/WorkActivity" },
       "description": "One lightweight presence document per employee updated only on status change or 5-minute heartbeat."
+    },
+    "/tourPlans/{planId}": {
+      "schema": { "$ref": "#/entities/TourPlan" },
+      "description": "Field sales territory beat and tour plans."
+    },
+    "/fieldVisits/{visitId}": {
+      "schema": { "$ref": "#/entities/FieldVisit" },
+      "description": "Geo-verified client visits with distance and travel allowance."
+    },
+    "/serviceTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/ServiceTicket" },
+      "description": "Field service calls with SLA timers and engineer assignments."
+    },
+    "/amcContracts/{contractId}": {
+      "schema": { "$ref": "#/entities/AmcContract" },
+      "description": "Annual Maintenance Contracts with renewal countdowns and visit quotas."
+    },
+    "/equipmentAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/EquipmentAsset" },
+      "description": "Installed equipment, warranty, and calibration registry."
+    },
+    "/inventoryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Product SKU catalog with warehouse stock levels and reorder thresholds."
     }
+  },
+  "relationships": {
+    "clients": ["projects.clientId", "invoices.clientName", "expenses.clientName", "leads.company"],
+    "leads": ["leadActivities.leadId", "salesOrders.leadId", "tasks.linkedLeadId", "timesheets.linkedLeadId", "crmHistory.leadId", "messages.linkedLeadId", "directMessages.linkedLeadId"],
+    "projects": ["clients.id (via clientId)", "salesOrders.id (via orderId)", "tasks.linkedProjectId", "users.uid (via assignedToUid)"],
+    "tasks": ["leads.id (via linkedLeadId)", "projects.id (via linkedProjectId)", "leadActivities.id (via linkedActivityId)", "salesOrders.id (via linkedOrderId)", "users.uid (via assignedToUid)"],
+    "leadActivities": ["leads.id (via leadId)", "tasks.linkedActivityId", "timesheets.linkedActivityId", "users.uid (via assignedToUid)"],
+    "invoices": ["salesOrders.id (via orderId)", "clients.name (via clientName)"],
+    "expenses": ["clients.name (via clientName)"],
+    "users": ["teamMembers.linkedUserId", "workActivity.userId", "timesheets.userId", "leads.assignedToUid", "tasks.assignedToUid", "notifications.recipientUid"],
+    "teamMembers": ["users.memberId", "attendance.memberId", "timesheets.memberId", "leaveRequests.memberId", "payrollRecords.memberId", "hrDocuments.memberId", "workActivity.memberId", "approvals.requestedBy"],
+    "approvals": ["teamMembers.name (via requestedBy / approverName)", "businessUnit (ADCA | SB | SBS)"],
+    "notifications": ["auto-deleted permanently once read by recipient (or CRM admin for admin_event); sender inmail copy preserved until recipient reads"]
   }
 }
 

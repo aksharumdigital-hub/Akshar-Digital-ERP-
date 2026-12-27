@@ -59,6 +59,23 @@ export const leadActivityDatesSchema = z
   .record(leadActivityKeySchema, z.string().trim().max(32))
   .optional();
 
+export const leadTagColorSchema = z.enum([
+  'amber',
+  'blue',
+  'emerald',
+  'rose',
+  'violet',
+  'cyan',
+  'orange',
+  'slate',
+]);
+
+export const leadTagSchema = z.object({
+  id: z.string().trim().min(1).max(40).regex(/^[a-zA-Z0-9_-]+$/),
+  label: z.string().trim().min(1, 'Tag name is required.').max(28),
+  color: leadTagColorSchema,
+});
+
 export const leadInputSchema = z.object({
   title: z.string().trim().min(1, 'Title or opportunity name is required.').max(140),
   company: z.string().trim().min(1, 'Business name is required.').max(120),
@@ -87,6 +104,7 @@ export const leadInputSchema = z.object({
   convertedAt: z.string().trim().max(32).optional(),
   activities: leadActivitiesSchema,
   activityDates: leadActivityDatesSchema,
+  tags: z.array(leadTagSchema).max(10, 'Maximum 10 tags per record.').optional(),
   notes: z.string().trim().max(2000),
 });
 

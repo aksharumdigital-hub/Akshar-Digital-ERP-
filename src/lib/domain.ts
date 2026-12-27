@@ -35,6 +35,7 @@ import type {
   WorkflowTrigger,
   WorkMode,
 } from '../types/crm';
+import { sanitizeLeadTags } from './leadTags';
 
 export const PIPELINE_STAGES: {
   id: LeadStage;
@@ -5822,6 +5823,7 @@ export function sanitizeLeadCreatePayload(
     convertedAt: toBoundedString(data.convertedAt, 32),
     activities: sanitizeLeadActivityMap(data.activities),
     activityDates: sanitizeLeadActivityDateMap(data.activityDates),
+    tags: sanitizeLeadTags(data.tags),
     notes: toBoundedString(data.notes, 2000),
   };
 }
@@ -5929,6 +5931,9 @@ export function sanitizeLeadUpdatePayload(
   }
   if ('activityDates' in data && data.activityDates !== undefined) {
     out.activityDates = sanitizeLeadActivityDateMap(data.activityDates);
+  }
+  if ('tags' in data && data.tags !== undefined) {
+    out.tags = sanitizeLeadTags(data.tags);
   }
   if ('notes' in data && data.notes !== undefined) {
     out.notes = toBoundedString(data.notes, 2000);
@@ -6367,3 +6372,122 @@ export function summarizeWorkActivities(
     totalActiveMinutes,
   };
 }
+
+// --- Notification Auto-Read & Permanent Delete Helpers ---
+
+export interface NotificationDeleteCaller {
+  uid: string;
+  isCrmAdmin: boolean;
+}
+
+/**
+ * Mirrors firestore.rules delete rules while ensuring In-Mail sender copies
+ * are never auto-deleted before the recipient actually reads them.
+ */
+export function canAutoDeleteNotification(
+  item: Pick<AppNotification, 'channel' | 'category' | 'ownerId' | 'recipientUid' | 'read'>,
+  caller: NotificationDeleteCaller
+): boolean {
+  if (!caller.uid) return false;
+  if (item.category === 'admin_event') {
+    return caller.isCrmAdmin;
+  }
+  if (item.channel === 'inmail') {
+    return item.recipientUid === caller.uid;
+  }
+  return item.recipientUid === caller.uid || (!item.recipientUid && item.ownerId === caller.uid);
+}
+
+/**
+ * Returns notifications/alerts that are already marked read and safe for the
+ * current user to permanently delete.
+ */
+export function getAutoDeletableReadNotifications(
+  items: AppNotification[],
+  caller: NotificationDeleteCaller
+): AppNotification[] {
+  if (!caller.uid || items.length === 0) return [];
+  return items.filter((item) => item.read && canAutoDeleteNotification(item, caller));
+}
+
+/**
+ * Returns all readable incoming notifications/alerts for the current user that
+ * should be permanently deleted when clearing / auto-reading.
+ */
+export function getReadableNotificationsForDelete(
+  items: AppNotification[],
+  caller: NotificationDeleteCaller,
+  filter?: {
+    tab?: 'all' | 'admin' | 'alerts' | 'inbox';
+  }
+): AppNotification[] {
+  if (!caller.uid || items.length === 0) return [];
+  const tab = filter?.tab ?? 'all';
+  return items.filter((item) => {
+    if (!canAutoDeleteNotification(item, caller)) return false;
+    if (tab === 'admin') return item.category === 'admin_event';
+    if (tab === 'alerts') return item.channel === 'notification' && item.category !== 'admin_event';
+    if (tab === 'inbox') return item.channel === 'inmail' && item.recipientUid === caller.uid;
+    return true;
+  });
+}
+
+// --- Bulk Selection Helpers (Leads & Tasks) ---
+
+export interface BulkSelectAllState {
+  selectedCount: number;
+  eligibleCount: number;
+  allSelected: boolean;
+  someSelected: boolean;
+}
+
+export function toggleBulkSelectionId(prev: Set<string>, id: string): Set<string> {
+  const next = new Set(prev);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  return next;
+}
+
+export function pruneBulkSelection(prev: Set<string>, eligibleIds: string[]): Set<string> {
+  if (prev.size === 0) return prev;
+  const allowed = new Set(eligibleIds);
+  let changed = false;
+  const next = new Set<string>();
+  for (const id of prev) {
+    if (allowed.has(id)) {
+      next.add(id);
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : prev;
+}
+
+export function computeSelectAllState(
+  selected: Set<string>,
+  eligibleIds: string[]
+): BulkSelectAllState {
+  if (eligibleIds.length === 0) {
+    return {
+      selectedCount: 0,
+      eligibleCount: 0,
+      allSelected: false,
+      someSelected: false,
+    };
+  }
+  let selectedCount = 0;
+  for (const id of eligibleIds) {
+    if (selected.has(id)) selectedCount += 1;
+  }
+  return {
+    selectedCount,
+    eligibleCount: eligibleIds.length,
+    allSelected: selectedCount === eligibleIds.length,
+    someSelected: selectedCount > 0 && selectedCount < eligibleIds.length,
+  };
+}
+
+

@@ -35,6 +35,8 @@ import {
   calculateTeamWorkload,
   calculateUserGamificationStats,
   calculateWorkforceSummary,
+  canAutoDeleteNotification,
+  computeSelectAllState,
   computeScreenFrameChange,
   countAccessibleModules,
   countUnreadDirectMessages,
@@ -54,6 +56,7 @@ import {
   generateNextLeadCode,
   generateNextOrderNumber,
   getActivityElapsedSeconds,
+  getAutoDeletableReadNotifications,
   getDefaultProbabilityForStage,
   getDirectChatThreadId,
   getFunctionalTeamMeta,
@@ -62,6 +65,7 @@ import {
   getMemberTeams,
   getMyDaySnapshot,
   getPermissionPreset,
+  getReadableNotificationsForDelete,
   getSafeHttpUrl,
   getTaskElapsedSeconds,
   getTeamRemovalUpdate,
@@ -82,6 +86,7 @@ import {
   normalizeFunctionalTeam,
   normalizeMyDayShortcuts,
   PRIMARY_ADMIN_EMAIL,
+  pruneBulkSelection,
   reorderMyDayShortcuts,
   sanitizeTaskPayload,
   selectBestTeamMemberForUser,
@@ -92,6 +97,7 @@ import {
   sanitizeLeadUpdatePayload,
   sanitizeNotificationPayload,
   sanitizeTeamMemberWritePayload,
+  toggleBulkSelectionId,
   toggleMemberTeam,
   togglePollVote,
   toggleReactionMap,
@@ -3448,4 +3454,121 @@ test('isFirestoreQuotaError detects raw SDK codes and wrapped quota-exceeded mes
     true
   );
 });
+
+test('notification auto-delete helpers protect sender In-Mail and scope admin_event deletes to CRM admins', () => {
+  const base = {
+    title: 'Alert',
+    body: 'Body',
+    recipientEmail: 'r@example.com',
+    recipientName: 'Riddhi',
+    senderUid: 'sender-1',
+    senderName: 'Sender',
+    senderEmail: 's@example.com',
+    linkedLeadId: '',
+    linkedActivityId: '',
+  };
+
+  const personalForRecipient = {
+    ...base,
+    id: 'n1',
+    channel: 'notification' as const,
+    category: 'lead_assigned' as const,
+    ownerId: 'sender-1',
+    recipientUid: 'rec-1',
+    read: false,
+  };
+  const personalOwnerOnly = {
+    ...base,
+    id: 'n2',
+    channel: 'notification' as const,
+    category: 'system' as const,
+    ownerId: 'rec-1',
+    recipientUid: '',
+    read: true,
+  };
+  const inmailForRecipient = {
+    ...base,
+    id: 'n3',
+    channel: 'inmail' as const,
+    category: 'message' as const,
+    ownerId: 'sender-1',
+    recipientUid: 'rec-1',
+    read: true,
+  };
+  const adminEvent = {
+    ...base,
+    id: 'n4',
+    channel: 'notification' as const,
+    category: 'admin_event' as const,
+    ownerId: 'rec-1',
+    recipientUid: 'ALL_ADMINS',
+    read: false,
+  };
+
+  // Sender must NOT auto-delete recipient's personal notification or sent In-Mail
+  assert.equal(canAutoDeleteNotification(personalForRecipient, { uid: 'sender-1', isCrmAdmin: false }), false);
+  assert.equal(canAutoDeleteNotification(inmailForRecipient, { uid: 'sender-1', isCrmAdmin: false }), false);
+  // Recipient CAN auto-delete their own incoming notifications and In-Mail
+  assert.equal(canAutoDeleteNotification(personalForRecipient, { uid: 'rec-1', isCrmAdmin: false }), true);
+  assert.equal(canAutoDeleteNotification(personalOwnerOnly, { uid: 'rec-1', isCrmAdmin: false }), true);
+  assert.equal(canAutoDeleteNotification(inmailForRecipient, { uid: 'rec-1', isCrmAdmin: false }), true);
+  // Only CRM admins can auto-delete admin_event alerts
+  assert.equal(canAutoDeleteNotification(adminEvent, { uid: 'rec-1', isCrmAdmin: false }), false);
+  assert.equal(canAutoDeleteNotification(adminEvent, { uid: 'admin-1', isCrmAdmin: true }), true);
+
+  const all = [personalForRecipient, personalOwnerOnly, inmailForRecipient, adminEvent];
+  assert.deepEqual(
+    getAutoDeletableReadNotifications(all, { uid: 'rec-1', isCrmAdmin: false }).map((n) => n.id),
+    ['n2', 'n3']
+  );
+  assert.deepEqual(
+    getReadableNotificationsForDelete(all, { uid: 'rec-1', isCrmAdmin: false }, { tab: 'alerts' }).map((n) => n.id),
+    ['n1', 'n2']
+  );
+  assert.deepEqual(
+    getReadableNotificationsForDelete(all, { uid: 'rec-1', isCrmAdmin: false }, { tab: 'inbox' }).map((n) => n.id),
+    ['n3']
+  );
+  assert.deepEqual(
+    getReadableNotificationsForDelete(all, { uid: 'admin-1', isCrmAdmin: true }, { tab: 'admin' }).map((n) => n.id),
+    ['n4']
+  );
+  assert.deepEqual(
+    getReadableNotificationsForDelete(all, { uid: 'sender-1', isCrmAdmin: false }),
+    []
+  );
+});
+
+test('bulk selection helpers toggle IDs, prune filtered items, and compute indeterminate select-all state', () => {
+  const s0 = new Set<string>();
+  const s1 = toggleBulkSelectionId(s0, 'a');
+  assert.deepEqual(Array.from(s1), ['a']);
+  assert.equal(s0.size, 0); // immutable
+
+  const s2 = toggleBulkSelectionId(s1, 'b');
+  const s3 = toggleBulkSelectionId(s2, 'a');
+  assert.deepEqual(Array.from(s3), ['b']);
+
+  assert.deepEqual(
+    computeSelectAllState(s0, ['a', 'b', 'c']),
+    { selectedCount: 0, eligibleCount: 3, allSelected: false, someSelected: false }
+  );
+  assert.deepEqual(
+    computeSelectAllState(s2, ['a', 'b', 'c']),
+    { selectedCount: 2, eligibleCount: 3, allSelected: false, someSelected: true }
+  );
+  assert.deepEqual(
+    computeSelectAllState(new Set(['a', 'b', 'c']), ['a', 'b', 'c']),
+    { selectedCount: 3, eligibleCount: 3, allSelected: true, someSelected: false }
+  );
+  assert.deepEqual(
+    computeSelectAllState(s2, []),
+    { selectedCount: 0, eligibleCount: 0, allSelected: false, someSelected: false }
+  );
+
+  const pruned = pruneBulkSelection(new Set(['a', 'b', 'gone']), ['a', 'c']);
+  assert.deepEqual(Array.from(pruned), ['a']);
+});
+
+
 
