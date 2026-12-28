@@ -211,9 +211,11 @@ import {
 } from './lib/taskRecurrence';
 import {
   ADMIN_ALERT_RECIPIENT_UID,
+  buildActivityPatchFromTaskUpdate,
   buildErpAssistantContext,
   buildLeadRepairFields,
   buildLeadsCsv,
+  buildTaskPatchFromActivityUpdate,
   buildTaskPayloadFromActivity,
   calculateAgencyLeaderboard,
   calculateTaskCheckOutPayload,
@@ -556,6 +558,9 @@ function CrmApp() {
   const loadedLazyKeysRef = useRef<Set<string>>(new Set());
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const quotaNotifiedRef = useRef(false);
+  const taskCheckInOutBusyRef = useRef<Set<string>>(new Set());
+  const activityTimerBusyRef = useRef<Set<string>>(new Set());
+  const syncActivitiesBusyRef = useRef(false);
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -2247,6 +2252,7 @@ function CrmApp() {
     if (!user) return;
     const activityId = await createLeadActivity(user.uid, data);
     // Automatically mirror the new activity as a synced task in Task Management & My Day
+    let taskSynced = false;
     try {
       const taskPayload = buildTaskPayloadFromActivity(
         {
@@ -2266,6 +2272,7 @@ function CrmApp() {
         linkedMember?.department || 'sales'
       );
       await createTask(user.uid, taskPayload);
+      taskSynced = true;
     } catch (err) {
       console.error('Failed to auto-sync new activity to tasks:', err);
     }
@@ -2298,7 +2305,11 @@ function CrmApp() {
       linkedLeadId: data.leadId,
       linkedActivityId: activityId,
     });
-    showToast('Activity created & synced to Tasks.');
+    if (taskSynced) {
+      showToast('Activity created & synced to Tasks.');
+    } else {
+      showToast('Activity created, but syncing to Tasks failed. Use Sync in Tasks to retry.', 'error');
+    }
   };
 
   const handleUpdateActivity = async (
@@ -2307,21 +2318,32 @@ function CrmApp() {
   ) => {
     await updateLeadActivity(item.id, data);
     const linkedTask = tasks.find((tk) => tk.linkedActivityId === item.id);
+    let taskSyncFailed = false;
     if (linkedTask) {
-      try {
-        const taskPatch: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
-        if (data.title !== undefined) taskPatch.title = data.title.trim().slice(0, 180);
-        if (data.dueDate !== undefined) taskPatch.dueDate = data.dueDate;
-        if (data.status !== undefined) taskPatch.status = mapActivityStatusToTaskStatus(data.status);
-        if (data.assignedToUid !== undefined) taskPatch.assignedToUid = data.assignedToUid;
-        if (data.assignedToName !== undefined) taskPatch.assignedToName = data.assignedToName;
-        if (data.assignedToEmail !== undefined) taskPatch.assignedToEmail = data.assignedToEmail;
-        if (data.businessUnit !== undefined) taskPatch.businessUnit = data.businessUnit;
-        if (Object.keys(taskPatch).length > 0) {
-          await updateTask(linkedTask.id, taskPatch);
+      const taskPatch = buildTaskPatchFromActivityUpdate(data);
+      const mergedTask = { ...linkedTask, ...taskPatch } as AgencyTask;
+      const spawnCheck =
+        taskPatch.status === 'done' && linkedTask.status !== 'done'
+          ? shouldSpawnNextOccurrence(mergedTask, 'done')
+          : { spawn: false, nextDueDate: null };
+      const finalPatch =
+        spawnCheck.spawn && spawnCheck.nextDueDate
+          ? { ...taskPatch, recurrenceNextSpawned: true }
+          : taskPatch;
+      if (Object.keys(finalPatch).length > 0) {
+        try {
+          await updateTask(linkedTask.id, finalPatch);
+          if (spawnCheck.spawn && spawnCheck.nextDueDate) {
+            try {
+              await spawnNextRecurringTask(mergedTask, spawnCheck.nextDueDate);
+            } catch (spawnErr) {
+              console.error('Failed to spawn next recurring task from activity update:', spawnErr);
+            }
+          }
+        } catch (err) {
+          taskSyncFailed = true;
+          console.error('Failed to sync activity update to linked task:', err);
         }
-      } catch (err) {
-        console.error('Failed to sync activity update to linked task:', err);
       }
     }
     const changes: string[] = [];
@@ -2371,7 +2393,11 @@ function CrmApp() {
       linkedLeadId: item.leadId,
       linkedActivityId: item.id,
     });
-    showToast('Activity updated.');
+    if (taskSyncFailed) {
+      showToast('Activity updated, but syncing changes to its linked task failed.', 'error');
+    } else {
+      showToast('Activity updated.');
+    }
   };
 
   const handleUpdateActivityStatus = async (
@@ -2380,10 +2406,26 @@ function CrmApp() {
   ) => {
     await updateLeadActivity(item.id, { status });
     const linkedTask = tasks.find((tk) => tk.linkedActivityId === item.id);
+    let taskSyncFailed = false;
     if (linkedTask) {
+      const nextTaskStatus = mapActivityStatusToTaskStatus(status);
+      const spawnCheck =
+        nextTaskStatus === 'done' && linkedTask.status !== 'done'
+          ? shouldSpawnNextOccurrence(linkedTask, 'done')
+          : { spawn: false, nextDueDate: null };
       try {
-        await updateTaskStatus(linkedTask.id, mapActivityStatusToTaskStatus(status));
+        if (spawnCheck.spawn && spawnCheck.nextDueDate) {
+          await updateTask(linkedTask.id, { status: nextTaskStatus, recurrenceNextSpawned: true });
+          try {
+            await spawnNextRecurringTask(linkedTask, spawnCheck.nextDueDate);
+          } catch (spawnErr) {
+            console.error('Failed to spawn next recurring task from activity status sync:', spawnErr);
+          }
+        } else {
+          await updateTaskStatus(linkedTask.id, nextTaskStatus);
+        }
       } catch (err) {
+        taskSyncFailed = true;
         console.error('Failed to sync activity status to linked task:', err);
       }
     }
@@ -2404,7 +2446,14 @@ function CrmApp() {
       linkedLeadId: item.leadId,
       linkedActivityId: item.id,
     });
-    showToast(`Activity marked ${status.replace('_', ' ')}.`);
+    if (taskSyncFailed) {
+      showToast(
+        `Activity marked ${status.replace('_', ' ')}, but linked task could not be synced.`,
+        'error'
+      );
+    } else {
+      showToast(`Activity marked ${status.replace('_', ' ')}.`);
+    }
   };
 
   const handleReassignActivity = async (
@@ -2417,15 +2466,20 @@ function CrmApp() {
       assignedToEmail: assignee.email,
     });
     const linkedTask = tasks.find((tk) => tk.linkedActivityId === item.id);
+    let taskSyncFailed = false;
     if (linkedTask) {
-      try {
-        await updateTask(linkedTask.id, {
-          assignedToUid: assignee.uid,
-          assignedToName: assignee.name,
-          assignedToEmail: assignee.email,
-        });
-      } catch (err) {
-        console.error('Failed to sync activity assignee to linked task:', err);
+      const taskPatch = buildTaskPatchFromActivityUpdate({
+        assignedToUid: assignee.uid,
+        assignedToName: assignee.name,
+        assignedToEmail: assignee.email,
+      });
+      if (Object.keys(taskPatch).length > 0) {
+        try {
+          await updateTask(linkedTask.id, taskPatch);
+        } catch (err) {
+          taskSyncFailed = true;
+          console.error('Failed to sync activity assignee to linked task:', err);
+        }
       }
     }
     void logCrmHistory({
@@ -2457,7 +2511,11 @@ function CrmApp() {
       linkedLeadId: item.leadId,
       linkedActivityId: item.id,
     });
-    showToast(`Assigned to ${assignee.name}.`);
+    if (taskSyncFailed) {
+      showToast(`Assigned to ${assignee.name}, but linked task could not be synced.`, 'error');
+    } else {
+      showToast(`Assigned to ${assignee.name}.`);
+    }
   };
 
   const handleStartTimer = async (item: LeadActivityItem) => {
@@ -2487,71 +2545,102 @@ function CrmApp() {
 
   const handleStopTimer = async (item: LeadActivityItem) => {
     if (!user) return;
-    const now = Date.now();
-    const startedMs = item.timerStartedAtMs || now;
-    const deltaSeconds = Math.max(0, Math.min(86400, Math.floor((now - startedMs) / 1000)));
-    const nextAccumulated = (item.accumulatedSeconds || 0) + deltaSeconds;
-
-    await updateLeadActivity(item.id, {
-      timerStartedAtMs: null,
-      accumulatedSeconds: nextAccumulated,
-    });
-
-    void logCrmHistory({
-      entityType: 'activity',
-      entityId: item.id,
-      leadId: item.leadId,
-      entityLabel: `${item.company} · ${item.title}`,
-      action: 'timer_stopped',
-      summary:
-        deltaSeconds >= 1
-          ? `Stopped timer (+${formatDurationSeconds(deltaSeconds)} logged to timesheets).`
-          : 'Stopped timer.',
-      assignedToUid: item.assignedToUid || '',
-      businessUnit: item.businessUnit || 'ADCA',
-    });
-
-    if (deltaSeconds >= 1) {
-      const startDate = new Date(startedMs);
-      const endDate = new Date(now);
-      const teamId = normalizeFunctionalTeam(linkedMember?.department || 'operation');
-      const hours = Math.round((deltaSeconds / 3600) * 100) / 100;
-      await createTimesheetEntry(user.uid, {
-        userId: user.uid,
-        memberId: linkedMember?.id || user.uid,
-        memberName: linkedMember?.name || currentUserName,
-        date: endDate.toISOString().slice(0, 10),
-        source: 'activity_timer',
-        workMode: linkedMember?.workMode || 'office',
-        checkInIso: startDate.toISOString(),
-        checkOutIso: endDate.toISOString(),
-        checkInTime: formatTimeHHMM(startDate),
-        checkOutTime: formatTimeHHMM(endDate),
-        durationSeconds: deltaSeconds,
-        hours: Math.min(24, hours),
-        status: 'submitted',
-        linkedLeadId: item.leadId,
-        linkedActivityId: item.id,
-        activityTitle: `${item.company}: ${item.title}`.slice(0, 160),
-        businessUnit: item.businessUnit || 'ADCA',
-        functionalTeam: teamId,
-        notes: 'Logged automatically from activity timer.',
-      });
+    if (activityTimerBusyRef.current.has(item.id)) return;
+    const liveItem = leadActivities.find((a) => a.id === item.id) || item;
+    if (!(typeof liveItem.timerStartedAtMs === 'number' && liveItem.timerStartedAtMs > 0)) {
+      showToast(`Timer for "${liveItem.title}" is already stopped.`, 'info');
+      return;
     }
-    void notifyAdmins({
-      module: 'Activities',
-      title: `Timer stopped: ${item.title}`,
-      body:
-        deltaSeconds >= 1
-          ? `Stopped timer on "${item.title}" (${item.company}) · Logged ${formatDurationSeconds(deltaSeconds)}.`
-          : `Stopped timer on "${item.title}" (${item.company}).`,
-      linkedLeadId: item.leadId,
-      linkedActivityId: item.id,
-    });
-    if (deltaSeconds >= 1) {
-      showToast(`Stopped timer & logged ${formatDurationSeconds(deltaSeconds)} to timesheets.`);
-    } else {
-      showToast('Timer stopped.');
+
+    activityTimerBusyRef.current.add(liveItem.id);
+    try {
+      const now = Date.now();
+      const startedMs = liveItem.timerStartedAtMs;
+      const deltaSeconds = Math.max(0, Math.min(86400, Math.floor((now - startedMs) / 1000)));
+      const nextAccumulated = Math.min(36000000, Math.max(0, (liveItem.accumulatedSeconds || 0) + deltaSeconds));
+      let createdTimesheetId: string | null = null;
+
+      if (deltaSeconds >= 1) {
+        const startDate = new Date(startedMs);
+        const endDate = new Date(now);
+        const teamId = normalizeFunctionalTeam(linkedMember?.department || 'operation');
+        const hours = Math.round((deltaSeconds / 3600) * 100) / 100;
+        createdTimesheetId = await createTimesheetEntry(user.uid, {
+          userId: user.uid,
+          memberId: linkedMember?.id || user.uid,
+          memberName: linkedMember?.name || currentUserName,
+          date: endDate.toISOString().slice(0, 10),
+          source: 'activity_timer',
+          workMode: linkedMember?.workMode || 'office',
+          checkInIso: startDate.toISOString(),
+          checkOutIso: endDate.toISOString(),
+          checkInTime: formatTimeHHMM(startDate),
+          checkOutTime: formatTimeHHMM(endDate),
+          durationSeconds: deltaSeconds,
+          hours: Math.min(24, hours),
+          status: 'submitted',
+          linkedLeadId: liveItem.leadId,
+          linkedActivityId: liveItem.id,
+          activityTitle: `${liveItem.company}: ${liveItem.title}`.slice(0, 160),
+          businessUnit: liveItem.businessUnit || 'ADCA',
+          functionalTeam: teamId,
+          notes: 'Logged automatically from activity timer.',
+        });
+      }
+
+      try {
+        await updateLeadActivity(liveItem.id, {
+          timerStartedAtMs: null,
+          accumulatedSeconds: nextAccumulated,
+        });
+      } catch (updateErr) {
+        if (createdTimesheetId) {
+          try {
+            await deleteTimesheetEntry(createdTimesheetId);
+          } catch (rollbackErr) {
+            console.warn('Could not roll back timesheet entry after activity update failure:', rollbackErr);
+          }
+        }
+        throw updateErr;
+      }
+
+      void logCrmHistory({
+        entityType: 'activity',
+        entityId: liveItem.id,
+        leadId: liveItem.leadId,
+        entityLabel: `${liveItem.company} · ${liveItem.title}`,
+        action: 'timer_stopped',
+        summary:
+          deltaSeconds >= 1
+            ? `Stopped timer (+${formatDurationSeconds(deltaSeconds)} logged to timesheets).`
+            : 'Stopped timer.',
+        assignedToUid: liveItem.assignedToUid || '',
+        businessUnit: liveItem.businessUnit || 'ADCA',
+      });
+
+      void notifyAdmins({
+        module: 'Activities',
+        title: `Timer stopped: ${liveItem.title}`,
+        body:
+          deltaSeconds >= 1
+            ? `Stopped timer on "${liveItem.title}" (${liveItem.company}) · Logged ${formatDurationSeconds(deltaSeconds)}.`
+            : `Stopped timer on "${liveItem.title}" (${liveItem.company}).`,
+        linkedLeadId: liveItem.leadId,
+        linkedActivityId: liveItem.id,
+      });
+      if (deltaSeconds >= 1) {
+        showToast(`Stopped timer & logged ${formatDurationSeconds(deltaSeconds)} to timesheets.`);
+      } else {
+        showToast('Timer stopped.');
+      }
+    } catch (err) {
+      console.error('Failed to stop activity timer:', err);
+      showToast(
+        formatUserFacingFirestoreError(err, 'Could not stop timer and save timesheet entry.'),
+        'error'
+      );
+    } finally {
+      activityTimerBusyRef.current.delete(liveItem.id);
     }
   };
 
@@ -3194,15 +3283,17 @@ function CrmApp() {
         : data;
 
     await updateTask(taskId, updatePayload);
-    if (data.status && previous?.linkedActivityId && data.status !== previous.status) {
+    let activitySyncFailed = false;
+    if (previous?.linkedActivityId) {
       const linkedAct = leadActivities.find((a) => a.id === previous.linkedActivityId);
       if (linkedAct) {
-        const nextActStatus = mapTaskStatusToActivityStatus(data.status);
-        if (linkedAct.status !== nextActStatus) {
+        const actPatch = buildActivityPatchFromTaskUpdate(data, linkedAct);
+        if (Object.keys(actPatch).length > 0) {
           try {
-            await updateLeadActivity(linkedAct.id, { status: nextActStatus });
+            await updateLeadActivity(linkedAct.id, actPatch);
           } catch (err) {
-            console.error('Failed to sync task status back to linked activity:', err);
+            activitySyncFailed = true;
+            console.error('Failed to sync task update back to linked activity:', err);
           }
         }
       }
@@ -3240,11 +3331,15 @@ function CrmApp() {
         linkedLeadId: data.linkedLeadId || previous?.linkedLeadId || '',
       });
     }
-    showToast(
-      spawnedDate
-        ? `Task updated. Next recurring task scheduled for ${spawnedDate}.`
-        : 'Task updated.'
-    );
+    if (activitySyncFailed) {
+      showToast('Task updated, but syncing back to its linked activity failed.', 'error');
+    } else {
+      showToast(
+        spawnedDate
+          ? `Task updated. Next recurring task scheduled for ${spawnedDate}.`
+          : 'Task updated.'
+      );
+    }
   };
 
   const handleUpdateTaskStatus = async (taskId: string, status: TaskStatus) => {
@@ -3260,6 +3355,7 @@ function CrmApp() {
       await updateTaskStatus(taskId, status);
     }
 
+    let activitySyncFailed = false;
     if (existing?.linkedActivityId) {
       const linkedAct = leadActivities.find((a) => a.id === existing.linkedActivityId);
       if (linkedAct) {
@@ -3268,6 +3364,7 @@ function CrmApp() {
           try {
             await updateLeadActivity(linkedAct.id, { status: nextActStatus });
           } catch (err) {
+            activitySyncFailed = true;
             console.error('Failed to sync task status back to linked activity:', err);
           }
         }
@@ -3289,11 +3386,18 @@ function CrmApp() {
       body: `Marked "${existing?.title || 'Task'}" as ${status.replace('_', ' ')}${spawnedDate ? ` · Next occurrence scheduled for ${spawnedDate}` : ''}.`,
       linkedLeadId: existing?.linkedLeadId || '',
     });
-    showToast(
-      spawnedDate
-        ? `Completed! Next recurring occurrence scheduled for ${spawnedDate}.`
-        : `Task marked ${status.replace('_', ' ')}.`
-    );
+    if (activitySyncFailed) {
+      showToast(
+        `Task marked ${status.replace('_', ' ')}, but linked activity could not be synced.`,
+        'error'
+      );
+    } else {
+      showToast(
+        spawnedDate
+          ? `Completed! Next recurring occurrence scheduled for ${spawnedDate}.`
+          : `Task marked ${status.replace('_', ' ')}.`
+      );
+    }
   };
 
   const handleBulkUpdateTaskStatus = async (targetTasks: AgencyTask[], status: TaskStatus) => {
@@ -3316,6 +3420,7 @@ function CrmApp() {
       return { id: tk.id, data: { status } };
     });
 
+    let activitySyncFailed = false;
     try {
       await batchUpdateTasks(batchItems);
       const nextActStatus = mapTaskStatusToActivityStatus(status);
@@ -3331,6 +3436,7 @@ function CrmApp() {
         try {
           await batchUpdateLeadActivitiesStatus(activityUpdates);
         } catch (err) {
+          activitySyncFailed = true;
           console.error('Failed to batch sync task statuses to linked activities:', err);
         }
       }
@@ -3354,11 +3460,18 @@ function CrmApp() {
       title: `Bulk task update (${toUpdate.length} tasks)`,
       body: `${currentUserName} marked ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} as ${status.replace('_', ' ')}${spawnedCount > 0 ? ` · Scheduled ${spawnedCount} next recurring occurrence${spawnedCount === 1 ? '' : 's'}` : ''}.`,
     });
-    showToast(
-      spawnedCount > 0
-        ? `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} and scheduled ${spawnedCount} next recurring occurrence${spawnedCount === 1 ? '' : 's'}.`
-        : `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} to ${status.replace('_', ' ')}.`
-    );
+    if (activitySyncFailed) {
+      showToast(
+        `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'}, but linked activities could not be synced.`,
+        'error'
+      );
+    } else {
+      showToast(
+        spawnedCount > 0
+          ? `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} and scheduled ${spawnedCount} next recurring occurrence${spawnedCount === 1 ? '' : 's'}.`
+          : `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} to ${status.replace('_', ' ')}.`
+      );
+    }
   };
 
   const handleBulkUpdateTaskPriority = async (
@@ -3388,111 +3501,180 @@ function CrmApp() {
   };
 
   const handleSyncActivitiesToTasks = async () => {
-    if (!user?.uid) return;
+    if (!user?.uid || syncActivitiesBusyRef.current) return;
     const unsynced = findUnsyncedActivitiesForTasks(leadActivities, tasks);
     if (unsynced.length === 0) {
       showToast('All activities are already synced with Tasks.');
       return;
     }
+    syncActivitiesBusyRef.current = true;
     let created = 0;
     let failed = 0;
-    for (const act of unsynced) {
-      try {
-        await createTask(
-          user.uid,
-          buildTaskPayloadFromActivity(act, linkedMember?.department || 'sales')
-        );
-        created += 1;
-      } catch (err) {
-        failed += 1;
-        console.error(`Failed to sync activity ${act.id} to task:`, err);
+    let firstError: unknown = null;
+    try {
+      for (const act of unsynced) {
+        try {
+          await createTask(
+            user.uid,
+            buildTaskPayloadFromActivity(act, linkedMember?.department || 'sales')
+          );
+          created += 1;
+        } catch (err) {
+          failed += 1;
+          if (!firstError) firstError = err;
+          console.error(`Failed to sync activity ${act.id} to task:`, err);
+        }
       }
-    }
-    if (created > 0) {
-      showToast(
-        `Synced ${created} activit${created === 1 ? 'y' : 'ies'} to Tasks${failed > 0 ? ` (${failed} failed)` : ''}.`
-      );
-    } else if (failed > 0) {
-      showToast('Unable to sync activities to Tasks. Check permissions.', 'error');
+      if (created > 0) {
+        showToast(
+          `Synced ${created} activit${created === 1 ? 'y' : 'ies'} to Tasks${failed > 0 ? ` (${failed} failed)` : ''}.`,
+          failed > 0 ? 'error' : 'info'
+        );
+      } else if (failed > 0) {
+        showToast(
+          formatUserFacingFirestoreError(firstError, 'Unable to sync activities to Tasks. Check permissions.'),
+          'error'
+        );
+      }
+    } finally {
+      syncActivitiesBusyRef.current = false;
     }
   };
 
   const handleCheckInTask = async (task: AgencyTask) => {
     if (!user?.uid) return;
-    if (isTaskCheckedIn(task)) {
-      showToast(`"${task.title}" is already checked in.`, 'error');
+    if (taskCheckInOutBusyRef.current.has(task.id)) return;
+    const liveTask = tasks.find((t) => t.id === task.id) || task;
+    if (isTaskCheckedIn(liveTask)) {
+      showToast(`"${liveTask.title}" is already checked in.`, 'error');
       return;
     }
-    const now = new Date();
-    const checkInTime = formatTimeHHMM(now);
-    await updateTask(task.id, {
-      status: task.status === 'todo' ? 'in_progress' : task.status,
-      checkedInAtMs: now.getTime(),
-      checkedInByUid: user.uid,
-      checkedInByName: linkedMember?.name || currentUserName,
-      lastCheckInTime: checkInTime,
-    });
-    void notifyAdmins({
-      module: 'Tasks',
-      title: `Checked in on task: ${task.title}`,
-      body: `Started working on "${task.title}" at ${checkInTime}.`,
-      linkedLeadId: task.linkedLeadId || '',
-    });
-    showToast(`Checked in on "${task.title}" at ${checkInTime}.`);
+    taskCheckInOutBusyRef.current.add(liveTask.id);
+    try {
+      const now = new Date();
+      const checkInTime = formatTimeHHMM(now).slice(0, 16);
+      const nextStatus = liveTask.status === 'todo' ? 'in_progress' : liveTask.status;
+      await updateTask(liveTask.id, {
+        status: nextStatus,
+        checkedInAtMs: now.getTime(),
+        checkedInByUid: user.uid,
+        checkedInByName: (linkedMember?.name || currentUserName || 'Team Member').trim().slice(0, 100),
+        lastCheckInTime: checkInTime,
+      });
+      if (liveTask.linkedActivityId && liveTask.status === 'todo') {
+        const linkedAct = leadActivities.find((a) => a.id === liveTask.linkedActivityId);
+        if (linkedAct && linkedAct.status === 'todo') {
+          try {
+            await updateLeadActivity(linkedAct.id, { status: 'in_progress' });
+          } catch (syncErr) {
+            console.warn('Could not sync task check-in status to linked activity:', syncErr);
+          }
+        }
+      }
+      void notifyAdmins({
+        module: 'Tasks',
+        title: `Checked in on task: ${liveTask.title}`,
+        body: `Started working on "${liveTask.title}" at ${checkInTime}.`,
+        linkedLeadId: liveTask.linkedLeadId || '',
+      });
+      showToast(`Checked in on "${liveTask.title}" at ${checkInTime}.`);
+    } catch (err) {
+      console.error('Failed to check in on task:', err);
+      showToast(formatUserFacingFirestoreError(err, 'Could not check in to this task.'), 'error');
+    } finally {
+      taskCheckInOutBusyRef.current.delete(liveTask.id);
+    }
   };
 
   const handleCheckOutTask = async (task: AgencyTask) => {
     if (!user?.uid) return;
-    const calc = calculateTaskCheckOutPayload(task, Date.now());
-    await updateTask(task.id, {
-      checkedInAtMs: null,
-      checkedInByUid: '',
-      checkedInByName: '',
-      accumulatedSeconds: calc.nextAccumulatedSeconds,
-      sessionCount: calc.nextSessionCount,
-      lastCheckInTime: calc.checkInTime,
-      lastCheckOutTime: calc.checkOutTime,
-    });
-    void notifyAdmins({
-      module: 'Tasks',
-      title: `Checked out of task: ${task.title}`,
-      body:
-        calc.deltaSeconds >= 1
-          ? `Logged ${formatDurationSeconds(calc.deltaSeconds)} on "${task.title}".`
-          : `Checked out of "${task.title}".`,
-      linkedLeadId: task.linkedLeadId || '',
-    });
+    if (taskCheckInOutBusyRef.current.has(task.id)) return;
+    const liveTask = tasks.find((t) => t.id === task.id) || task;
+    if (!isTaskCheckedIn(liveTask)) {
+      showToast(`"${liveTask.title}" is not currently checked in.`, 'info');
+      return;
+    }
 
-    if (calc.deltaSeconds >= 1) {
-      const teamId = normalizeFunctionalTeam(
-        task.functionalTeam || linkedMember?.department || 'operation'
-      );
-      await createTimesheetEntry(user.uid, {
-        userId: user.uid,
-        memberId: linkedMember?.id || user.uid,
-        memberName: linkedMember?.name || currentUserName,
-        date: calc.date,
-        source: 'task_timer',
-        workMode: linkedMember?.workMode || 'office',
-        checkInIso: calc.checkInIso,
-        checkOutIso: calc.checkOutIso,
-        checkInTime: calc.checkInTime,
-        checkOutTime: calc.checkOutTime,
-        durationSeconds: calc.deltaSeconds,
-        hours: calc.hours,
-        status: 'submitted',
-        linkedLeadId: task.linkedLeadId || '',
-        linkedActivityId: task.id,
-        activityTitle: `Task: ${task.title}`.slice(0, 160),
-        businessUnit: task.businessUnit || 'ADCA',
-        functionalTeam: teamId,
-        notes: 'Logged automatically from task check-in / check-out.',
+    taskCheckInOutBusyRef.current.add(liveTask.id);
+    try {
+      const calc = calculateTaskCheckOutPayload(liveTask, Date.now());
+      let createdTimesheetId: string | null = null;
+
+      // Write timesheet entry BEFORE clearing the task check-in so a failed
+      // timesheet write never loses the tracked session.
+      if (calc.deltaSeconds >= 1) {
+        const teamId = normalizeFunctionalTeam(
+          liveTask.functionalTeam || linkedMember?.department || 'operation'
+        );
+        createdTimesheetId = await createTimesheetEntry(user.uid, {
+          userId: user.uid,
+          memberId: linkedMember?.id || user.uid,
+          memberName: (linkedMember?.name || currentUserName || 'Team Member').trim().slice(0, 100),
+          date: calc.date,
+          source: 'task_timer',
+          workMode: linkedMember?.workMode || 'office',
+          checkInIso: calc.checkInIso,
+          checkOutIso: calc.checkOutIso,
+          checkInTime: calc.checkInTime,
+          checkOutTime: calc.checkOutTime,
+          durationSeconds: calc.deltaSeconds,
+          hours: calc.hours,
+          status: 'submitted',
+          linkedLeadId: liveTask.linkedLeadId || '',
+          linkedActivityId: liveTask.id,
+          activityTitle: `Task: ${liveTask.title}`.slice(0, 160),
+          businessUnit: liveTask.businessUnit || 'ADCA',
+          functionalTeam: teamId,
+          notes: 'Logged automatically from task check-in / check-out.',
+        });
+      }
+
+      try {
+        await updateTask(liveTask.id, {
+          checkedInAtMs: null,
+          checkedInByUid: '',
+          checkedInByName: '',
+          accumulatedSeconds: calc.nextAccumulatedSeconds,
+          sessionCount: calc.nextSessionCount,
+          lastCheckInTime: calc.checkInTime,
+          lastCheckOutTime: calc.checkOutTime,
+        });
+      } catch (updateErr) {
+        if (createdTimesheetId) {
+          try {
+            await deleteTimesheetEntry(createdTimesheetId);
+          } catch (rollbackErr) {
+            console.warn('Could not roll back timesheet entry after task check-out failure:', rollbackErr);
+          }
+        }
+        throw updateErr;
+      }
+
+      void notifyAdmins({
+        module: 'Tasks',
+        title: `Checked out of task: ${liveTask.title}`,
+        body:
+          calc.deltaSeconds >= 1
+            ? `Logged ${formatDurationSeconds(calc.deltaSeconds)} on "${liveTask.title}".`
+            : `Checked out of "${liveTask.title}".`,
+        linkedLeadId: liveTask.linkedLeadId || '',
       });
+
+      if (calc.deltaSeconds >= 1) {
+        showToast(
+          `Checked out of "${liveTask.title}" & logged ${formatDurationSeconds(calc.deltaSeconds)} to timesheets.`
+        );
+      } else {
+        showToast(`Checked out of "${liveTask.title}".`);
+      }
+    } catch (err) {
+      console.error('Failed to check out of task:', err);
       showToast(
-        `Checked out of "${task.title}" & logged ${formatDurationSeconds(calc.deltaSeconds)} to timesheets.`
+        formatUserFacingFirestoreError(err, 'Could not check out of this task and log your session.'),
+        'error'
       );
-    } else {
-      showToast(`Checked out of "${task.title}".`);
+    } finally {
+      taskCheckInOutBusyRef.current.delete(liveTask.id);
     }
   };
 

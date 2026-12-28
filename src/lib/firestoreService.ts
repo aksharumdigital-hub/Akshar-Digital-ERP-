@@ -24,10 +24,13 @@ import {
   getPermissionPreset,
   PRIMARY_ADMIN_EMAIL,
   pruneUndefinedFields,
+  sanitizeLeadActivityUpdatePayload,
   sanitizeLeadCreatePayload,
   sanitizeLeadUpdatePayload,
   sanitizeNotificationPayload,
   sanitizeTaskPayload,
+  sanitizeTimesheetPayload,
+  sanitizeTimesheetUpdatePayload,
   sanitizeWorkActivityPayload,
   selectBestTeamMemberForUser,
   shouldUpdateUserDirectoryDoc,
@@ -826,7 +829,7 @@ export async function updateLeadActivity(
   data: Partial<Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
-    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    const clean = pruneUndefinedFields(sanitizeLeadActivityUpdatePayload(data) as Record<string, unknown>);
     if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'leadActivities', activityId), {
       ...clean,
@@ -1005,9 +1008,10 @@ export async function createTimesheetEntry(
   ownerId: string,
   data: Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
+  const clean = sanitizeTimesheetPayload(ownerId, data);
   try {
     const ref = await addDoc(collection(db, 'timesheets'), {
-      ...data,
+      ...clean,
       ownerId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1023,7 +1027,7 @@ export async function updateTimesheetEntry(
   data: Partial<Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
   try {
-    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    const clean = pruneUndefinedFields(sanitizeTimesheetUpdatePayload(data) as Record<string, unknown>);
     if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'timesheets', entryId), {
       ...clean,

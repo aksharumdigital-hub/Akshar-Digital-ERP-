@@ -570,6 +570,18 @@ export function TasksModule({
     }
   }, [tasks, viewingTask]);
 
+  useEffect(() => {
+    if (!historyTask) return;
+    const updated = tasks.find((tk) => tk.id === historyTask.id);
+    if (!updated) {
+      setHistoryTask(null);
+      return;
+    }
+    if (updated !== historyTask) {
+      setHistoryTask(updated);
+    }
+  }, [tasks, historyTask]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -2211,8 +2223,9 @@ export function TasksModule({
                   {canEdit && (
                     <button
                       type="button"
+                      disabled={busyTaskId === historyTask.id}
                       onClick={() => void handleToggleCheck(historyTask)}
-                      className="px-2.5 py-1 bg-[#0A0A0A] text-white rounded text-[11px] font-semibold"
+                      className="px-2.5 py-1 bg-[#0A0A0A] text-white rounded text-[11px] font-semibold disabled:opacity-60"
                     >
                       Check Out
                     </button>

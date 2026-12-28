@@ -222,11 +222,51 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidTask(data) {
+    function isValidTaskCore(data) {
       return data.keys().hasAll([
           'title', 'description', 'dueDate', 'priority', 'status',
           'linkedLeadId', 'linkedOrderId', 'category', 'ownerId', 'createdAt', 'updatedAt'
         ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.description is string && data.description.size() <= 1200
+        && data.dueDate is string && data.dueDate.size() <= 32
+        && data.priority is string && data.priority in ['low', 'medium', 'high']
+        && data.status is string && data.status in ['todo', 'in_progress', 'done']
+        && isOptionalId(data.linkedLeadId)
+        && isOptionalId(data.linkedOrderId)
+        && (!('linkedProjectId' in data) || data.linkedProjectId == null || isOptionalId(data.linkedProjectId))
+        && (!('linkedActivityId' in data) || data.linkedActivityId == null || isOptionalId(data.linkedActivityId))
+        && (!('assignedToUid' in data) || data.assignedToUid == null || isOptionalId(data.assignedToUid))
+        && (!('assignedToName' in data) || data.assignedToName == null || (data.assignedToName is string && data.assignedToName.size() <= 100))
+        && (!('assignedToEmail' in data) || data.assignedToEmail == null || isOptionalEmail(data.assignedToEmail))
+        && (!('estimatedHours' in data) || data.estimatedHours == null || (data.estimatedHours is number && data.estimatedHours >= 0 && data.estimatedHours <= 1000))
+        && (!('checkedInAtMs' in data) || data.checkedInAtMs == null || (data.checkedInAtMs is number && data.checkedInAtMs > 0))
+        && (!('checkedInByUid' in data) || data.checkedInByUid == null || isOptionalId(data.checkedInByUid))
+        && (!('checkedInByName' in data) || data.checkedInByName == null || (data.checkedInByName is string && data.checkedInByName.size() <= 100))
+        && (!('accumulatedSeconds' in data) || data.accumulatedSeconds == null || (data.accumulatedSeconds is number && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 36000000))
+        && (!('sessionCount' in data) || data.sessionCount == null || (data.sessionCount is number && data.sessionCount >= 0 && data.sessionCount <= 100000))
+        && (!('lastCheckInTime' in data) || data.lastCheckInTime == null || (data.lastCheckInTime is string && data.lastCheckInTime.size() <= 16))
+        && (!('lastCheckOutTime' in data) || data.lastCheckOutTime == null || (data.lastCheckOutTime is string && data.lastCheckOutTime.size() <= 16))
+        && data.category is string && data.category.size() <= 40
+        && (!('businessUnit' in data) || data.businessUnit == null || data.businessUnit == '' || isOptionalBusinessUnit(data))
+        && (!('functionalTeam' in data) || data.functionalTeam == null || data.functionalTeam == '' || isValidDepartmentValue(data.functionalTeam))
+        && (!('recurrenceFrequency' in data) || data.recurrenceFrequency == null || (data.recurrenceFrequency is string && data.recurrenceFrequency in ['none', 'daily', 'weekdays', 'weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom']))
+        && (!('recurrenceInterval' in data) || data.recurrenceInterval == null || (data.recurrenceInterval is number && data.recurrenceInterval >= 1 && data.recurrenceInterval <= 365))
+        && (!('recurrenceCustomUnit' in data) || data.recurrenceCustomUnit == null || (data.recurrenceCustomUnit is string && data.recurrenceCustomUnit in ['day', 'week', 'month', 'year']))
+        && (!('recurrenceDays' in data) || data.recurrenceDays == null || (data.recurrenceDays is list && data.recurrenceDays.size() <= 7 && (data.recurrenceDays.size() == 0 || (data.recurrenceDays[0] is number && data.recurrenceDays[0] >= 0 && data.recurrenceDays[0] <= 6))))
+        && (!('recurrenceMonthDay' in data) || data.recurrenceMonthDay == null || (data.recurrenceMonthDay is number && data.recurrenceMonthDay >= 0 && data.recurrenceMonthDay <= 31))
+        && (!('recurrenceEndDate' in data) || data.recurrenceEndDate == null || (data.recurrenceEndDate is string && (data.recurrenceEndDate == '' || (data.recurrenceEndDate.size() == 10 && data.recurrenceEndDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))))
+        && (!('recurrenceMaxCount' in data) || data.recurrenceMaxCount == null || (data.recurrenceMaxCount is number && data.recurrenceMaxCount >= 0 && data.recurrenceMaxCount <= 999))
+        && (!('recurrenceCount' in data) || data.recurrenceCount == null || (data.recurrenceCount is number && data.recurrenceCount >= 0 && data.recurrenceCount <= 9999))
+        && (!('recurrenceParentId' in data) || data.recurrenceParentId == null || isOptionalId(data.recurrenceParentId))
+        && (!('recurrenceNextSpawned' in data) || data.recurrenceNextSpawned == null || data.recurrenceNextSpawned is bool)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return isValidTaskCore(data)
         && data.keys().hasOnly([
           'title', 'description', 'dueDate', 'priority', 'status',
           'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
@@ -239,43 +279,7 @@ service cloud.firestore {
           'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
           'recurrenceNextSpawned',
           'ownerId', 'createdAt', 'updatedAt'
-        ])
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
-        && data.description is string && data.description.size() <= 1200
-        && data.dueDate is string && data.dueDate.size() <= 32
-        && data.priority is string && data.priority in ['low', 'medium', 'high']
-        && data.status is string && data.status in ['todo', 'in_progress', 'done']
-        && isOptionalId(data.linkedLeadId)
-        && isOptionalId(data.linkedOrderId)
-        && (!('linkedProjectId' in data) || isOptionalId(data.linkedProjectId))
-        && (!('linkedActivityId' in data) || isOptionalId(data.linkedActivityId))
-        && (!('assignedToUid' in data) || isOptionalId(data.assignedToUid))
-        && isOptionalString(data, 'assignedToName', 100)
-        && (!('assignedToEmail' in data) || isOptionalEmail(data.assignedToEmail))
-        && (!('estimatedHours' in data) || (data.estimatedHours is number && data.estimatedHours >= 0 && data.estimatedHours <= 1000))
-        && (!('checkedInAtMs' in data) || data.checkedInAtMs == null || (data.checkedInAtMs is number && data.checkedInAtMs > 0))
-        && (!('checkedInByUid' in data) || isOptionalId(data.checkedInByUid))
-        && isOptionalString(data, 'checkedInByName', 100)
-        && (!('accumulatedSeconds' in data) || (data.accumulatedSeconds is number && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 36000000))
-        && (!('sessionCount' in data) || (data.sessionCount is number && data.sessionCount >= 0 && data.sessionCount <= 100000))
-        && isOptionalString(data, 'lastCheckInTime', 16)
-        && isOptionalString(data, 'lastCheckOutTime', 16)
-        && data.category is string && data.category.size() <= 40
-        && isOptionalBusinessUnit(data)
-        && isOptionalFunctionalTeam(data)
-        && (!('recurrenceFrequency' in data) || (data.recurrenceFrequency is string && data.recurrenceFrequency in ['none', 'daily', 'weekdays', 'weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom']))
-        && (!('recurrenceInterval' in data) || (data.recurrenceInterval is number && data.recurrenceInterval >= 1 && data.recurrenceInterval <= 365))
-        && (!('recurrenceCustomUnit' in data) || (data.recurrenceCustomUnit is string && data.recurrenceCustomUnit in ['day', 'week', 'month', 'year']))
-        && (!('recurrenceDays' in data) || (data.recurrenceDays is list && data.recurrenceDays.size() <= 7 && (data.recurrenceDays.size() == 0 || (data.recurrenceDays[0] is number && data.recurrenceDays[0] >= 0 && data.recurrenceDays[0] <= 6))))
-        && (!('recurrenceMonthDay' in data) || (data.recurrenceMonthDay is number && data.recurrenceMonthDay >= 0 && data.recurrenceMonthDay <= 31))
-        && (!('recurrenceEndDate' in data) || (data.recurrenceEndDate is string && data.recurrenceEndDate.size() <= 16 && data.recurrenceEndDate.matches('^$|^\\d{4}-\\d{2}-\\d{2}$')))
-        && (!('recurrenceMaxCount' in data) || (data.recurrenceMaxCount is number && data.recurrenceMaxCount >= 0 && data.recurrenceMaxCount <= 999))
-        && (!('recurrenceCount' in data) || (data.recurrenceCount is number && data.recurrenceCount >= 0 && data.recurrenceCount <= 9999))
-        && (!('recurrenceParentId' in data) || isOptionalId(data.recurrenceParentId))
-        && (!('recurrenceNextSpawned' in data) || data.recurrenceNextSpawned is bool)
-        && isValidId(data.ownerId)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        ]);
     }
 
     function isValidWorkflowRule(data) {
@@ -1329,7 +1333,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(taskId)
-        && isValidTask(incoming())
+        && isValidTaskCore(incoming())
         && (
           existing().ownerId == request.auth.uid
           || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)

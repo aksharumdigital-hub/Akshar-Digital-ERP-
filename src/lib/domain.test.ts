@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ATTENDANCE_CSV_HEADERS,
   bucketTasksByDate,
+  buildActivityPatchFromTaskUpdate,
   buildAttendanceCsv,
   buildDailyQuests,
   buildDailyTeamAttendanceRoster,
@@ -12,6 +13,7 @@ import {
   buildLeadsCsv,
   buildMimeEmail,
   buildSafeMailtoUrl,
+  buildTaskPatchFromActivityUpdate,
   buildTaskPayloadFromActivity,
   buildTimesheetsCsv,
   buildUnifiedMyDayItems,
@@ -93,10 +95,13 @@ import {
   renderWorkflowTemplate,
   resolveUserPermissions,
   formatUserFacingFirestoreError,
+  sanitizeLeadActivityUpdatePayload,
   sanitizeLeadCreatePayload,
   sanitizeLeadUpdatePayload,
   sanitizeNotificationPayload,
   sanitizeTeamMemberWritePayload,
+  sanitizeTimesheetPayload,
+  sanitizeTimesheetUpdatePayload,
   toggleBulkSelectionId,
   toggleMemberTeam,
   togglePollVote,
@@ -3568,6 +3573,148 @@ test('bulk selection helpers toggle IDs, prune filtered items, and compute indet
 
   const pruned = pruneBulkSelection(new Set(['a', 'b', 'gone']), ['a', 'c']);
   assert.deepEqual(Array.from(pruned), ['a']);
+});
+
+test('calculateTaskCheckOutPayload clamps accumulatedSeconds, sessionCount, and handles clock skew', () => {
+  const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0);
+  const clamped = calculateTaskCheckOutPayload(
+    {
+      checkedInAtMs: nowMs - 100_000_000, // > 24h
+      accumulatedSeconds: 35_999_000,
+      sessionCount: 99_999,
+    },
+    nowMs
+  );
+  assert.equal(clamped.deltaSeconds, 86400);
+  assert.equal(clamped.hours, 24);
+  assert.equal(clamped.nextAccumulatedSeconds, 36000000);
+  assert.equal(clamped.nextSessionCount, 100000);
+
+  const skewed = calculateTaskCheckOutPayload(
+    {
+      checkedInAtMs: nowMs + 60_000,
+      accumulatedSeconds: 120,
+      sessionCount: 2,
+    },
+    nowMs
+  );
+  assert.equal(skewed.deltaSeconds, 0);
+  assert.equal(skewed.hours, 0);
+  assert.equal(skewed.nextAccumulatedSeconds, 120);
+  assert.equal(skewed.nextSessionCount, 3);
+});
+
+test('sanitizeTimesheetPayload and sanitizeTimesheetUpdatePayload enforce firestore.rules bounds', () => {
+  const clean = sanitizeTimesheetPayload('owner_123', {
+    userId: 'bad uid with spaces',
+    memberId: 'invalid/member',
+    memberName: '   ',
+    date: '2026-12-28-extra-date-value-exceeding-32-chars',
+    source: 'task_timer',
+    workMode: 'invalid' as 'office',
+    checkInIso: '2026-12-28T10:00:00.000Z-extra-characters-padding',
+    checkOutIso: '2026-12-28T11:00:00.000Z',
+    checkInTime: '10:00:00 EXTRA CLOCK TEXT',
+    checkOutTime: '11:00',
+    durationSeconds: 999999,
+    hours: 48,
+    status: 'bogus' as 'submitted',
+    linkedLeadId: 'bad lead',
+    linkedActivityId: 'task_abc-123',
+    activityTitle: 'A'.repeat(200),
+    businessUnit: 'ALL' as 'ADCA',
+    functionalTeam: 'creative' as 'design',
+    notes: 'N'.repeat(700),
+  });
+
+  assert.equal(clean.userId, '');
+  assert.equal(clean.memberId, 'owner_123');
+  assert.equal(clean.memberName, 'Team Member');
+  assert.equal(clean.date.length, 32);
+  assert.equal(clean.source, 'task_timer');
+  assert.equal(clean.workMode, 'office');
+  assert.equal(clean.checkInIso.length, 40);
+  assert.equal(clean.checkInTime.length, 16);
+  assert.equal(clean.durationSeconds, 86400);
+  assert.equal(clean.hours, 24);
+  assert.equal(clean.status, 'submitted');
+  assert.equal(clean.linkedLeadId, '');
+  assert.equal(clean.linkedActivityId, 'task_abc-123');
+  assert.equal(clean.activityTitle.length, 160);
+  assert.equal(clean.businessUnit, 'ADCA');
+  assert.equal(clean.functionalTeam, 'design');
+  assert.equal(clean.notes.length, 600);
+
+  const patch = sanitizeTimesheetUpdatePayload({
+    memberName: '   ',
+    hours: 30,
+    durationSeconds: -50,
+    workMode: 'remote',
+    functionalTeam: 'operations' as 'operation',
+  });
+  assert.equal('memberName' in patch, false);
+  assert.equal(patch.hours, 24);
+  assert.equal(patch.durationSeconds, 0);
+  assert.equal(patch.workMode, 'remote');
+  assert.equal(patch.functionalTeam, 'operation');
+});
+
+test('activity <-> task sync patch builders sanitize fields and skip invalid/empty values', () => {
+  const taskPatch = buildTaskPatchFromActivityUpdate({
+    title: '   ',
+    dueDate: '2026-12-30',
+    status: 'done',
+    assignedToUid: 'uid with space',
+    assignedToName: 'R'.repeat(120),
+    assignedToEmail: '  USER@EXAMPLE.COM ',
+    businessUnit: 'INVALID' as 'ADCA',
+  });
+  assert.equal('title' in taskPatch, false);
+  assert.equal(taskPatch.dueDate, '2026-12-30');
+  assert.equal(taskPatch.status, 'done');
+  assert.equal(taskPatch.assignedToUid, '');
+  assert.equal(taskPatch.assignedToName?.length, 100);
+  assert.equal(taskPatch.assignedToEmail, 'user@example.com');
+  assert.equal('businessUnit' in taskPatch, false);
+
+  const actPatch = buildActivityPatchFromTaskUpdate(
+    {
+      title: 'Updated Follow-up',
+      dueDate: '2026-12-31',
+      status: 'in_progress',
+      assignedToUid: 'uid_2',
+      assignedToName: 'Alex',
+      assignedToEmail: 'not-valid-email',
+      businessUnit: 'SB',
+    },
+    {
+      title: 'Old Follow-up',
+      dueDate: '2026-12-28',
+      status: 'todo',
+      assignedToUid: 'uid_1',
+      assignedToName: 'Sam',
+      assignedToEmail: 'sam@example.com',
+      businessUnit: 'ADCA',
+    }
+  );
+  assert.deepEqual(actPatch, {
+    title: 'Updated Follow-up',
+    dueDate: '2026-12-31',
+    status: 'in_progress',
+    assignedToUid: 'uid_2',
+    assignedToName: 'Alex',
+    assignedToEmail: '',
+    businessUnit: 'SB',
+  });
+
+  const cleanActUpdate = sanitizeLeadActivityUpdatePayload({
+    title: '  ',
+    accumulatedSeconds: 50_000_000,
+    timerStartedAtMs: -1,
+  });
+  assert.equal('title' in cleanActUpdate, false);
+  assert.equal(cleanActUpdate.accumulatedSeconds, 36000000);
+  assert.equal(cleanActUpdate.timerStartedAtMs, null);
 });
 
 

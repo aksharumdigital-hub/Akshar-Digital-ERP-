@@ -3201,28 +3201,31 @@ export function calculateTaskCheckOutPayload(
   task: Pick<AgencyTask, 'checkedInAtMs' | 'accumulatedSeconds' | 'sessionCount'>,
   nowMs: number = Date.now()
 ): TaskCheckOutComputation {
+  const safeNowMs = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
   const startedMs =
-    typeof task.checkedInAtMs === 'number' && task.checkedInAtMs > 0
+    typeof task.checkedInAtMs === 'number' &&
+    Number.isFinite(task.checkedInAtMs) &&
+    task.checkedInAtMs > 0
       ? task.checkedInAtMs
-      : nowMs;
-  const deltaSeconds = Math.max(0, Math.min(86400, Math.floor((nowMs - startedMs) / 1000)));
+      : safeNowMs;
+  const deltaSeconds = Math.max(0, Math.min(86400, Math.floor((safeNowMs - startedMs) / 1000)));
   const prevAcc =
     typeof task.accumulatedSeconds === 'number' && Number.isFinite(task.accumulatedSeconds)
-      ? Math.max(0, task.accumulatedSeconds)
+      ? Math.max(0, Math.round(task.accumulatedSeconds))
       : 0;
   const prevSessions =
     typeof task.sessionCount === 'number' && Number.isFinite(task.sessionCount)
-      ? Math.max(0, task.sessionCount)
+      ? Math.max(0, Math.round(task.sessionCount))
       : 0;
 
   const startDate = new Date(startedMs);
-  const endDate = new Date(nowMs);
-  const hours = Math.min(24, Math.round((deltaSeconds / 3600) * 100) / 100);
+  const endDate = new Date(safeNowMs);
+  const hours = Math.min(24, Math.max(0, Math.round((deltaSeconds / 3600) * 100) / 100));
 
   return {
     deltaSeconds,
-    nextAccumulatedSeconds: prevAcc + deltaSeconds,
-    nextSessionCount: prevSessions + 1,
+    nextAccumulatedSeconds: Math.min(36000000, prevAcc + deltaSeconds),
+    nextSessionCount: Math.min(100000, prevSessions + 1),
     checkInIso: startDate.toISOString(),
     checkOutIso: endDate.toISOString(),
     checkInTime: formatClockHHMM(startDate),
@@ -4731,6 +4734,292 @@ export function buildTaskPayloadFromActivity(
   });
 }
 
+export function sanitizeTimesheetPayload(
+  ownerId: string,
+  data: Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  const validSources: TimesheetEntry['source'][] = [
+    'shift',
+    'activity_timer',
+    'task_timer',
+    'manual',
+  ];
+  const validModes: WorkMode[] = ['office', 'remote', 'hybrid'];
+  const validStatuses: TimesheetEntry['status'][] = ['open', 'submitted', 'approved', 'rejected'];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+
+  const safeOwnerId = toSafeOptionalId(ownerId) || 'user';
+  const rawMemberName = typeof data.memberName === 'string' ? data.memberName.trim() : '';
+  const rawDate = typeof data.date === 'string' ? data.date.trim() : '';
+  const rawCheckInIso = typeof data.checkInIso === 'string' ? data.checkInIso.trim() : '';
+  const rawCheckOutIso = typeof data.checkOutIso === 'string' ? data.checkOutIso.trim() : '';
+  const rawCheckInTime = typeof data.checkInTime === 'string' ? data.checkInTime.trim() : '';
+  const rawCheckOutTime = typeof data.checkOutTime === 'string' ? data.checkOutTime.trim() : '';
+  const rawActivityTitle = typeof data.activityTitle === 'string' ? data.activityTitle.trim() : '';
+  const rawNotes = typeof data.notes === 'string' ? data.notes.trim() : '';
+
+  const durationSeconds =
+    typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
+      ? Math.max(0, Math.min(86400, Math.round(data.durationSeconds)))
+      : 0;
+  const hours =
+    typeof data.hours === 'number' && Number.isFinite(data.hours)
+      ? Math.max(0, Math.min(24, Math.round(data.hours * 100) / 100))
+      : 0;
+
+  return {
+    userId: toSafeOptionalId(data.userId),
+    memberId: toSafeOptionalId(data.memberId) || safeOwnerId,
+    memberName: rawMemberName.slice(0, 100) || 'Team Member',
+    date: rawDate.slice(0, 32) || new Date().toISOString().slice(0, 10),
+    source: validSources.includes(data.source) ? data.source : 'manual',
+    workMode: validModes.includes(data.workMode) ? data.workMode : 'office',
+    checkInIso: rawCheckInIso.slice(0, 40),
+    checkOutIso: rawCheckOutIso.slice(0, 40),
+    checkInTime: rawCheckInTime.slice(0, 16),
+    checkOutTime: rawCheckOutTime.slice(0, 16),
+    durationSeconds,
+    hours,
+    status: validStatuses.includes(data.status) ? data.status : 'submitted',
+    linkedLeadId: toSafeOptionalId(data.linkedLeadId),
+    linkedActivityId: toSafeOptionalId(data.linkedActivityId),
+    activityTitle: rawActivityTitle.slice(0, 160),
+    businessUnit: validUnits.includes(data.businessUnit as BusinessUnit)
+      ? (data.businessUnit as BusinessUnit)
+      : 'ADCA',
+    functionalTeam: normalizeFunctionalTeam(data.functionalTeam),
+    notes: rawNotes.slice(0, 600),
+  };
+}
+
+export function sanitizeTimesheetUpdatePayload(
+  data: Partial<Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Partial<Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> {
+  const validSources: TimesheetEntry['source'][] = [
+    'shift',
+    'activity_timer',
+    'task_timer',
+    'manual',
+  ];
+  const validModes: WorkMode[] = ['office', 'remote', 'hybrid'];
+  const validStatuses: TimesheetEntry['status'][] = ['open', 'submitted', 'approved', 'rejected'];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+  const out: Partial<Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
+
+  if (data.userId !== undefined) out.userId = toSafeOptionalId(data.userId);
+  if (data.memberId !== undefined) {
+    const mid = toSafeOptionalId(data.memberId);
+    if (mid) out.memberId = mid;
+  }
+  if (data.memberName !== undefined && typeof data.memberName === 'string') {
+    const name = data.memberName.trim().slice(0, 100);
+    if (name) out.memberName = name;
+  }
+  if (data.date !== undefined && typeof data.date === 'string') {
+    const d = data.date.trim().slice(0, 32);
+    if (d) out.date = d;
+  }
+  if (data.source !== undefined && validSources.includes(data.source)) out.source = data.source;
+  if (data.workMode !== undefined && validModes.includes(data.workMode)) out.workMode = data.workMode;
+  if (data.checkInIso !== undefined && typeof data.checkInIso === 'string') {
+    out.checkInIso = data.checkInIso.trim().slice(0, 40);
+  }
+  if (data.checkOutIso !== undefined && typeof data.checkOutIso === 'string') {
+    out.checkOutIso = data.checkOutIso.trim().slice(0, 40);
+  }
+  if (data.checkInTime !== undefined && typeof data.checkInTime === 'string') {
+    out.checkInTime = data.checkInTime.trim().slice(0, 16);
+  }
+  if (data.checkOutTime !== undefined && typeof data.checkOutTime === 'string') {
+    out.checkOutTime = data.checkOutTime.trim().slice(0, 16);
+  }
+  if (data.durationSeconds !== undefined) {
+    out.durationSeconds =
+      typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
+        ? Math.max(0, Math.min(86400, Math.round(data.durationSeconds)))
+        : 0;
+  }
+  if (data.hours !== undefined) {
+    out.hours =
+      typeof data.hours === 'number' && Number.isFinite(data.hours)
+        ? Math.max(0, Math.min(24, Math.round(data.hours * 100) / 100))
+        : 0;
+  }
+  if (data.status !== undefined && validStatuses.includes(data.status)) out.status = data.status;
+  if (data.linkedLeadId !== undefined) out.linkedLeadId = toSafeOptionalId(data.linkedLeadId);
+  if (data.linkedActivityId !== undefined) {
+    out.linkedActivityId = toSafeOptionalId(data.linkedActivityId);
+  }
+  if (data.activityTitle !== undefined && typeof data.activityTitle === 'string') {
+    out.activityTitle = data.activityTitle.trim().slice(0, 160);
+  }
+  if (data.businessUnit !== undefined && validUnits.includes(data.businessUnit as BusinessUnit)) {
+    out.businessUnit = data.businessUnit as BusinessUnit;
+  }
+  if (data.functionalTeam !== undefined) {
+    out.functionalTeam = normalizeFunctionalTeam(data.functionalTeam);
+  }
+  if (data.notes !== undefined && typeof data.notes === 'string') {
+    out.notes = data.notes.trim().slice(0, 600);
+  }
+  return out;
+}
+
+export function sanitizeLeadActivityUpdatePayload(
+  data: Partial<Omit<import('../types/crm').LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Partial<Omit<import('../types/crm').LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> {
+  const validStatuses: import('../types/crm').CustomActivityStatus[] = [
+    'todo',
+    'in_progress',
+    'done',
+    'cancelled',
+  ];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+  const validTypes: import('../types/crm').CustomActivityType[] = [
+    'call',
+    'whatsapp',
+    'email',
+    'instagram',
+    'facebook',
+    'meeting',
+    'pitch_deck',
+    'quote',
+    'followup',
+    'task',
+    'other',
+  ];
+  const out: Partial<
+    Omit<import('../types/crm').LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  > = {};
+
+  if (data.leadId !== undefined) {
+    const id = toSafeOptionalId(data.leadId);
+    if (id) out.leadId = id;
+  }
+  if (data.leadCode !== undefined && typeof data.leadCode === 'string') {
+    out.leadCode = data.leadCode.trim().slice(0, 40);
+  }
+  if (data.company !== undefined && typeof data.company === 'string') {
+    const c = data.company.trim().slice(0, 120);
+    if (c) out.company = c;
+  }
+  if (data.leadTitle !== undefined && typeof data.leadTitle === 'string') {
+    const lt = data.leadTitle.trim().slice(0, 140);
+    if (lt) out.leadTitle = lt;
+  }
+  if (data.title !== undefined && typeof data.title === 'string') {
+    const t = data.title.trim().slice(0, 160);
+    if (t) out.title = t;
+  }
+  if (data.activityType !== undefined && validTypes.includes(data.activityType)) {
+    out.activityType = data.activityType;
+  }
+  if (data.status !== undefined && validStatuses.includes(data.status)) {
+    out.status = data.status;
+  }
+  if (data.assignedToUid !== undefined) out.assignedToUid = toSafeOptionalId(data.assignedToUid);
+  if (data.assignedToName !== undefined && typeof data.assignedToName === 'string') {
+    out.assignedToName = data.assignedToName.trim().slice(0, 100);
+  }
+  if (data.assignedToEmail !== undefined) {
+    out.assignedToEmail = toSafeOptionalEmail(data.assignedToEmail);
+  }
+  if (data.dueDate !== undefined && typeof data.dueDate === 'string') {
+    out.dueDate = data.dueDate.trim().slice(0, 32);
+  }
+  if (data.notes !== undefined && typeof data.notes === 'string') {
+    out.notes = data.notes.trim().slice(0, 1000);
+  }
+  if (data.timerStartedAtMs !== undefined) {
+    out.timerStartedAtMs =
+      typeof data.timerStartedAtMs === 'number' &&
+      Number.isFinite(data.timerStartedAtMs) &&
+      data.timerStartedAtMs > 0
+        ? data.timerStartedAtMs
+        : null;
+  }
+  if (data.accumulatedSeconds !== undefined) {
+    out.accumulatedSeconds =
+      typeof data.accumulatedSeconds === 'number' && Number.isFinite(data.accumulatedSeconds)
+        ? Math.max(0, Math.min(36000000, Math.round(data.accumulatedSeconds)))
+        : 0;
+  }
+  if (data.businessUnit !== undefined && validUnits.includes(data.businessUnit as BusinessUnit)) {
+    out.businessUnit = data.businessUnit as BusinessUnit;
+  }
+  return out;
+}
+
+export function buildTaskPatchFromActivityUpdate(
+  data: Partial<Omit<import('../types/crm').LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> {
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+  const patch: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
+  if (data.title !== undefined && typeof data.title === 'string') {
+    const trimmed = data.title.trim().slice(0, 180);
+    if (trimmed) patch.title = trimmed;
+  }
+  if (data.dueDate !== undefined && typeof data.dueDate === 'string') {
+    patch.dueDate = data.dueDate.trim().slice(0, 32);
+  }
+  if (data.status !== undefined) {
+    patch.status = mapActivityStatusToTaskStatus(data.status);
+  }
+  if (data.assignedToUid !== undefined) {
+    patch.assignedToUid = toSafeOptionalId(data.assignedToUid);
+  }
+  if (data.assignedToName !== undefined && typeof data.assignedToName === 'string') {
+    patch.assignedToName = data.assignedToName.trim().slice(0, 100);
+  }
+  if (data.assignedToEmail !== undefined) {
+    patch.assignedToEmail = toSafeOptionalEmail(data.assignedToEmail);
+  }
+  if (data.businessUnit !== undefined && validUnits.includes(data.businessUnit as BusinessUnit)) {
+    patch.businessUnit = data.businessUnit as BusinessUnit;
+  }
+  return patch;
+}
+
+export function buildActivityPatchFromTaskUpdate(
+  data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>,
+  currentActivity: Pick<
+    import('../types/crm').LeadActivityItem,
+    'title' | 'dueDate' | 'status' | 'assignedToUid' | 'assignedToName' | 'assignedToEmail' | 'businessUnit'
+  >
+): Partial<Omit<import('../types/crm').LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> {
+  const candidate: Partial<
+    Omit<import('../types/crm').LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  > = {};
+  if (data.title !== undefined && typeof data.title === 'string') {
+    const nextTitle = data.title.trim().slice(0, 160);
+    if (nextTitle && nextTitle !== currentActivity.title) candidate.title = nextTitle;
+  }
+  if (data.dueDate !== undefined && typeof data.dueDate === 'string') {
+    const nextDue = data.dueDate.trim().slice(0, 32);
+    if (nextDue !== currentActivity.dueDate) candidate.dueDate = nextDue;
+  }
+  if (data.status !== undefined) {
+    const nextActStatus = mapTaskStatusToActivityStatus(data.status);
+    if (nextActStatus !== currentActivity.status) candidate.status = nextActStatus;
+  }
+  if (data.assignedToUid !== undefined) {
+    const nextUid = toSafeOptionalId(data.assignedToUid);
+    if (nextUid !== (currentActivity.assignedToUid || '')) candidate.assignedToUid = nextUid;
+  }
+  if (data.assignedToName !== undefined && typeof data.assignedToName === 'string') {
+    const nextName = data.assignedToName.trim().slice(0, 100);
+    if (nextName !== (currentActivity.assignedToName || '')) candidate.assignedToName = nextName;
+  }
+  if (data.assignedToEmail !== undefined) {
+    const nextEmail = toSafeOptionalEmail(data.assignedToEmail);
+    if (nextEmail !== (currentActivity.assignedToEmail || '')) candidate.assignedToEmail = nextEmail;
+  }
+  if (data.businessUnit !== undefined && data.businessUnit !== currentActivity.businessUnit) {
+    candidate.businessUnit = data.businessUnit;
+  }
+  return sanitizeLeadActivityUpdatePayload(candidate);
+}
+
 export function findUnsyncedActivitiesForTasks<
   A extends { id: string; leadId: string; title: string; status: import('../types/crm').CustomActivityStatus },
   T extends { linkedActivityId?: string; linkedLeadId: string; title: string },
@@ -4741,16 +5030,21 @@ export function findUnsyncedActivitiesForTasks<
   for (const task of tasks) {
     if (task.linkedActivityId) {
       syncedActivityIds.add(task.linkedActivityId);
-    } else if (task.linkedLeadId && task.title) {
+    } else if (task.linkedLeadId && typeof task.title === 'string' && task.title.trim()) {
       legacyKeys.add(`${task.linkedLeadId}::${task.title.trim().toLowerCase()}`);
     }
   }
 
   return activities.filter((act) => {
-    if (act.status === 'cancelled') return false;
+    if (!act || !act.id || act.status === 'cancelled') return false;
     if (syncedActivityIds.has(act.id)) return false;
-    const legacyKey = `${act.leadId}::${act.title.trim().toLowerCase()}`;
-    return !legacyKeys.has(legacyKey);
+    const safeTitle = typeof act.title === 'string' ? act.title.trim().toLowerCase() : '';
+    const safeLeadId = typeof act.leadId === 'string' ? act.leadId : '';
+    if (safeLeadId && safeTitle) {
+      const legacyKey = `${safeLeadId}::${safeTitle}`;
+      if (legacyKeys.has(legacyKey)) return false;
+    }
+    return true;
   });
 }
 
