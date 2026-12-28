@@ -233,7 +233,12 @@ service cloud.firestore {
           'assignedToUid', 'assignedToName', 'assignedToEmail',
           'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
           'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
-          'category', 'businessUnit', 'functionalTeam', 'ownerId', 'createdAt', 'updatedAt'
+          'category', 'businessUnit', 'functionalTeam',
+          'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+          'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+          'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+          'recurrenceNextSpawned',
+          'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.description is string && data.description.size() <= 1200
@@ -258,6 +263,16 @@ service cloud.firestore {
         && data.category is string && data.category.size() <= 40
         && isOptionalBusinessUnit(data)
         && isOptionalFunctionalTeam(data)
+        && (!('recurrenceFrequency' in data) || (data.recurrenceFrequency is string && data.recurrenceFrequency in ['none', 'daily', 'weekdays', 'weekly', 'biweekly', 'monthly', 'quarterly', 'yearly', 'custom']))
+        && (!('recurrenceInterval' in data) || (data.recurrenceInterval is number && data.recurrenceInterval >= 1 && data.recurrenceInterval <= 365))
+        && (!('recurrenceCustomUnit' in data) || (data.recurrenceCustomUnit is string && data.recurrenceCustomUnit in ['day', 'week', 'month', 'year']))
+        && (!('recurrenceDays' in data) || (data.recurrenceDays is list && data.recurrenceDays.size() <= 7 && (data.recurrenceDays.size() == 0 || (data.recurrenceDays[0] is number && data.recurrenceDays[0] >= 0 && data.recurrenceDays[0] <= 6))))
+        && (!('recurrenceMonthDay' in data) || (data.recurrenceMonthDay is number && data.recurrenceMonthDay >= 0 && data.recurrenceMonthDay <= 31))
+        && (!('recurrenceEndDate' in data) || (data.recurrenceEndDate is string && data.recurrenceEndDate.size() <= 16 && data.recurrenceEndDate.matches('^$|^\\d{4}-\\d{2}-\\d{2}$')))
+        && (!('recurrenceMaxCount' in data) || (data.recurrenceMaxCount is number && data.recurrenceMaxCount >= 0 && data.recurrenceMaxCount <= 999))
+        && (!('recurrenceCount' in data) || (data.recurrenceCount is number && data.recurrenceCount >= 0 && data.recurrenceCount <= 9999))
+        && (!('recurrenceParentId' in data) || isOptionalId(data.recurrenceParentId))
+        && (!('recurrenceNextSpawned' in data) || data.recurrenceNextSpawned is bool)
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -1325,7 +1340,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recurrenceNextSpawned', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
             'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime', 'updatedAt'
@@ -1336,7 +1351,11 @@ service cloud.firestore {
             'assignedToUid', 'assignedToName', 'assignedToEmail',
             'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
             'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
-            'category', 'businessUnit', 'functionalTeam', 'updatedAt'
+            'category', 'businessUnit', 'functionalTeam',
+            'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+            'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+            'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+            'recurrenceNextSpawned', 'updatedAt'
           ])
         );
       allow delete: if isVerified() && isValidId(taskId) && (

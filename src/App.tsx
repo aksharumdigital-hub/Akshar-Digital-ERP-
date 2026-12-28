@@ -204,6 +204,12 @@ import {
   togglePinnedModule,
 } from './lib/effezientOps';
 import {
+  buildNextRecurringTaskPayload,
+  formatRecurrenceSummary,
+  isTaskRecurring,
+  shouldSpawnNextOccurrence,
+} from './lib/taskRecurrence';
+import {
   ADMIN_ALERT_RECIPIENT_UID,
   buildErpAssistantContext,
   buildLeadRepairFields,
@@ -3123,16 +3129,37 @@ function CrmApp() {
 
   // --- Task Management & Per-Task Check-In / Check-Out Handlers ---
 
+  const spawnNextRecurringTask = async (completedTask: AgencyTask, nextDueDate: string) => {
+    if (!user?.uid) return null;
+    const nextPayload = buildNextRecurringTaskPayload(completedTask, nextDueDate);
+    await createTask(user.uid, nextPayload);
+    if (nextPayload.assignedToUid && nextPayload.assignedToUid !== user.uid) {
+      void sendSystemNotification({
+        recipientUid: nextPayload.assignedToUid,
+        recipientName: nextPayload.assignedToName || 'Team Member',
+        recipientEmail: nextPayload.assignedToEmail || '',
+        category: 'task_assigned',
+        title: `Recurring task scheduled: ${nextPayload.title}`,
+        body: `Previous occurrence completed. Next occurrence is due ${nextDueDate} (${formatRecurrenceSummary(nextPayload, { compact: true })}).`,
+        linkedLeadId: nextPayload.linkedLeadId || '',
+      });
+    }
+    return nextDueDate;
+  };
+
   const handleCreateTask = async (
     data: Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     notifyAssignee: boolean
   ) => {
     if (!user?.uid) return;
     await createTask(user.uid, data);
+    const repeatLabel = isTaskRecurring(data)
+      ? ` · Repeats: ${formatRecurrenceSummary(data, { compact: true })}`
+      : '';
     void notifyAdmins({
       module: 'Tasks',
       title: `Created task: ${data.title}`,
-      body: `Created "${data.title}"${data.assignedToName ? ` · Assigned to ${data.assignedToName}` : ''}${data.dueDate ? ` · Due ${data.dueDate}` : ''}.`,
+      body: `Created "${data.title}"${data.assignedToName ? ` · Assigned to ${data.assignedToName}` : ''}${data.dueDate ? ` · Due ${data.dueDate}` : ''}${repeatLabel}.`,
       linkedLeadId: data.linkedLeadId || '',
     });
     if (notifyAssignee && data.assignedToUid && data.assignedToUid !== user.uid) {
@@ -3142,11 +3169,11 @@ function CrmApp() {
         recipientEmail: data.assignedToEmail || '',
         category: 'task_assigned',
         title: `Task assigned: ${data.title}`,
-        body: `${currentUserName} assigned "${data.title}" to you${data.dueDate ? ` (due ${data.dueDate})` : ''}.`,
+        body: `${currentUserName} assigned "${data.title}" to you${data.dueDate ? ` (due ${data.dueDate})` : ''}${repeatLabel}.`,
         linkedLeadId: data.linkedLeadId || '',
       });
     }
-    showToast(`Created task "${data.title}".`);
+    showToast(`Created task "${data.title}"${repeatLabel}.`);
   };
 
   const handleUpdateTask = async (
@@ -3155,7 +3182,18 @@ function CrmApp() {
     notifyAssignee?: boolean
   ) => {
     const previous = tasks.find((t) => t.id === taskId);
-    await updateTask(taskId, data);
+    const mergedTask = previous ? ({ ...previous, ...data } as AgencyTask) : null;
+    const spawnCheck =
+      mergedTask && data.status === 'done' && previous?.status !== 'done'
+        ? shouldSpawnNextOccurrence(mergedTask, 'done')
+        : { spawn: false, nextDueDate: null };
+
+    const updatePayload =
+      spawnCheck.spawn && spawnCheck.nextDueDate
+        ? { ...data, recurrenceNextSpawned: true }
+        : data;
+
+    await updateTask(taskId, updatePayload);
     if (data.status && previous?.linkedActivityId && data.status !== previous.status) {
       const linkedAct = leadActivities.find((a) => a.id === previous.linkedActivityId);
       if (linkedAct) {
@@ -3169,10 +3207,20 @@ function CrmApp() {
         }
       }
     }
+
+    let spawnedDate: string | null = null;
+    if (spawnCheck.spawn && spawnCheck.nextDueDate && mergedTask) {
+      try {
+        spawnedDate = await spawnNextRecurringTask(mergedTask, spawnCheck.nextDueDate);
+      } catch (err) {
+        console.error('Failed to spawn next recurring task:', err);
+      }
+    }
+
     void notifyAdmins({
       module: 'Tasks',
       title: `Updated task: ${data.title || previous?.title || 'Task'}`,
-      body: `Updated task "${data.title || previous?.title || 'Task'}".`,
+      body: `Updated task "${data.title || previous?.title || 'Task'}"${spawnedDate ? ` · Next occurrence due ${spawnedDate}` : ''}.`,
       linkedLeadId: data.linkedLeadId || previous?.linkedLeadId || '',
     });
     if (
@@ -3192,12 +3240,26 @@ function CrmApp() {
         linkedLeadId: data.linkedLeadId || previous?.linkedLeadId || '',
       });
     }
-    showToast('Task updated.');
+    showToast(
+      spawnedDate
+        ? `Task updated. Next recurring task scheduled for ${spawnedDate}.`
+        : 'Task updated.'
+    );
   };
 
   const handleUpdateTaskStatus = async (taskId: string, status: TaskStatus) => {
     const existing = tasks.find((t) => t.id === taskId);
-    await updateTaskStatus(taskId, status);
+    const spawnCheck =
+      existing && status === 'done' && existing.status !== 'done'
+        ? shouldSpawnNextOccurrence(existing, 'done')
+        : { spawn: false, nextDueDate: null };
+
+    if (spawnCheck.spawn && spawnCheck.nextDueDate) {
+      await updateTask(taskId, { status, recurrenceNextSpawned: true });
+    } else {
+      await updateTaskStatus(taskId, status);
+    }
+
     if (existing?.linkedActivityId) {
       const linkedAct = leadActivities.find((a) => a.id === existing.linkedActivityId);
       if (linkedAct) {
@@ -3211,13 +3273,27 @@ function CrmApp() {
         }
       }
     }
+
+    let spawnedDate: string | null = null;
+    if (spawnCheck.spawn && spawnCheck.nextDueDate && existing) {
+      try {
+        spawnedDate = await spawnNextRecurringTask(existing, spawnCheck.nextDueDate);
+      } catch (err) {
+        console.error('Failed to spawn next recurring task:', err);
+      }
+    }
+
     void notifyAdmins({
       module: 'Tasks',
       title: `Task ${status.replace('_', ' ')}: ${existing?.title || 'Task'}`,
-      body: `Marked "${existing?.title || 'Task'}" as ${status.replace('_', ' ')}.`,
+      body: `Marked "${existing?.title || 'Task'}" as ${status.replace('_', ' ')}${spawnedDate ? ` · Next occurrence scheduled for ${spawnedDate}` : ''}.`,
       linkedLeadId: existing?.linkedLeadId || '',
     });
-    showToast(`Task marked ${status.replace('_', ' ')}.`);
+    showToast(
+      spawnedDate
+        ? `Completed! Next recurring occurrence scheduled for ${spawnedDate}.`
+        : `Task marked ${status.replace('_', ' ')}.`
+    );
   };
 
   const handleBulkUpdateTaskStatus = async (targetTasks: AgencyTask[], status: TaskStatus) => {
@@ -3227,8 +3303,21 @@ function CrmApp() {
       showToast(`Selected tasks are already ${status.replace('_', ' ')}.`);
       return;
     }
+
+    const toSpawn: { task: AgencyTask; nextDueDate: string }[] = [];
+    const batchItems = toUpdate.map((tk) => {
+      if (status === 'done') {
+        const check = shouldSpawnNextOccurrence(tk, 'done');
+        if (check.spawn && check.nextDueDate) {
+          toSpawn.push({ task: tk, nextDueDate: check.nextDueDate });
+          return { id: tk.id, data: { status, recurrenceNextSpawned: true } };
+        }
+      }
+      return { id: tk.id, data: { status } };
+    });
+
     try {
-      await batchUpdateTasks(toUpdate.map((tk) => ({ id: tk.id, data: { status } })));
+      await batchUpdateTasks(batchItems);
       const nextActStatus = mapTaskStatusToActivityStatus(status);
       const activityUpdates = toUpdate
         .map((tk) => {
@@ -3249,13 +3338,26 @@ function CrmApp() {
       showToast(formatUserFacingFirestoreError(err, 'Could not update selected tasks.'), 'error');
       throw err;
     }
+
+    let spawnedCount = 0;
+    for (const item of toSpawn) {
+      try {
+        await spawnNextRecurringTask(item.task, item.nextDueDate);
+        spawnedCount += 1;
+      } catch (err) {
+        console.error('Failed to spawn next recurring task in bulk update:', err);
+      }
+    }
+
     void notifyAdmins({
       module: 'Tasks',
       title: `Bulk task update (${toUpdate.length} tasks)`,
-      body: `${currentUserName} marked ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} as ${status.replace('_', ' ')}.`,
+      body: `${currentUserName} marked ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} as ${status.replace('_', ' ')}${spawnedCount > 0 ? ` · Scheduled ${spawnedCount} next recurring occurrence${spawnedCount === 1 ? '' : 's'}` : ''}.`,
     });
     showToast(
-      `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} to ${status.replace('_', ' ')}.`
+      spawnedCount > 0
+        ? `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} and scheduled ${spawnedCount} next recurring occurrence${spawnedCount === 1 ? '' : 's'}.`
+        : `Updated ${toUpdate.length} task${toUpdate.length === 1 ? '' : 's'} to ${status.replace('_', ' ')}.`
     );
   };
 

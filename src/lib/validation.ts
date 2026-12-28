@@ -143,6 +143,33 @@ export const taskInputSchema = z.object({
   category: z.string().trim().max(40),
   businessUnit: optionalBusinessUnitSchema,
   functionalTeam: optionalFunctionalTeamSchema,
+  recurrenceFrequency: z
+    .enum([
+      'none',
+      'daily',
+      'weekdays',
+      'weekly',
+      'biweekly',
+      'monthly',
+      'quarterly',
+      'yearly',
+      'custom',
+    ])
+    .optional(),
+  recurrenceInterval: z.number().int().min(1).max(365).optional(),
+  recurrenceCustomUnit: z.enum(['day', 'week', 'month', 'year']).optional(),
+  recurrenceDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  recurrenceMonthDay: z.number().int().min(0).max(31).optional(),
+  recurrenceEndDate: z
+    .string()
+    .trim()
+    .max(16)
+    .regex(/^$|^\d{4}-\d{2}-\d{2}$/, 'End date must be YYYY-MM-DD.')
+    .optional(),
+  recurrenceMaxCount: z.number().int().min(0).max(999).optional(),
+  recurrenceCount: z.number().int().min(0).max(9999).optional(),
+  recurrenceParentId: optionalIdSchema.optional(),
+  recurrenceNextSpawned: z.boolean().optional(),
 });
 
 export const workflowInputSchema = z.object({

@@ -108,6 +108,19 @@
           "type": "string",
           "enum": ["founding", "operation", "marketing", "ads", "sales", "content", "video", "photo", "design", "finance", "surtiebhaiyo", "surtiebhaiyo_studios"]
         },
+        "recurrenceFrequency": {
+          "type": "string",
+          "enum": ["none", "daily", "weekdays", "weekly", "biweekly", "monthly", "quarterly", "yearly", "custom"]
+        },
+        "recurrenceInterval": { "type": "number" },
+        "recurrenceCustomUnit": { "type": "string", "enum": ["day", "week", "month", "year"] },
+        "recurrenceDays": { "type": "array" },
+        "recurrenceMonthDay": { "type": "number" },
+        "recurrenceEndDate": { "type": "string", "maxLength": 16, "pattern": "^$|^\\d{4}-\\d{2}-\\d{2}$" },
+        "recurrenceMaxCount": { "type": "number" },
+        "recurrenceCount": { "type": "number" },
+        "recurrenceParentId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "recurrenceNextSpawned": { "type": "boolean" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "object", "format": "timestamp" },
         "updatedAt": { "type": "object", "format": "timestamp" }

@@ -119,6 +119,17 @@ export interface SalesOrder {
 
 export type TaskPriority = 'low' | 'medium' | 'high';
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
+export type TaskRecurrenceFrequency =
+  | 'none'
+  | 'daily'
+  | 'weekdays'
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly'
+  | 'quarterly'
+  | 'yearly'
+  | 'custom';
+export type TaskRecurrenceCustomUnit = 'day' | 'week' | 'month' | 'year';
 
 export interface AgencyTask {
   id: string;
@@ -145,6 +156,16 @@ export interface AgencyTask {
   category: string;
   businessUnit?: BusinessUnit;
   functionalTeam?: FunctionalTeam;
+  recurrenceFrequency?: TaskRecurrenceFrequency;
+  recurrenceInterval?: number;
+  recurrenceCustomUnit?: TaskRecurrenceCustomUnit;
+  recurrenceDays?: number[];
+  recurrenceMonthDay?: number;
+  recurrenceEndDate?: string;
+  recurrenceMaxCount?: number;
+  recurrenceCount?: number;
+  recurrenceParentId?: string;
+  recurrenceNextSpawned?: boolean;
   ownerId: string;
   createdAt?: unknown;
   updatedAt?: unknown;

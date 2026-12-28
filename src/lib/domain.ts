@@ -36,6 +36,7 @@ import type {
   WorkMode,
 } from '../types/crm';
 import { sanitizeLeadTags } from './leadTags';
+import { normalizeTaskRecurrence } from './taskRecurrence';
 
 export const PIPELINE_STAGES: {
   id: LeadStage;
@@ -4670,6 +4671,7 @@ export function sanitizeTaskPayload(
       ? (data.businessUnit as BusinessUnit)
       : 'ADCA',
     functionalTeam: normalizeFunctionalTeam(data.functionalTeam),
+    ...normalizeTaskRecurrence(data),
   };
 }
 

@@ -15,6 +15,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Search,
   Trash2,
@@ -48,6 +49,18 @@ import {
 } from '../lib/domain';
 import { useLanguage } from '../lib/i18n';
 import { taskInputSchema } from '../lib/validation';
+import {
+  formatRecurrenceSummary,
+  isTaskRecurring,
+  normalizeTaskRecurrence,
+  TASK_RECURRENCE_FILTER_OPTIONS,
+  type TaskRecurrenceFilter,
+} from '../lib/taskRecurrence';
+import {
+  DEFAULT_RECURRENCE_FORM,
+  TaskRecurrenceFields,
+  type TaskRecurrenceFormValue,
+} from './TaskRecurrenceFields';
 import type {
   AgencyTask,
   BusinessUnit,
@@ -157,6 +170,7 @@ export function TasksModule({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [dueFilter, setDueFilter] = useState<DueDateBucketFilter>('all');
+  const [recurrenceFilter, setRecurrenceFilter] = useState<TaskRecurrenceFilter>('all');
   const [sortBy, setSortBy] = useState<TaskSortField>('priority');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const [search, setSearch] = useState('');
@@ -190,6 +204,8 @@ export function TasksModule({
     businessUnit: (selectedUnit === 'ALL' ? 'ADCA' : selectedUnit) as BusinessUnit,
     functionalTeam: 'operation' as FunctionalTeam,
   });
+  const [recurrenceForm, setRecurrenceForm] =
+    useState<TaskRecurrenceFormValue>(DEFAULT_RECURRENCE_FORM);
 
   const hasAnyActiveCheckIn = useMemo(() => tasks.some((t) => isTaskCheckedIn(t)), [tasks]);
 
@@ -283,6 +299,8 @@ export function TasksModule({
         return false;
       }
       if (projectFilter !== 'all' && t.linkedProjectId !== projectFilter) return false;
+      if (recurrenceFilter === 'recurring' && !isTaskRecurring(t)) return false;
+      if (recurrenceFilter === 'one_time' && isTaskRecurring(t)) return false;
       if (!matchesDueDateBucket(t.dueDate, dueFilter, todayIso, t.status === 'done')) return false;
       if (!q) return true;
       const projName = t.linkedProjectId ? projectMap.get(t.linkedProjectId)?.name || '' : '';
@@ -306,6 +324,7 @@ export function TasksModule({
     assigneeFilter,
     categoryFilter,
     projectFilter,
+    recurrenceFilter,
     dueFilter,
     todayIso,
     search,
@@ -326,6 +345,7 @@ export function TasksModule({
     assigneeFilter !== 'all' ||
     categoryFilter !== 'all' ||
     projectFilter !== 'all' ||
+    recurrenceFilter !== 'all' ||
     dueFilter !== 'all' ||
     sortBy !== 'priority' ||
     sortDir !== 'asc';
@@ -339,6 +359,7 @@ export function TasksModule({
     setAssigneeFilter('all');
     setCategoryFilter('all');
     setProjectFilter('all');
+    setRecurrenceFilter('all');
     setDueFilter('all');
     setSortBy('priority');
     setSortDir('asc');
@@ -464,6 +485,7 @@ export function TasksModule({
       businessUnit: selectedUnit === 'ALL' ? 'ADCA' : selectedUnit,
       functionalTeam: 'operation',
     });
+    setRecurrenceForm(DEFAULT_RECURRENCE_FORM);
     setModalOpen(true);
   };
 
@@ -486,6 +508,23 @@ export function TasksModule({
       linkedLeadId: task.linkedLeadId || '',
       businessUnit: task.businessUnit ?? 'ADCA',
       functionalTeam: task.functionalTeam ?? 'operation',
+    });
+    const normalizedRec = normalizeTaskRecurrence(task);
+    setRecurrenceForm({
+      recurrenceFrequency: normalizedRec.recurrenceFrequency,
+      recurrenceInterval: String(normalizedRec.recurrenceInterval || 1),
+      recurrenceCustomUnit: normalizedRec.recurrenceCustomUnit,
+      recurrenceDays: normalizedRec.recurrenceDays,
+      recurrenceMonthDay:
+        normalizedRec.recurrenceMonthDay > 0 ? String(normalizedRec.recurrenceMonthDay) : '',
+      recurrenceEndMode: normalizedRec.recurrenceEndDate
+        ? 'on_date'
+        : normalizedRec.recurrenceMaxCount > 0
+          ? 'after_count'
+          : 'never',
+      recurrenceEndDate: normalizedRec.recurrenceEndDate,
+      recurrenceMaxCount:
+        normalizedRec.recurrenceMaxCount > 0 ? String(normalizedRec.recurrenceMaxCount) : '5',
     });
     setModalOpen(true);
   };
@@ -535,6 +574,25 @@ export function TasksModule({
     e.preventDefault();
     setFormError(null);
 
+    const normalizedRec = normalizeTaskRecurrence({
+      recurrenceFrequency: recurrenceForm.recurrenceFrequency,
+      recurrenceInterval: Number(recurrenceForm.recurrenceInterval || 1),
+      recurrenceCustomUnit: recurrenceForm.recurrenceCustomUnit,
+      recurrenceDays: recurrenceForm.recurrenceDays,
+      recurrenceMonthDay: recurrenceForm.recurrenceMonthDay
+        ? Number(recurrenceForm.recurrenceMonthDay)
+        : 0,
+      recurrenceEndDate:
+        recurrenceForm.recurrenceEndMode === 'on_date' ? recurrenceForm.recurrenceEndDate : '',
+      recurrenceMaxCount:
+        recurrenceForm.recurrenceEndMode === 'after_count'
+          ? Number(recurrenceForm.recurrenceMaxCount || 0)
+          : 0,
+      recurrenceCount: editing?.recurrenceCount ?? (recurrenceForm.recurrenceFrequency === 'none' ? 0 : 1),
+      recurrenceParentId: editing?.recurrenceParentId || '',
+      recurrenceNextSpawned: editing?.recurrenceNextSpawned ?? false,
+    });
+
     const parsed = taskInputSchema.safeParse({
       title: form.title,
       description: form.description,
@@ -551,6 +609,7 @@ export function TasksModule({
       category: form.category,
       businessUnit: form.businessUnit,
       functionalTeam: form.functionalTeam,
+      ...normalizedRec,
     });
 
     if (!parsed.success) {
@@ -968,6 +1027,19 @@ export function TasksModule({
           ))}
         </select>
 
+        <select
+          aria-label="Filter by repeat schedule"
+          value={recurrenceFilter}
+          onChange={(e) => setRecurrenceFilter(e.target.value as TaskRecurrenceFilter)}
+          className="px-2.5 py-1.5 text-xs font-medium bg-[#F7F7F5] border border-[#E5E5E2] rounded-md text-[#0A0A0A]"
+        >
+          {TASK_RECURRENCE_FILTER_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
         <div className="inline-flex items-center rounded-md border border-[#E5E5E2] bg-[#F7F7F5] overflow-hidden">
           <select
             aria-label="Sort tasks"
@@ -1140,6 +1212,15 @@ export function TasksModule({
                                 {task.linkedActivityId && (
                                   <span className="text-[10px] font-semibold text-[#15803D] bg-[#DCFCE7] px-1.5 py-0.5 rounded">
                                     {t('myday.badge.activity')}
+                                  </span>
+                                )}
+                                {isTaskRecurring(task) && (
+                                  <span
+                                    title={formatRecurrenceSummary(task)}
+                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#8A6D00] bg-[#FFF8D6] px-1.5 py-0.5 rounded"
+                                  >
+                                    <Repeat className="w-2.5 h-2.5" />
+                                    {formatRecurrenceSummary(task, { compact: true })}
                                   </span>
                                 )}
                               </div>
@@ -1386,6 +1467,15 @@ export function TasksModule({
                           {task.linkedActivityId && (
                             <span className="text-[10px] font-semibold text-[#15803D] bg-[#DCFCE7] px-1.5 py-0.5 rounded">
                               {t('myday.badge.activity')}
+                            </span>
+                          )}
+                          {isTaskRecurring(task) && (
+                            <span
+                              title={formatRecurrenceSummary(task)}
+                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#8A6D00] bg-[#FFF8D6] px-1.5 py-0.5 rounded"
+                            >
+                              <Repeat className="w-2.5 h-2.5" />
+                              {formatRecurrenceSummary(task, { compact: true })}
                             </span>
                           )}
                         </div>
@@ -1708,6 +1798,13 @@ export function TasksModule({
                 </div>
               </div>
 
+              <TaskRecurrenceFields
+                value={recurrenceForm}
+                dueDate={form.dueDate}
+                recurrenceCount={editing?.recurrenceCount}
+                onChange={setRecurrenceForm}
+              />
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#0A0A0A] mb-1">
@@ -1852,6 +1949,12 @@ export function TasksModule({
                         {t('myday.badge.activity')}
                       </span>
                     )}
+                    {isTaskRecurring(viewingTask) && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#8A6D00] bg-[#FFF8D6] px-2 py-0.5 rounded">
+                        <Repeat className="w-3 h-3" />
+                        {formatRecurrenceSummary(viewingTask, { compact: true })}
+                      </span>
+                    )}
                   </div>
                   <h2 className="text-base font-semibold text-[#0A0A0A] leading-snug">
                     {viewingTask.title}
@@ -1933,6 +2036,19 @@ export function TasksModule({
                     </p>
                   </div>
                 </div>
+
+                {isTaskRecurring(viewingTask) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-[#FFFDF2] border border-[#FECD04]/50 rounded-md text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#0A0A0A]">
+                      <Repeat className="w-3.5 h-3.5 text-[#8A6D00]" />
+                      {formatRecurrenceSummary(viewingTask)}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#525866] tabular-nums">
+                      Occurrence #{Math.max(1, viewingTask.recurrenceCount || 1)}
+                      {viewingTask.recurrenceNextSpawned ? ' · Next created' : ''}
+                    </span>
+                  </div>
+                )}
 
                 {(project || lead) && (
                   <div className="flex flex-wrap items-center gap-2 text-xs">
