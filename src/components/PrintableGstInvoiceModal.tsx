@@ -2,55 +2,50 @@ import { useEffect, useState } from 'react';
 import { Printer, X } from 'lucide-react';
 import { AksharLogo } from './AksharLogo';
 import { computeGstInvoiceBreakdown, isOrderStockDeducted } from '../lib/effezientOps';
+import {
+  DEFAULT_SALES_PDF_TERMS,
+  loadWorkspaceSetting,
+  sanitizeSalesPdfTerms,
+  saveWorkspaceSetting,
+  type SalesPdfTermsConfig,
+} from '../lib/workspaceSettings';
 import type { SalesOrder } from '../types/crm';
 
 interface PrintableGstInvoiceModalProps {
   order: SalesOrder | null;
+  currentUserUid?: string;
   onClose: () => void;
 }
 
 const COMPANY_PROFILE_STORAGE_KEY = 'akshar_gst_company_profile_v1';
 
-interface CompanyProfile {
-  legalName: string;
-  gstin: string;
-  address: string;
-  phone: string;
-  email: string;
-}
-
-const DEFAULT_PROFILE: CompanyProfile = {
-  legalName: 'Akshar Group of Companies',
-  gstin: '24AAAAA0000A1Z5',
-  address: 'Surat, Gujarat, India',
-  phone: '',
-  email: 'aksharumdigital@gmail.com',
-};
-
-function loadCompanyProfile(): CompanyProfile {
-  try {
-    const raw = window.localStorage.getItem(COMPANY_PROFILE_STORAGE_KEY);
-    if (!raw) return DEFAULT_PROFILE;
-    const parsed = JSON.parse(raw) as Partial<CompanyProfile>;
-    return {
-      legalName: parsed.legalName || DEFAULT_PROFILE.legalName,
-      gstin: parsed.gstin || DEFAULT_PROFILE.gstin,
-      address: parsed.address || DEFAULT_PROFILE.address,
-      phone: parsed.phone || '',
-      email: parsed.email || DEFAULT_PROFILE.email,
-    };
-  } catch {
-    return DEFAULT_PROFILE;
-  }
-}
-
-export function PrintableGstInvoiceModal({ order, onClose }: PrintableGstInvoiceModalProps) {
-  const [profile, setProfile] = useState<CompanyProfile>(DEFAULT_PROFILE);
+export function PrintableGstInvoiceModal({
+  order,
+  currentUserUid = '',
+  onClose,
+}: PrintableGstInvoiceModalProps) {
+  const [profile, setProfile] = useState<SalesPdfTermsConfig>(DEFAULT_SALES_PDF_TERMS);
   const [editingHeader, setEditingHeader] = useState(false);
+  const [savingTerms, setSavingTerms] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    setProfile(loadCompanyProfile());
-  }, []);
+    let active = true;
+    void loadWorkspaceSetting<Partial<SalesPdfTermsConfig>>(
+      'sales_pdf_terms',
+      DEFAULT_SALES_PDF_TERMS,
+      {
+        legacyLocalStorageKey: COMPANY_PROFILE_STORAGE_KEY,
+        currentUserUid,
+      }
+    ).then((loaded) => {
+      if (!active) return;
+      setProfile(sanitizeSalesPdfTerms(loaded));
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUserUid]);
 
   useEffect(() => {
     if (!order) return;
@@ -70,13 +65,27 @@ export function PrintableGstInvoiceModal({ order, onClose }: PrintableGstInvoice
       maximumFractionDigits: 2,
     })}`;
 
-  const saveProfile = () => {
+  const saveProfile = async () => {
+    const clean = sanitizeSalesPdfTerms(profile);
+    setProfile(clean);
+    setSavingTerms(true);
+    setSaveMessage(null);
     try {
-      window.localStorage.setItem(COMPANY_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+      window.localStorage.setItem(COMPANY_PROFILE_STORAGE_KEY, JSON.stringify(clean));
     } catch {
       // Ignore storage quota errors
     }
-    setEditingHeader(false);
+    try {
+      if (currentUserUid) {
+        await saveWorkspaceSetting('sales_pdf_terms', clean, currentUserUid);
+      }
+      setSaveMessage('Saved to workspace');
+      setEditingHeader(false);
+    } catch {
+      setSaveMessage('Saved locally (sync failed)');
+    } finally {
+      setSavingTerms(false);
+    }
   };
 
   return (
@@ -95,14 +104,20 @@ export function PrintableGstInvoiceModal({ order, onClose }: PrintableGstInvoice
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-[#0A0A0A]">Tax Invoice Preview</span>
             <span className="font-mono text-xs text-[#687080]">{order.orderNumber}</span>
+            {saveMessage && (
+              <span className="text-[11px] font-medium text-[#15803D]">{saveMessage}</span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setEditingHeader((prev) => !prev)}
+              onClick={() => {
+                setSaveMessage(null);
+                setEditingHeader((prev) => !prev);
+              }}
               className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#D4D4CF] rounded-lg hover:border-[#0A0A0A]"
             >
-              {editingHeader ? 'Done editing' : 'Edit GSTIN'}
+              {editingHeader ? 'Done editing' : 'Edit GSTIN & PDF Terms'}
             </button>
             <button
               type="button"
@@ -123,7 +138,7 @@ export function PrintableGstInvoiceModal({ order, onClose }: PrintableGstInvoice
           </div>
         </div>
 
-        {/* Editable seller details (hidden in print) */}
+        {/* Editable seller details & PDF terms (hidden in print) */}
         {editingHeader && (
           <div className="no-print px-6 py-4 bg-[#FFFBEB] border-b border-[#FCD34D] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
@@ -158,21 +173,61 @@ export function PrintableGstInvoiceModal({ order, onClose }: PrintableGstInvoice
                 className="w-full px-2.5 py-1.5 bg-white border border-[#D4D4CF] rounded-md"
               />
             </div>
-            <div className="flex items-end justify-between gap-2">
-              <div className="flex-1">
-                <label className="block font-medium text-[#525252] mb-1">Phone</label>
-                <input
-                  value={profile.phone}
-                  onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                  className="w-full px-2.5 py-1.5 bg-white border border-[#D4D4CF] rounded-md font-mono"
-                />
-              </div>
+            <div>
+              <label className="block font-medium text-[#525252] mb-1">Phone</label>
+              <input
+                value={profile.phone}
+                onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                className="w-full px-2.5 py-1.5 bg-white border border-[#D4D4CF] rounded-md font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-[#525252] mb-1">Default Payment Terms (days)</label>
+              <input
+                type="number"
+                min={0}
+                max={365}
+                value={profile.paymentDays}
+                onChange={(e) => setProfile({ ...profile, paymentDays: Number(e.target.value) || 0 })}
+                className="w-full px-2.5 py-1.5 bg-white border border-[#D4D4CF] rounded-md font-mono tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-[#525252] mb-1">Footer Note</label>
+              <input
+                value={profile.footerNote}
+                onChange={(e) => setProfile({ ...profile, footerNote: e.target.value })}
+                placeholder="Thank you for your business."
+                className="w-full px-2.5 py-1.5 bg-white border border-[#D4D4CF] rounded-md"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-[#525252] mb-1">Standard PDF Terms &amp; Conditions</label>
+              <textarea
+                rows={3}
+                value={profile.termsText}
+                onChange={(e) => setProfile({ ...profile, termsText: e.target.value })}
+                className="w-full px-2.5 py-1.5 bg-white border border-[#D4D4CF] rounded-md"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-[#525252] mb-1">Bank / UPI Payment Details</label>
+              <textarea
+                rows={2}
+                value={profile.bankDetails}
+                onChange={(e) => setProfile({ ...profile, bankDetails: e.target.value })}
+                placeholder="Bank name, A/C number, IFSC, UPI ID..."
+                className="w-full px-2.5 py-1.5 bg-white border border-[#D4D4CF] rounded-md font-mono text-[11px]"
+              />
+            </div>
+            <div className="sm:col-span-2 flex justify-end">
               <button
                 type="button"
-                onClick={saveProfile}
-                className="px-3.5 py-1.5 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md"
+                disabled={savingTerms}
+                onClick={() => void saveProfile()}
+                className="px-4 py-1.5 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md disabled:opacity-60"
               >
-                Save
+                {savingTerms ? 'Saving...' : 'Save Terms & GSTIN'}
               </button>
             </div>
           </div>
@@ -252,13 +307,32 @@ export function PrintableGstInvoiceModal({ order, onClose }: PrintableGstInvoice
           </div>
 
           <div className="flex flex-col sm:flex-row justify-between gap-6 items-start">
-            <div className="text-xs text-[#525252] max-w-sm space-y-1.5">
-              <p className="font-semibold text-[#0A0A0A]">Terms &amp; Notes</p>
-              <p>Payment due within 14 days of invoice date unless agreed otherwise.</p>
-              {order.notes && (
-                <p className="whitespace-pre-wrap text-[11px] bg-[#FAF9F7] border border-[#E5E5E2] rounded p-2">
-                  {order.notes}
+            <div className="text-xs text-[#525252] max-w-sm space-y-2">
+              <div>
+                <p className="font-semibold text-[#0A0A0A]">
+                  Terms &amp; Conditions{profile.paymentDays > 0 ? ` (Net ${profile.paymentDays} Days)` : ''}
                 </p>
+                <p className="whitespace-pre-wrap mt-0.5 leading-relaxed">{profile.termsText}</p>
+              </div>
+              {profile.bankDetails && (
+                <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded p-2.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#687080] mb-1">
+                    Bank &amp; Payment Details
+                  </p>
+                  <p className="whitespace-pre-wrap font-mono text-[11px] text-[#0A0A0A]">
+                    {profile.bankDetails}
+                  </p>
+                </div>
+              )}
+              {order.notes && (
+                <div className="bg-[#FFFBEB] border border-[#FCD34D]/60 rounded p-2.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A6D00] mb-1">
+                    Order Notes
+                  </p>
+                  <p className="whitespace-pre-wrap text-[11px] text-[#0A0A0A]">
+                    {order.notes}
+                  </p>
+                </div>
               )}
             </div>
 
@@ -293,7 +367,10 @@ export function PrintableGstInvoiceModal({ order, onClose }: PrintableGstInvoice
           </div>
 
           <div className="pt-8 border-t border-[#E5E5E2] flex items-end justify-between text-xs text-[#687080]">
-            <span>Computer-generated GST Tax Invoice · {profile.legalName}</span>
+            <div>
+              <p className="font-medium text-[#0A0A0A]">{profile.footerNote}</p>
+              <p className="text-[11px]">Computer-generated GST Tax Invoice · {profile.legalName}</p>
+            </div>
             <div className="text-right">
               <div className="h-10 border-b border-[#0A0A0A] w-44 mb-1" />
               <span className="font-semibold text-[#0A0A0A]">Authorized Signatory</span>

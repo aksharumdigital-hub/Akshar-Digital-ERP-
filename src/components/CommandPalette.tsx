@@ -5,9 +5,12 @@ import {
   LayoutGrid,
   LogIn,
   LogOut,
+  Plus,
   Search,
   Star,
+  Target,
   UserCircle2,
+  UserPlus,
   Volume2,
   VolumeX,
   X,
@@ -27,6 +30,9 @@ interface CommandPaletteProps {
   onOpenLauncher: () => void;
   onOpenProfile: () => void;
   onToggleShift: () => void;
+  onQuickCreateTask?: () => void;
+  onQuickCreateLead?: () => void;
+  onQuickCreateOpportunity?: () => void;
 }
 
 interface CommandEntry {
@@ -53,6 +59,9 @@ export function CommandPalette({
   onOpenLauncher,
   onOpenProfile,
   onToggleShift,
+  onQuickCreateTask,
+  onQuickCreateLead,
+  onQuickCreateOpportunity,
 }: CommandPaletteProps) {
   const { soundEnabled, toggleSound, playSound } = useInteractiveFx();
   const [query, setQuery] = useState('');
@@ -159,6 +168,60 @@ export function CommandPalette({
           onClose();
         },
       },
+      ...(onQuickCreateTask
+        ? [
+            {
+              key: 'action-new-task',
+              label: 'Create New Task',
+              subtitle: 'Assign a task with due date and live check-in timer',
+              section: 'Quick Actions',
+              icon: Plus,
+              iconBg: 'bg-[#E0E7FF]',
+              iconColor: 'text-[#312E81]',
+              run: () => {
+                playSound('click');
+                onQuickCreateTask();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onQuickCreateLead
+        ? [
+            {
+              key: 'action-new-lead',
+              label: 'Create New Lead',
+              subtitle: 'Capture a new prospect in CRM',
+              section: 'Quick Actions',
+              icon: UserPlus,
+              iconBg: 'bg-[#DBEAFE]',
+              iconColor: 'text-[#1E40AF]',
+              run: () => {
+                playSound('click');
+                onQuickCreateLead();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(onQuickCreateOpportunity
+        ? [
+            {
+              key: 'action-new-opp',
+              label: 'Create New Opportunity',
+              subtitle: 'Add a qualified deal to the CRM pipeline',
+              section: 'Quick Actions',
+              icon: Target,
+              iconBg: 'bg-[#FFF8D6]',
+              iconColor: 'text-[#8A6D00]',
+              run: () => {
+                playSound('click');
+                onQuickCreateOpportunity();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         key: 'action-sound',
         label: soundEnabled ? 'Mute sound effects' : 'Enable sound effects',
@@ -193,6 +256,9 @@ export function CommandPalette({
     onOpenLauncher,
     onOpenProfile,
     onToggleShift,
+    onQuickCreateTask,
+    onQuickCreateLead,
+    onQuickCreateOpportunity,
     toggleSound,
     playSound,
     onClose,

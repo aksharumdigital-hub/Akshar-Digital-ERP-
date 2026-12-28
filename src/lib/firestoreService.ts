@@ -715,14 +715,39 @@ export async function updateLead(
   leadId: string,
   data: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
+  const clean = sanitizeLeadUpdatePayload(data);
+  if (Object.keys(clean).length === 0) return;
+  const leadRef = doc(db, 'leads', leadId);
   try {
-    const clean = sanitizeLeadUpdatePayload(data);
-    if (Object.keys(clean).length === 0) return;
-    await updateDoc(doc(db, 'leads', leadId), {
+    await updateDoc(leadRef, {
       ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    if (code === 'permission-denied') {
+      try {
+        const snap = await getDoc(leadRef);
+        if (snap.exists()) {
+          const raw = snap.data() as Record<string, unknown>;
+          if (typeof raw.ownerId === 'string' && raw.ownerId && raw.createdAt != null) {
+            const rebuilt = sanitizeLeadCreatePayload({
+              ...(raw as Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>),
+              ...clean,
+            });
+            await setDoc(leadRef, {
+              ...rebuilt,
+              ownerId: raw.ownerId,
+              createdAt: raw.createdAt,
+              updatedAt: serverTimestamp(),
+            });
+            return;
+          }
+        }
+      } catch (repairErr) {
+        handleFirestoreError(repairErr, OperationType.UPDATE, `leads/${leadId}`);
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, `leads/${leadId}`);
   }
 }
@@ -924,16 +949,53 @@ export async function deleteNotification(notificationId: string): Promise<void> 
 export async function deleteNotificationsBatch(notificationIds: string[]): Promise<void> {
   const uniqueIds = Array.from(new Set(notificationIds.filter(Boolean)));
   if (uniqueIds.length === 0) return;
-  try {
-    for (const chunk of chunkArray(uniqueIds, 400)) {
-      const batch = writeBatch(db);
-      for (const id of chunk) {
-        batch.delete(doc(db, 'notifications', id));
+
+  const isCode = (err: unknown, expected: string) =>
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    String((err as { code?: unknown }).code) === expected;
+
+  for (const chunk of chunkArray(uniqueIds, 400)) {
+    try {
+      if (chunk.length === 1) {
+        await deleteDoc(doc(db, 'notifications', chunk[0]));
+      } else {
+        const batch = writeBatch(db);
+        for (const id of chunk) {
+          batch.delete(doc(db, 'notifications', id));
+        }
+        await batch.commit();
       }
-      await batch.commit();
+    } catch (err) {
+      if (isCode(err, 'not-found')) {
+        continue;
+      }
+      if (chunk.length > 1 && isCode(err, 'permission-denied')) {
+        let firstRealError: { id: string; error: unknown } | null = null;
+        for (const id of chunk) {
+          try {
+            await deleteDoc(doc(db, 'notifications', id));
+          } catch (singleErr) {
+            if (isCode(singleErr, 'not-found')) continue;
+            if (!firstRealError) firstRealError = { id, error: singleErr };
+          }
+        }
+        if (firstRealError) {
+          handleFirestoreError(
+            firstRealError.error,
+            OperationType.DELETE,
+            `notifications/${firstRealError.id}`
+          );
+        }
+        continue;
+      }
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        chunk.length === 1 ? `notifications/${chunk[0]}` : 'notifications'
+      );
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, 'notifications');
   }
 }
 

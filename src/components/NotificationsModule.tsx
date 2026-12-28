@@ -76,18 +76,16 @@ export function NotificationsModule({
   onDeleteNotification,
   onOpenLead,
 }: NotificationsModuleProps) {
-  const [tab, setTab] = useState<'alerts' | 'admin' | 'inbox' | 'sent'>(isCrmAdmin ? 'admin' : 'alerts');
+  const [tab, setTab] = useState<'alerts' | 'admin' | 'inbox' | 'sent'>('alerts');
   const userPickedTabRef = useRef(false);
   const autoDeleteRef = useRef(onAutoDeleteItems);
   autoDeleteRef.current = onAutoDeleteItems;
 
   useEffect(() => {
-    if (isCrmAdmin && !userPickedTabRef.current) {
-      setTab('admin');
-    } else if (!isCrmAdmin && tab === 'admin') {
+    if (tab === 'admin') {
       setTab('alerts');
     }
-  }, [isCrmAdmin, tab]);
+  }, [tab]);
   const [feedSearch, setFeedSearch] = useState('');
   const [showCompose, setShowCompose] = useState(false);
   const [recipientUid, setRecipientUid] = useState(
@@ -155,15 +153,9 @@ export function NotificationsModule({
     [notifications, currentUserUid]
   );
 
-  const unreadAdminCount = useMemo(
-    () =>
-      isCrmAdmin
-        ? notifications.filter((n) => !n.read && n.category === 'admin_event').length
-        : 0,
-    [notifications, isCrmAdmin]
-  );
+  const unreadAdminCount = 0;
 
-  const unreadCount = unreadPersonalCount + unreadAdminCount;
+  const unreadCount = unreadPersonalCount;
 
   const activeList =
     tab === 'admin' ? adminFeed : tab === 'alerts' ? alerts : tab === 'inbox' ? inboxMail : sentMail;
@@ -293,9 +285,6 @@ export function NotificationsModule({
         <div className="inline-flex flex-wrap items-center p-1 bg-[#F2F2EE] rounded-md">
           {(
             [
-              ...(isCrmAdmin
-                ? ([['admin', 'Admin ERP Feed', unreadAdminCount, ShieldAlert]] as const)
-                : []),
               ['alerts', 'Alerts', alerts.filter((a) => !a.read && a.recipientUid === currentUserUid).length, Bell],
               ['inbox', 'In-Mail Inbox', inboxMail.filter((a) => !a.read).length, Inbox],
               ['sent', 'Sent', sentMail.length, Send],

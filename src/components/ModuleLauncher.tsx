@@ -37,6 +37,7 @@ interface ModuleLauncherPulseStats {
   openTasksCount?: number;
   pendingApprovalsCount?: number;
   unreadAlertsCount?: number;
+  atRiskProjectsCount?: number;
 }
 
 export interface ModuleLauncherGamification {
@@ -305,6 +306,15 @@ export function ModuleLauncher({
                   <span>
                     <strong className="font-semibold text-[#0A0A0A]">{pulseStats.pendingApprovalsCount ?? 0}</strong> approvals
                   </span>
+                  {(pulseStats.atRiskProjectsCount ?? 0) > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#B91C1C] font-semibold">
+                        {pulseStats.atRiskProjectsCount} at-risk{' '}
+                        {pulseStats.atRiskProjectsCount === 1 ? 'project' : 'projects'}
+                      </span>
+                    </>
+                  )}
                   {(pulseStats.unreadAlertsCount ?? 0) > 0 && (
                     <>
                       <span aria-hidden="true">·</span>

@@ -6083,6 +6083,34 @@ export function buildLeadRepairFields(
       }
     }
   }
+  if ('tags' in existing) {
+    const rawTags = existing.tags;
+    if (!Array.isArray(rawTags) || rawTags.length > 10) {
+      repair.tags = sanitizeLeadTags(rawTags);
+    } else {
+      const validColors = new Set(['amber', 'blue', 'emerald', 'rose', 'violet', 'cyan', 'orange', 'slate']);
+      const hasInvalidTag = rawTags.some((tag) => {
+        if (!tag || typeof tag !== 'object' || Array.isArray(tag)) return true;
+        const keys = Object.keys(tag);
+        if (keys.length !== 3 || !keys.includes('id') || !keys.includes('label') || !keys.includes('color')) {
+          return true;
+        }
+        const t = tag as unknown as Record<string, unknown>;
+        return (
+          typeof t.id !== 'string' ||
+          !/^[a-zA-Z0-9_-]{1,40}$/.test(t.id) ||
+          typeof t.label !== 'string' ||
+          t.label.length < 1 ||
+          t.label.length > 28 ||
+          typeof t.color !== 'string' ||
+          !validColors.has(t.color)
+        );
+      });
+      if (hasInvalidTag) {
+        repair.tags = sanitizeLeadTags(rawTags);
+      }
+    }
+  }
 
   return repair;
 }

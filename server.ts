@@ -3,8 +3,35 @@ import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
+import cookieParser from 'cookie-parser';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
+import {
+  SESSION_COOKIE_NAME,
+  SOCIAL_PLATFORM_DESCRIPTORS,
+  SOCIAL_PLATFORM_IDS,
+  STATE_COOKIE_NAME,
+  buildProviderAuthorizeUrl,
+  cancelScheduledPostJob,
+  consumeOAuthState,
+  createOAuthState,
+  exchangeCodeForSocialToken,
+  fetchPlatformInsight,
+  getOrCreateSessionKey,
+  getPlatformCredentials,
+  isAllowedRequestOrigin,
+  isPlatformConfigured,
+  isValidPlatformId,
+  listScheduledJobsForUser,
+  publishRequestSchema,
+  publishToSinglePlatform,
+  queueScheduledPostJob,
+  renderOAuthCallbackHtml,
+  runDueScheduledJobs,
+  scheduleRequestSchema,
+  startSocialScheduler,
+} from './server/socialOAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -116,20 +143,20 @@ Help users step-by-step with ANY question about the organization or how to use t
 - **12 Functional Teams**: Founding, Operation, Marketing, Ads, Sales, Content, Video, Photo, Design, Finance, SurtieBhaiyo, SurtieBhaiyo Studios. Employees can belong to **multiple teams** simultaneously.
 - **My Day**: Unified view of **today's tasks & activities** (with one-click Activity ↔ Task Sync), today's total worked hours (combining shifts + timers without double-counting), daily/weekly targets, deadlines, overdue alerts, multi-session Check-In/Check-Out, Daily Quests (+XP), and **customizable per-user shortcuts**.
 - **My Profile (Bottom of Sidebar)**: Click your **name/avatar at the very bottom of the left sidebar** to view and edit your linked employee details, work mode, and preferred language. (It is intentionally NOT listed inside Workforce or the middle nav.)
-- **Check-In / Check-Out & Monitoring**: Multiple check-in/out sessions per day from the **top header**, **My Day**, or **Workforce & HRMS**. Checking in starts **mouse & keyboard activity tracking** (idle warning at **5 minutes**, automatic check-out at **10 minutes** of inactivity) and offers optional **automatic 5-minute work screen captures** (via browser screen-share permission, visible inside Workforce → **Screenshots**).
+- **Check-In / Check-Out**: Simple check-in and check-out (multiple sessions per day supported) from the **top header**, **My Day**, or **Workforce & HRMS**. Sessions automatically log to timesheets and daily attendance summaries.
 - **BI Dashboards**: Sales funnel, source conversion, activity hours, HRMS attendance, payroll, and capacity analytics.
 - **Leads & Opportunities**: Full CRUD, 22-step outreach checklist, Lead ↔ Opportunity conversion, Kanban pipeline, ADCA/SB/SBS filter, CSV export, and CRM History. Admins see all records; employees see their own & assigned records.
 - **CRM Activities & Tasks**: Custom activities with live timers, tasks with Check-In/Check-Out timers, both auto-logging to Timesheets and syncing in My Day.
 - **Projects, Clients & Approvals**: Creative delivery tracking, client accounts, budgets, progress %, and sign-off workflows.
 - **Discussions (WhatsApp-style Team Chat & Alerts)**: Department group chats (admins can add/remove members), 1-on-1 DMs, replies, reactions, polls, pins, forwarding, check-in reminder alerts, and **all ERP notifications & Admin ERP Feed directly inside Discussions**.
-- **Workforce & HRMS**: Employee directory (multi-team assignment), permissions matrix, daily attendance roster (every employee visible to admins), timesheets, **Screenshots** viewer (5-min captures + activity %), leave requests & balances, payroll (INR), holidays, HR docs, and team capacity.
+- **Workforce & HRMS**: Employee directory (multi-team assignment), permissions matrix, daily attendance roster (every employee visible to admins), timesheets, leave requests & balances, payroll (INR), holidays, HR docs, and team capacity.
 - **Finance**: Invoices, expenses, receivables, net profit, and margins (default currency **INR / ₹**).
 - **Rewards & Gamification**: Live XP points, Levels (1–7), attendance streaks, achievement badges, daily quests, animated celebrations, and agency leaderboard.
 - **Languages**: Switch the entire UI between English, हिन्दी (Hindi), ગુજરાતી (Gujarati), Español, and Français from the header selector or Profile.
 - **Akshar AI**: Open/close anytime from the **top header icon** or the **compact draggable corner icon** (can be tucked away/hidden so it never blocks buttons behind it).
 
 ### Core Role 2 — Live BI & Organization Analyst
-Answer ANY question about the organization, team, attendance, deals, money, tasks, projects, leaves, screenshots, or XP using the live JSON ERP snapshot below:
+Answer ANY question about the organization, team, attendance, deals, money, tasks, projects, leaves, or XP using the live JSON ERP snapshot below:
 - Always cite exact numbers, names, statuses, teams, and **₹ / INR** currency values from the snapshot.
 - Be honest if a specific record isn't in the snapshot (never invent fake figures); guide the user to the exact module to see full history.
 - Respect viewer permissions (\`viewer.isCrmAdmin\`, \`viewer.accessibleModules\`).
@@ -166,7 +193,309 @@ function formatUpstreamError(err: unknown): { status: number; message: string } 
 
 async function createServer() {
   const app = express();
+  // Required behind AI Studio's TLS-terminating Nginx reverse proxy so Secure cookies are emitted.
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
+
+  startSocialScheduler();
+
+  const SESSION_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  };
+
+  const STATE_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+    maxAge: 10 * 60 * 1000,
+  };
+
+  function getOrMintSessionId(req: Request, res: Response): string {
+    const existing = typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string'
+      ? req.cookies[SESSION_COOKIE_NAME].trim()
+      : '';
+    if (existing && /^[a-f0-9]{32,128}$/i.test(existing)) {
+      return existing;
+    }
+    const created = crypto.randomBytes(32).toString('hex');
+    res.cookie(SESSION_COOKIE_NAME, created, SESSION_COOKIE_OPTIONS);
+    return created;
+  }
+
+  // List all 8 social platforms with config + live connection status (never leaks tokens/secrets)
+  app.get('/api/social/platforms', async (req: Request, res: Response) => {
+    const caller = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to view connected social accounts.' });
+      return;
+    }
+    const sessionId = typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string'
+      ? req.cookies[SESSION_COOKIE_NAME].trim()
+      : '';
+    const session = sessionId ? getOrCreateSessionKey(sessionId) : null;
+
+    const platforms = SOCIAL_PLATFORM_IDS.map((id) => {
+      const desc = SOCIAL_PLATFORM_DESCRIPTORS[id];
+      const tok = session?.tokens?.[id];
+      return {
+        id: desc.id,
+        label: desc.label,
+        providerName: desc.providerName,
+        developerUrl: desc.developerUrl,
+        requiredEnvVars: desc.requiredEnvVars,
+        supportsDirectPublish: desc.supportsDirectPublish,
+        requiresMediaForPublish: desc.requiresMediaForPublish,
+        mediaHint: desc.mediaHint,
+        supportsInsights: desc.supportsInsights,
+        configured: isPlatformConfigured(id),
+        connected: Boolean(tok),
+        handle: tok?.handle || '',
+        displayName: tok?.displayName || desc.label,
+        profileUrl: tok?.profileUrl || '',
+        connectedAt: tok?.connectedAt || null,
+      };
+    });
+
+    const cachedInsights = SOCIAL_PLATFORM_IDS.map((id) => session?.insights?.[id] || null).filter(Boolean);
+    const jobs = listScheduledJobsForUser(caller.uid);
+    res.json({ platforms, insights: cachedInsights, scheduledJobs: jobs });
+  });
+
+  // Start OAuth popup flow: return provider authorize URL directly
+  app.get('/api/social/auth/url', async (req: Request, res: Response) => {
+    const caller = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in before connecting a social account.' });
+      return;
+    }
+    const platformParam = req.query['platform'];
+    if (!isValidPlatformId(platformParam)) {
+      res.status(400).json({ error: 'Unsupported social platform.' });
+      return;
+    }
+    const desc = SOCIAL_PLATFORM_DESCRIPTORS[platformParam];
+    if (!getPlatformCredentials(platformParam)) {
+      res.status(400).json({
+        error: `${desc.label} credentials are not configured yet. Add ${desc.requiredEnvVars.join(' and ')} in Settings > Secrets.`,
+      });
+      return;
+    }
+    const sessionId = getOrMintSessionId(req, res);
+    const { state, nonce, codeChallenge } = createOAuthState({
+      platform: platformParam,
+      userUid: caller.uid,
+      sessionId,
+    });
+    res.cookie(STATE_COOKIE_NAME, nonce, STATE_COOKIE_OPTIONS);
+    try {
+      const url = buildProviderAuthorizeUrl({ platform: platformParam, state, codeChallenge });
+      res.json({ url, platform: platformParam });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not build authorization URL.',
+      });
+    }
+  });
+
+  // Shared OAuth callback handler (registered on both /auth/callback and /auth/callback/)
+  const handleSocialOAuthCallback = async (req: Request, res: Response) => {
+    const errorParam = typeof req.query['error'] === 'string' ? req.query['error'] : '';
+    const stateParam = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const codeParam = typeof req.query['code'] === 'string' ? req.query['code'] : '';
+    const cookieNonce = typeof req.cookies?.[STATE_COOKIE_NAME] === 'string'
+      ? req.cookies[STATE_COOKIE_NAME]
+      : undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      path: '/auth/callback',
+    });
+
+    if (errorParam) {
+      res.status(400).type('html').send(renderOAuthCallbackHtml(false, '', 'Authorization was canceled or denied.'));
+      return;
+    }
+
+    const pending = consumeOAuthState(stateParam, cookieNonce);
+    if (!pending) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, '', 'Security state expired or did not match. Please allow third-party cookies and try again.'));
+      return;
+    }
+
+    if (!codeParam) {
+      res.status(400).type('html').send(renderOAuthCallbackHtml(false, pending.platform, 'Missing authorization code from provider.'));
+      return;
+    }
+
+    try {
+      const tokenRecord = await exchangeCodeForSocialToken({
+        platform: pending.platform,
+        code: codeParam,
+        codeVerifier: pending.codeVerifier,
+      });
+      const store = getOrCreateSessionKey(pending.sessionId);
+      store.tokens[pending.platform] = tokenRecord;
+      // Fetch initial live insights non-blocking if possible
+      try {
+        store.insights[pending.platform] = await fetchPlatformInsight(pending.platform, tokenRecord);
+      } catch {
+        // Ignore initial insights failure; user can refresh anytime
+      }
+      res.cookie(SESSION_COOKIE_NAME, pending.sessionId, SESSION_COOKIE_OPTIONS);
+      res.status(200).type('html').send(renderOAuthCallbackHtml(true, pending.platform));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Token exchange failed.';
+      // Never return 502/503/504 from /auth/callback (Nginx intercepts them with warmup.html)
+      res.status(400).type('html').send(renderOAuthCallbackHtml(false, pending.platform, msg));
+    }
+  };
+
+  app.get('/auth/callback', handleSocialOAuthCallback);
+  app.get('/auth/callback/', handleSocialOAuthCallback);
+
+  app.post('/api/social/disconnect', async (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const caller = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in.' });
+      return;
+    }
+    const platform = (req.body as { platform?: unknown })?.platform;
+    if (!isValidPlatformId(platform)) {
+      res.status(400).json({ error: 'Unsupported platform.' });
+      return;
+    }
+    const sessionId = typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string'
+      ? req.cookies[SESSION_COOKIE_NAME].trim()
+      : '';
+    if (sessionId) {
+      const store = getOrCreateSessionKey(sessionId);
+      delete store.tokens[platform];
+      delete store.insights[platform];
+    }
+    res.json({ ok: true, platform });
+  });
+
+  app.post('/api/social/publish', async (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const caller = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to publish posts.' });
+      return;
+    }
+    if (!checkRateLimit(`social_pub_${caller.uid}`)) {
+      res.status(429).json({ error: 'Publishing too quickly. Please wait a moment.' });
+      return;
+    }
+    const parsed = publishRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid post payload.' });
+      return;
+    }
+    const sessionId = getOrMintSessionId(req, res);
+    const store = getOrCreateSessionKey(sessionId);
+    const results = await Promise.all(
+      parsed.data.platforms.map((platform) =>
+        publishToSinglePlatform(store.tokens[platform], platform, {
+          title: parsed.data.title,
+          content: parsed.data.content,
+          ctaUrl: parsed.data.ctaUrl,
+          mediaUrl: parsed.data.mediaUrl,
+        })
+      )
+    );
+    res.json({ postId: parsed.data.postId, results });
+  });
+
+  app.post('/api/social/schedule', async (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const caller = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to schedule posts.' });
+      return;
+    }
+    const parsed = scheduleRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid schedule payload.' });
+      return;
+    }
+    const sessionId = getOrMintSessionId(req, res);
+    const job = queueScheduledPostJob({
+      postId: parsed.data.postId,
+      userUid: caller.uid,
+      sessionId,
+      title: parsed.data.title,
+      content: parsed.data.content,
+      ctaUrl: parsed.data.ctaUrl,
+      mediaUrl: parsed.data.mediaUrl,
+      platforms: parsed.data.platforms,
+      scheduledForMs: parsed.data.scheduledForMs,
+    });
+    if (job.scheduledForMs <= Date.now()) {
+      void runDueScheduledJobs();
+    }
+    res.json({ job: { postId: job.postId, status: job.status, scheduledForMs: job.scheduledForMs } });
+  });
+
+  app.delete('/api/social/schedule/:postId', async (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const caller = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in.' });
+      return;
+    }
+    const postId = String(req.params['postId'] || '').slice(0, 128);
+    const removed = cancelScheduledPostJob(postId, caller.uid);
+    res.json({ ok: removed });
+  });
+
+  app.post('/api/social/insights', async (req: Request, res: Response) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    const caller = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in to refresh insights.' });
+      return;
+    }
+    if (!checkRateLimit(`social_ins_${caller.uid}`)) {
+      res.status(429).json({ error: 'Refreshing insights too quickly. Please wait a moment.' });
+      return;
+    }
+    const sessionId = getOrMintSessionId(req, res);
+    const store = getOrCreateSessionKey(sessionId);
+    const insights = await Promise.all(
+      SOCIAL_PLATFORM_IDS.map((id) => fetchPlatformInsight(id, store.tokens[id]))
+    );
+    for (const item of insights) {
+      store.insights[item.platform] = item;
+    }
+    res.json({ insights, refreshedAt: Date.now() });
+  });
 
   app.post('/api/erp-assistant', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseIdToken(req.headers.authorization);

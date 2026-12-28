@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
-  BarChart3,
   Briefcase,
   Building2,
   CheckSquare,
   ClipboardCheck,
+  Clock,
   Compass,
   Download,
   Flame,
@@ -14,6 +14,7 @@ import {
   ListTodo,
   LogIn,
   LogOut,
+  Megaphone,
   MessageSquare,
   Network,
   Pause,
@@ -34,8 +35,14 @@ import { AksharLogo } from './components/AksharLogo';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import type { CrmSection } from './components/CrmOverview';
 import { MyDayView, type MyDayShortcutOption } from './components/MyDayView';
-import { BiDashboardsModule } from './components/BiDashboardsModule';
 import { CrmModule, type AssignableUserOption } from './components/CrmModule';
+import { CrmOdooSuiteBar, type CrmSuiteTab } from './components/CrmOdooSuiteBar';
+import { HrmsOdooExtensions } from './components/HrmsOdooExtensions';
+import { ProjectsOdooExtensions } from './components/ProjectsOdooExtensions';
+import { SalesOdooExtensions } from './components/SalesOdooExtensions';
+import { TimesheetsModule } from './components/TimesheetsModule';
+import { SocialMarketingModule } from './components/SocialMarketingModule';
+import { computeProjectHealthBadge } from './lib/agencyErpInsights';
 import { CrmActivitiesView } from './components/CrmActivitiesView';
 import { LiveNotificationStack, NotificationBellPopover } from './components/NotificationPopout';
 import { ErpAssistantBot } from './components/ErpAssistantBot';
@@ -63,7 +70,6 @@ import { FieldSalesModule } from './components/FieldSalesModule';
 import { FieldServiceModule } from './components/FieldServiceModule';
 import { OrdersInventoryModule } from './components/OrdersInventoryModule';
 import { useInteractiveFx } from './components/InteractiveFxProvider';
-import { useWorkActivityMonitor, type WorkPresenceSyncPayload } from './hooks/useWorkActivityMonitor';
 import { LanguageSelector, useLanguage } from './lib/i18n';
 import {
   emailSignIn,
@@ -120,14 +126,12 @@ import {
   fetchDirectoryOnce,
   fetchOwnerOrSharedFieldsOnce,
   fetchOwnerOrSharedOnce,
-  fetchWorkActivitiesOnce,
   grantMemberCrmAdmin,
   markDirectMessageRead,
   moveLeadStage,
   saveUserMyDayShortcuts,
   setAgencyMessagePinned,
   setDirectMessagePinned,
-  subscribeAdminNotifications,
   subscribeCollection,
   subscribeDirectory,
   subscribeOwnerOrShared,
@@ -161,7 +165,6 @@ import {
   updateTeamMemberDepartments,
   updateTimesheetEntry,
   updateTimesheetStatus,
-  upsertWorkActivity,
 } from './lib/firestoreService';
 import {
   adjustInventoryStock,
@@ -255,7 +258,6 @@ import type {
   CustomActivityStatus,
   DirectMessage,
   ErpPermissionModule,
-  WorkActivityRecord,
   Expense,
   ExpenseStatus,
   FunctionalTeam,
@@ -295,11 +297,12 @@ import type {
 
 type AppSection =
   | CrmSection
-  | 'bi'
   | 'rewards'
   | 'clients'
   | 'tasks'
   | 'projects'
+  | 'timesheets'
+  | 'socials'
   | 'approvals'
   | 'discussions'
   | 'finance'
@@ -313,7 +316,6 @@ type AppSection =
 
 const SECTION_TITLE_KEYS: Record<AppSection, string> = {
   overview: 'section.overview',
-  bi: 'section.bi',
   rewards: 'section.rewards',
   leads: 'section.leads',
   opportunities: 'section.opportunities',
@@ -321,6 +323,8 @@ const SECTION_TITLE_KEYS: Record<AppSection, string> = {
   clients: 'section.clients',
   tasks: 'section.tasksFull',
   projects: 'section.projects',
+  timesheets: 'section.workforce',
+  socials: 'section.discussions',
   approvals: 'section.approvals',
   discussions: 'section.discussionsFull',
   finance: 'section.finance',
@@ -335,7 +339,6 @@ const SECTION_TITLE_KEYS: Record<AppSection, string> = {
 
 const SECTION_PERMISSION_MAP: Record<AppSection, ErpPermissionModule> = {
   overview: 'my_day',
-  bi: 'bi',
   rewards: 'rewards',
   leads: 'crm',
   opportunities: 'crm',
@@ -343,6 +346,8 @@ const SECTION_PERMISSION_MAP: Record<AppSection, ErpPermissionModule> = {
   clients: 'clients',
   tasks: 'tasks',
   projects: 'projects',
+  timesheets: 'workforce',
+  socials: 'crm',
   approvals: 'approvals',
   discussions: 'discussions',
   finance: 'finance',
@@ -369,8 +374,9 @@ function CrmApp() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
 
-  const [activeSection, setActiveSection] = useState<AppSection>('overview');
+  const [activeSection, setActiveSection] = useState<AppSection>('leads');
   const [showLauncher, setShowLauncher] = useState(true);
+  const [crmSuiteTab, setCrmSuiteTab] = useState<CrmSuiteTab>('workspace');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [pinnedModuleIds, setPinnedModuleIds] = useState<string[]>([]);
   const [recentModuleIds, setRecentModuleIds] = useState<string[]>([]);
@@ -463,10 +469,9 @@ function CrmApp() {
   const prevLevelRef = useRef(1);
   const personalSeenIdsRef = useRef<Set<string>>(new Set());
   const personalInitRef = useRef(false);
-  const adminSeenIdsRef = useRef<Set<string>>(new Set());
-  const adminInitRef = useRef(false);
   const popoutTimersRef = useRef<Map<string, number>>(new Map());
   const inFlightDeleteNotifIdsRef = useRef<Set<string>>(new Set());
+  const deletedNotifIdsRef = useRef<Set<string>>(new Set());
   const autoDeletePopoutByIdRef = useRef<(id: string) => void>(() => {});
 
   const dismissPopout = useCallback((id: string) => {
@@ -519,7 +524,6 @@ function CrmApp() {
   const [leadActivities, setLeadActivities] = useState<LeadActivityItem[]>([]);
   const [crmHistory, setCrmHistory] = useState<CrmHistoryEntry[]>([]);
   const [personalNotifications, setPersonalNotifications] = useState<AppNotification[]>([]);
-  const [adminNotifications, setAdminNotifications] = useState<AppNotification[]>([]);
   const [timesheets, setTimesheets] = useState<TimesheetEntry[]>([]);
   const [users, setUsers] = useState<WorkspaceUser[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
@@ -536,7 +540,6 @@ function CrmApp() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
-  const [workActivities, setWorkActivities] = useState<WorkActivityRecord[]>([]);
   const [tourPlans, setTourPlans] = useState<TourPlan[]>([]);
   const [fieldVisits, setFieldVisits] = useState<FieldVisit[]>([]);
   const [serviceTickets, setServiceTickets] = useState<ServiceTicket[]>([]);
@@ -544,7 +547,6 @@ function CrmApp() {
   const [equipmentAssets, setEquipmentAssets] = useState<EquipmentAsset[]>([]);
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
-  const [activityLoading, setActivityLoading] = useState(false);
   const loadedLazyKeysRef = useRef<Set<string>>(new Set());
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const quotaNotifiedRef = useRef(false);
@@ -610,7 +612,6 @@ function CrmApp() {
         setApprovals([]);
         setAgencyMessages([]);
         setDirectMessages([]);
-        setWorkActivities([]);
         setTourPlans([]);
         setFieldVisits([]);
         setServiceTickets([]);
@@ -619,7 +620,8 @@ function CrmApp() {
         setSalesOrders([]);
         setInventoryItems([]);
         setPersonalNotifications([]);
-        setAdminNotifications([]);
+        inFlightDeleteNotifIdsRef.current.clear();
+        deletedNotifIdsRef.current.clear();
       }
     );
     return unsubscribe;
@@ -757,8 +759,6 @@ function CrmApp() {
       linkedMember.permissions?.crm === 'admin'
   );
 
-  const needsWorkActivity =
-    !showLauncher && (activeSection === 'workforce' || activeSection === 'relationships');
   const needsPayroll =
     (!showLauncher &&
       (activeSection === 'workforce' ||
@@ -778,14 +778,11 @@ function CrmApp() {
       (activeSection === 'leads' ||
         activeSection === 'opportunities' ||
         activeSection === 'activities' ||
-        activeSection === 'bi' ||
         activeSection === 'relationships')) ||
     assistantOpen;
   const needsFinance =
     (!showLauncher &&
-      (activeSection === 'finance' ||
-        activeSection === 'bi' ||
-        activeSection === 'relationships')) ||
+      (activeSection === 'finance' || activeSection === 'relationships')) ||
     assistantOpen;
   const needsClients =
     (!showLauncher &&
@@ -795,25 +792,21 @@ function CrmApp() {
         activeSection === 'field-sales' ||
         activeSection === 'field-service' ||
         activeSection === 'orders' ||
-        activeSection === 'bi' ||
         activeSection === 'relationships')) ||
     assistantOpen;
   const needsFieldSales =
     !showLauncher &&
     (activeSection === 'field-sales' ||
-      activeSection === 'bi' ||
       activeSection === 'relationships' ||
       activeSection === 'overview');
   const needsFieldService =
     !showLauncher &&
     (activeSection === 'field-service' ||
-      activeSection === 'bi' ||
       activeSection === 'relationships' ||
       activeSection === 'overview');
   const needsOrders =
     !showLauncher &&
     (activeSection === 'orders' ||
-      activeSection === 'bi' ||
       activeSection === 'relationships' ||
       activeSection === 'overview');
 
@@ -895,31 +888,10 @@ function CrmApp() {
     };
   }, [needsAuth, user?.uid, currentUserEmail, isWorkforceAdmin, handleSyncError]);
 
-  const loadWorkActivities = useCallback(
-    async () => {
-      if (needsAuth || !user?.uid) return;
-      const uid = user.uid;
-      setActivityLoading(true);
-      try {
-        const items = await fetchWorkActivitiesOnce({
-          isAdmin: isWorkforceAdmin,
-          userId: uid,
-          maxDocs: 60,
-        });
-        setWorkActivities(items);
-      } catch (err) {
-        handleSyncError(err);
-      } finally {
-        setActivityLoading(false);
-      }
-    },
-    [needsAuth, user?.uid, isWorkforceAdmin, handleSyncError]
-  );
-
   // One-time session-cached HRMS fetches (switching tabs never re-reads collections!).
   useEffect(() => {
     if (needsAuth || !user?.uid) return;
-    if (!needsWorkActivity && !needsPayroll && !needsHrDocs && !needsHolidays) return;
+    if (!needsPayroll && !needsHrDocs && !needsHolidays) return;
     const uid = user.uid;
     const roleTag = isWorkforceAdmin ? 'admin' : 'user';
     const loaded = loadedLazyKeysRef.current;
@@ -980,24 +952,13 @@ function CrmApp() {
           });
       }
     }
-    if (needsWorkActivity) {
-      const key = `${uid}:${roleTag}:workActivity`;
-      if (!loaded.has(key)) {
-        loaded.add(key);
-        void loadWorkActivities().catch(() => {
-          loaded.delete(key);
-        });
-      }
-    }
   }, [
     needsAuth,
     user?.uid,
     isWorkforceAdmin,
-    needsWorkActivity,
     needsPayroll,
     needsHrDocs,
     needsHolidays,
-    loadWorkActivities,
     handleSyncError,
   ]);
 
@@ -1014,22 +975,6 @@ function CrmApp() {
           subscribeDirectory<AgencyTask>('tasks', setTasks, onSubError, 80),
           subscribeDirectory<Project>('projects', setProjects, onSubError, 60),
           subscribeDirectory<ApprovalItem>('approvals', setApprovals, onSubError, 50),
-          subscribeAdminNotifications(
-            (items) => {
-              setAdminNotifications(items);
-              const { incoming, nextSeenIds } = detectIncomingNotifications(
-                items,
-                adminSeenIdsRef.current,
-                !adminInitRef.current,
-                3
-              );
-              adminSeenIdsRef.current = nextSeenIds;
-              adminInitRef.current = true;
-              enqueuePopouts(incoming);
-            },
-            onSubError,
-            40
-          ),
         ]
       : [
           subscribeOwnerOrShared<Lead>(
@@ -1100,12 +1045,6 @@ function CrmApp() {
             30
           ),
         ];
-
-    if (!isCrmAdmin) {
-      setAdminNotifications([]);
-      adminInitRef.current = false;
-      adminSeenIdsRef.current = new Set();
-    }
 
     return () => {
       for (const unsub of unsubs) unsub();
@@ -1234,12 +1173,12 @@ function CrmApp() {
 
   const notifications = useMemo(() => {
     const map = new Map<string, AppNotification>();
-    for (const n of personalNotifications) map.set(n.id, n);
-    if (isCrmAdmin) {
-      for (const n of adminNotifications) map.set(n.id, n);
+    const deletedIds = deletedNotifIdsRef.current;
+    for (const n of personalNotifications) {
+      if (!deletedIds.has(n.id) && n.category !== 'admin_event') map.set(n.id, n);
     }
     return Array.from(map.values());
-  }, [personalNotifications, adminNotifications, isCrmAdmin]);
+  }, [personalNotifications]);
 
   const deleteNotificationsPermanently = useCallback(
     async (items: AppNotification[], options?: { showClearedToast?: boolean }) => {
@@ -1250,7 +1189,12 @@ function CrmApp() {
           items
             .filter((item) => canAutoDeleteNotification(item, caller))
             .map((item) => item.id)
-            .filter((id) => Boolean(id) && !inFlightDeleteNotifIdsRef.current.has(id))
+            .filter(
+              (id) =>
+                Boolean(id) &&
+                !inFlightDeleteNotifIdsRef.current.has(id) &&
+                !deletedNotifIdsRef.current.has(id)
+            )
         )
       );
       if (eligibleIds.length === 0) return;
@@ -1258,11 +1202,17 @@ function CrmApp() {
       for (const id of eligibleIds) inFlightDeleteNotifIdsRef.current.add(id);
 
       setPersonalNotifications((prev) => prev.filter((n) => !idSet.has(n.id)));
-      setAdminNotifications((prev) => prev.filter((n) => !idSet.has(n.id)));
       setLivePopouts((prev) => prev.filter((n) => !idSet.has(n.id)));
 
       try {
         await deleteNotificationsBatch(eligibleIds);
+        for (const id of eligibleIds) {
+          if (deletedNotifIdsRef.current.size >= 500) {
+            const oldest = deletedNotifIdsRef.current.values().next().value;
+            if (oldest) deletedNotifIdsRef.current.delete(oldest);
+          }
+          deletedNotifIdsRef.current.add(id);
+        }
         if (options?.showClearedToast) {
           showToast(
             `Read & deleted ${eligibleIds.length} notification${eligibleIds.length === 1 ? '' : 's'} permanently.`
@@ -1566,14 +1516,10 @@ function CrmApp() {
   );
   const unreadCount = useMemo(() => {
     if (!user?.uid) return 0;
-    const personalUnread = personalNotifications.filter(
+    return personalNotifications.filter(
       (n) => !n.read && n.category !== 'admin_event' && n.recipientUid === user.uid
     ).length;
-    const adminUnread = isCrmAdmin
-      ? adminNotifications.filter((n) => !n.read && n.category === 'admin_event').length
-      : 0;
-    return personalUnread + adminUnread;
-  }, [personalNotifications, adminNotifications, isCrmAdmin, user?.uid]);
+  }, [personalNotifications, user?.uid]);
   const todayIsoForAttendance = new Date().toISOString().slice(0, 10);
   const dailyTargetHours = getDailyTargetHours(linkedMember?.weeklyCapacityHours);
   const todayCheckInStatus = useMemo(() => {
@@ -1680,13 +1626,10 @@ function CrmApp() {
     setLeadActivities([]);
     setCrmHistory([]);
     setPersonalNotifications([]);
-    setAdminNotifications([]);
     setLivePopouts([]);
     setAssistantOpen(false);
     personalInitRef.current = false;
     personalSeenIdsRef.current = new Set();
-    adminInitRef.current = false;
-    adminSeenIdsRef.current = new Set();
     for (const timer of popoutTimersRef.current.values()) window.clearTimeout(timer);
     popoutTimersRef.current.clear();
     setTimesheets([]);
@@ -1764,37 +1707,18 @@ function CrmApp() {
     [user?.uid, currentUserName, currentUserEmail]
   );
 
+  // Admin ERP Alerts feature removed per user request (kept as a no-op stub for handler compatibility).
   const notifyAdmins = useCallback(
-    async (params: {
+    async (_params: {
       module: string;
       title: string;
       body: string;
       linkedLeadId?: string;
       linkedActivityId?: string;
     }) => {
-      if (!user?.uid) return;
-      const actor = (linkedMember?.name || currentUserName || 'Team Member').trim().slice(0, 100);
-      try {
-        await createNotification(user.uid, {
-          channel: 'notification',
-          category: 'admin_event',
-          title: `[${params.module}] ${params.title}`.slice(0, 160),
-          body: `${actor} (${currentUserEmail || 'user'}): ${params.body}`.slice(0, 2000),
-          recipientUid: ADMIN_ALERT_RECIPIENT_UID,
-          recipientEmail: PRIMARY_ADMIN_EMAIL,
-          recipientName: 'Admins',
-          senderUid: user.uid,
-          senderName: actor,
-          senderEmail: currentUserEmail,
-          linkedLeadId: params.linkedLeadId || '',
-          linkedActivityId: params.linkedActivityId || '',
-          read: false,
-        });
-      } catch (err) {
-        console.error('Admin notification dispatch failed:', err);
-      }
+      return;
     },
-    [user?.uid, linkedMember?.name, currentUserName, currentUserEmail]
+    []
   );
 
   // --- Multi-Session Daily Check-In / Check-Out Handlers ---
@@ -1905,7 +1829,6 @@ function CrmApp() {
       title: `${memberName} checked in (Session #${sessionNumber})`,
       body: `Checked in at ${checkInTime} (${workMode}). ${priorTodayShifts.length > 0 ? `Prior hours today: ${formatHoursCompact(summary.totalShiftHours)}.` : 'First session of the day.'}`,
     });
-    void workMonitor.syncNow({ isCheckedIn: true, status: 'active' });
     showToast(
       attendanceSynced
         ? `Checked in (Session #${sessionNumber}) at ${checkInTime} (${workMode}).`
@@ -2004,63 +1927,10 @@ function CrmApp() {
       title: `${memberName} checked out (${formatHoursCompact(hours)})`,
       body: `Checked out at ${checkOutTime} (${shift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} today: ${formatHoursCompact(summary.totalShiftHours)}.`,
     });
-    void workMonitor.syncNow({ isCheckedIn: false, status: 'offline' });
     showToast(
       `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total today: ${formatHoursCompact(summary.totalShiftHours)}.`
     );
   };
-
-  const handleSyncWorkPresence = useCallback(
-    async (payload: WorkPresenceSyncPayload) => {
-      if (!user?.uid || quotaExceeded) return;
-      const memberId = linkedMember?.id || user.uid;
-      const memberName = linkedMember?.name || currentUserName;
-      const teamMeta = getFunctionalTeamMeta(
-        openShift?.functionalTeam || linkedMember?.department || 'operation'
-      );
-      const recordData: Omit<WorkActivityRecord, 'id' | 'ownerId' | 'updatedAt'> = {
-        userId: user.uid,
-        memberId,
-        memberName,
-        date: payload.date,
-        status: payload.status,
-        isCheckedIn: payload.isCheckedIn,
-        lastActiveMs: payload.lastActiveMs,
-        lastUpdatedMs: payload.lastUpdatedMs,
-        activeMinutesToday: payload.activeMinutesToday,
-        idleMinutesToday: payload.idleMinutesToday,
-        activityPercent: payload.activityPercent,
-        businessUnit: teamMeta.businessUnit,
-        functionalTeam: teamMeta.id,
-      };
-      setWorkActivities((prev) => {
-        const nextRecord: WorkActivityRecord = {
-          id: user.uid,
-          ownerId: user.uid,
-          updatedAt: payload.lastUpdatedMs,
-          ...recordData,
-        };
-        const rest = prev.filter((item) => item.userId !== user.uid && item.id !== user.uid);
-        return [nextRecord, ...rest];
-      });
-      try {
-        await upsertWorkActivity(user.uid, recordData);
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          setQuotaExceeded(true);
-        }
-        // Keep presence sync quiet so background heartbeats never interrupt work
-      }
-    },
-    [user?.uid, quotaExceeded, linkedMember, currentUserName, openShift?.functionalTeam]
-  );
-
-  const workMonitor = useWorkActivityMonitor({
-    userId: user?.uid ?? null,
-    isCheckedIn: Boolean(openShift),
-    shiftId: openShift?.id ?? null,
-    onSyncPresence: handleSyncWorkPresence,
-  });
 
   // --- CRM Lead & Opportunity Handlers ---
 
@@ -4245,6 +4115,14 @@ function CrmApp() {
 
   const unsyncedActivityCount = findUnsyncedActivitiesForTasks(leadActivities, tasks).length;
 
+  const myDayOpenCount = tasks.filter(
+    (tk) =>
+      tk.status !== 'done' &&
+      (tk.assignedToUid === user.uid ||
+        (linkedMember?.id && tk.assignedToUid === linkedMember.id) ||
+        (!tk.assignedToUid && tk.ownerId === user.uid))
+  ).length;
+
   const allNavGroups: {
     heading: string;
     items: { id: AppSection; label: string; icon: typeof Sun; count?: number }[];
@@ -4252,63 +4130,23 @@ function CrmApp() {
     {
       heading: t('nav.group.workspace'),
       items: [
-        { id: 'overview', label: t('section.overview'), icon: Sun },
-        { id: 'bi', label: t('section.bi'), icon: BarChart3 },
-        { id: 'relationships', label: t('section.relationships'), icon: Network },
-        { id: 'rewards', label: t('section.rewards'), icon: Trophy },
-      ],
-    },
-    {
-      heading: t('nav.group.sales'),
-      items: [
-        { id: 'leads', label: t('section.leads'), icon: Users, count: leadCount },
-        { id: 'opportunities', label: t('section.opportunities'), icon: Kanban, count: oppCount },
-        { id: 'activities', label: t('section.activitiesShort'), icon: CheckSquare, count: openActivityCount },
-        { id: 'clients', label: t('section.clients'), icon: Building2, count: clients.length > 0 ? clients.length : undefined },
-      ],
-    },
-    {
-      heading: t('nav.group.delivery'),
-      items: [
         {
-          id: 'tasks',
-          label: t('section.tasks'),
-          icon: ListTodo,
-          count: tasks.filter((tk) => tk.status !== 'done').length,
+          id: 'overview',
+          label: 'My Day',
+          icon: Sun,
+          count: myDayOpenCount > 0 ? myDayOpenCount : undefined,
         },
+        { id: 'leads', label: 'CRM', icon: Users, count: leadCount + oppCount },
+        { id: 'orders', label: 'Sales', icon: ShoppingCart, count: salesOrders.length > 0 ? salesOrders.length : undefined },
+        { id: 'workforce', label: 'HRMS', icon: UserCog, count: activeMemberCount },
         {
           id: 'projects',
-          label: t('section.projects'),
+          label: 'Projects',
           icon: Briefcase,
           count: projects.filter((p) => p.status !== 'completed' && p.status !== 'on_hold').length,
         },
-        {
-          id: 'approvals',
-          label: t('section.approvals'),
-          icon: ClipboardCheck,
-          count: approvals.filter((a) => a.status === 'pending').length,
-        },
-      ],
-    },
-    {
-      heading: t('nav.group.collab'),
-      items: [
-        {
-          id: 'discussions',
-          label: t('section.discussions'),
-          icon: MessageSquare,
-          count: unreadCount > 0 ? unreadCount : undefined,
-        },
-      ],
-    },
-    {
-      heading: t('nav.group.ops'),
-      items: [
-        { id: 'field-sales', label: t('section.fieldSales'), icon: Compass, count: fieldVisits.length > 0 ? fieldVisits.length : undefined },
-        { id: 'field-service', label: t('section.fieldService'), icon: Wrench, count: serviceTickets.filter((tk) => tk.status !== 'closed' && tk.status !== 'resolved').length || undefined },
-        { id: 'orders', label: t('section.orders'), icon: ShoppingCart, count: salesOrders.length > 0 ? salesOrders.length : undefined },
-        { id: 'finance', label: t('section.finance'), icon: Wallet },
-        { id: 'workforce', label: t('section.workforce'), icon: UserCog, count: activeMemberCount },
+        { id: 'timesheets', label: 'Timesheets', icon: Clock },
+        { id: 'socials', label: 'Socials', icon: Megaphone },
       ],
     },
   ];
@@ -4323,8 +4161,11 @@ function CrmApp() {
     .filter((group) => group.items.length > 0);
 
   const visibleSections = navGroups.flatMap((g) => g.items.map((i) => i.id));
+  const internalAllowedSections: AppSection[] = (
+    ['profile', 'opportunities', 'activities', 'tasks', 'approvals', 'field-sales', 'field-service'] as AppSection[]
+  ).filter((sec) => hasModuleAccess(userPermissions, SECTION_PERMISSION_MAP[sec], 'view'));
   const resolvedActiveSection: AppSection =
-    activeSection === 'profile' || visibleSections.includes(activeSection)
+    internalAllowedSections.includes(activeSection) || visibleSections.includes(activeSection)
       ? activeSection
       : visibleSections[0] ?? 'overview';
 
@@ -4391,22 +4232,21 @@ function CrmApp() {
 
   const myDayShortcutCatalog: MyDayShortcutOption[] = allNavGroups
     .flatMap((group) => group.items)
-    .filter((item): item is { id: MyDayShortcutId; label: string; icon: typeof Sun; count?: number } =>
-      item.id !== 'overview' &&
-      item.id !== 'relationships' &&
-      hasModuleAccess(userPermissions, SECTION_PERMISSION_MAP[item.id], 'view')
+    .filter(
+      (item) =>
+        (item.id === 'leads' || item.id === 'projects' || item.id === 'workforce') &&
+        hasModuleAccess(userPermissions, SECTION_PERMISSION_MAP[item.id], 'view')
     )
     .map((item) => ({
-      id: item.id,
+      id: item.id as MyDayShortcutId,
       label: item.label,
-      description: shortcutDescriptions[item.id],
+      description: shortcutDescriptions[item.id as MyDayShortcutId],
       icon: item.icon,
       count: item.count,
     }));
 
   const moduleIconStyles: Record<AppSection, { bg: string; color: string }> = {
     overview: { bg: 'bg-[#FECD04]', color: 'text-[#0A0A0A]' },
-    bi: { bg: 'bg-[#0A0A0A]', color: 'text-[#FECD04]' },
     relationships: { bg: 'bg-[#18181B]', color: 'text-[#FECD04]' },
     rewards: { bg: 'bg-[#FEF3C7]', color: 'text-[#92400E]' },
     leads: { bg: 'bg-[#DBEAFE]', color: 'text-[#1E40AF]' },
@@ -4415,6 +4255,8 @@ function CrmApp() {
     clients: { bg: 'bg-[#F1F5F9]', color: 'text-[#0F172A]' },
     tasks: { bg: 'bg-[#E0E7FF]', color: 'text-[#312E81]' },
     projects: { bg: 'bg-[#CCFBF1]', color: 'text-[#115E59]' },
+    timesheets: { bg: 'bg-[#FEF3C7]', color: 'text-[#92400E]' },
+    socials: { bg: 'bg-[#FCE7F3]', color: 'text-[#9D174D]' },
     approvals: { bg: 'bg-[#FCE7F3]', color: 'text-[#9D174D]' },
     discussions: { bg: 'bg-[#FFEDD5]', color: 'text-[#9A3412]' },
     finance: { bg: 'bg-[#D1FAE5]', color: 'text-[#065F46]' },
@@ -4427,12 +4269,14 @@ function CrmApp() {
   };
 
   const launcherDescriptions: Partial<Record<AppSection, string>> = {
-    overview: 'Your daily focus, hours & check-in',
-    relationships: 'Connected 360° map across every module',
-    'field-sales': 'Tour plans, geo-visits & travel claims',
-    'field-service': 'SLA tickets, AMC contracts & equipment',
-    orders: 'GST sales orders, SKUs & stock alerts',
     ...shortcutDescriptions,
+    overview: 'All assigned work, progress bars, pending, overdue & completed items',
+    leads: 'Pipeline, lead scoring, forecast, assignment rules & lost reasons',
+    orders: 'Quotations, GST sales orders, inventory & auto stock deduction',
+    workforce: 'Directory, org chart, skills, onboarding, attendance & payroll',
+    projects: 'Projects, profitability, milestones, subtasks & task boards',
+    timesheets: 'Live shift timer, weekly grid matrix & billable utilization',
+    socials: 'Multi-platform posts, calendar, UTM links & CRM lead capture',
   };
 
   const launcherModules: LauncherModuleItem[] = navGroups.flatMap((group) =>
@@ -4485,6 +4329,10 @@ function CrmApp() {
               openTasksCount: tasks.filter((tk) => tk.status !== 'done').length,
               pendingApprovalsCount: approvals.filter((a) => a.status === 'pending').length,
               unreadAlertsCount: unreadCount,
+              atRiskProjectsCount: projects.filter((p) => {
+                const h = computeProjectHealthBadge(p, tasks, new Date().toISOString().slice(0, 10));
+                return h.status !== 'completed' && h.status !== 'on_track';
+              }).length,
             }}
             gamification={{
               level: userGamification.level,
@@ -4777,15 +4625,16 @@ function CrmApp() {
               }}
               onDeleteTask={handleDeleteTaskRequest}
               taskAccessLevel={userPermissions.tasks}
-              onNavigate={(section) =>
-                section === 'notifications' ? openDiscussionsTab('alerts') : setActiveSection(section)
-              }
-              activityStatus={workMonitor.status}
-              activeMinutesToday={workMonitor.activeMinutesToday}
-              idleMinutesToday={workMonitor.idleMinutesToday}
-              activityPercent={workMonitor.activePercent}
-              idleSeconds={workMonitor.idleSeconds}
-              onMarkActive={workMonitor.markActive}
+              onNavigate={(section) => {
+                if (section === 'notifications') {
+                  openDiscussionsTab('alerts');
+                } else if (section === 'bi') {
+                  setCrmSuiteTab('forecast');
+                  setActiveSection('leads');
+                } else {
+                  setActiveSection(section);
+                }
+              }}
               level={userGamification.level}
               levelTitle={userGamification.levelTitle}
               totalXp={userGamification.totalXp}
@@ -4801,7 +4650,9 @@ function CrmApp() {
               amcContracts={amcContracts}
               inventoryItems={inventoryItems}
               salesOrders={salesOrders}
+              invoices={invoices}
               onOpenOpsModule={(section) => openModuleFromNav(section)}
+              onOpenWorkspaceModule={(section) => openModuleFromNav(section)}
             />
           )}
 
@@ -4821,82 +4672,56 @@ function CrmApp() {
             />
           )}
 
-          {resolvedActiveSection === 'bi' && (
-            <BiDashboardsModule
-              leads={scopedLeads}
-              activities={scopedActivities}
-              timesheets={timesheets}
-              attendance={attendance}
-              leaveRequests={leaveRequests}
-              payrollRecords={payrollRecords}
-              members={teamMembers}
-              selectedUnit={selectedUnit}
-              onExportCsv={handleExportCsv}
-              fieldVisits={fieldVisits}
-              tourPlans={tourPlans}
-              serviceTickets={serviceTickets}
-              amcContracts={amcContracts}
-              equipmentAssets={equipmentAssets}
-              salesOrders={salesOrders}
-              inventoryItems={inventoryItems}
-            />
-          )}
-
-          {resolvedActiveSection === 'rewards' && (
-            <GamificationModule
-              currentUserUid={user.uid}
-              currentUserName={linkedMember?.name || currentUserName}
-              linkedMember={linkedMember}
-              members={teamMembers}
-              leads={leads}
-              activities={leadActivities}
-              attendance={attendance}
-              projects={projects}
-              approvals={approvals}
-              messages={agencyMessages}
-              onCelebrate={() =>
-                setLevelUpCelebration({
-                  id: Date.now(),
-                  level: userGamification.level,
-                  levelTitle: userGamification.levelTitle,
-                })
-              }
-            />
-          )}
-
           {(resolvedActiveSection === 'leads' || resolvedActiveSection === 'opportunities') && (
-            <CrmModule
-              leads={scopedLeads}
-              allLeads={leads}
-              leadActivities={leadActivities}
-              crmHistory={scopedHistory}
-              assignableUsers={assignableUsers}
-              currentUserUid={user.uid}
-              currentUserName={linkedMember?.name || currentUserName}
-              isCrmAdmin={isCrmAdmin}
-              activeView={resolvedActiveSection}
-              onChangeView={(view) => setActiveSection(view)}
-              defaultUnit={selectedUnit === 'ALL' ? 'ADCA' : selectedUnit}
-              defaultOwnerName={linkedMember?.name || currentUserName}
-              suggestedOwners={suggestedOwners}
-              autoOpenCreate={autoOpenCreate}
-              onClearAutoOpen={() => setAutoOpenCreate(null)}
-              focusLeadId={focusLeadId}
-              onClearFocusLead={() => setFocusLeadId(null)}
-              onExportCsv={handleExportCsv}
-              onCreateLead={handleCreateLead}
-              onUpdateLead={handleUpdateLead}
-              onMoveStage={handleMoveStage}
-              onBulkMoveStage={handleBulkMoveStage}
-              onDeleteLead={handleDeleteLeadRequest}
-              onCreateActivity={handleCreateActivity}
-              onUpdateActivity={handleUpdateActivity}
-              onUpdateActivityStatus={handleUpdateActivityStatus}
-              onStartTimer={handleStartTimer}
-              onStopTimer={handleStopTimer}
-              onReassignActivity={handleReassignActivity}
-              onDeleteActivity={handleDeleteActivityRequest}
-            />
+            <>
+              <CrmOdooSuiteBar
+                activeTab={crmSuiteTab}
+                onChangeTab={setCrmSuiteTab}
+                leads={scopedLeads}
+                activities={leadActivities}
+                assignableUsers={assignableUsers}
+                currentUserUid={user.uid}
+                onOpenLead={(leadId) => {
+                  setFocusLeadId(leadId);
+                  setCrmSuiteTab('workspace');
+                }}
+                onCreateQuotation={() => openModuleFromNav('orders')}
+              />
+              {crmSuiteTab === 'workspace' && (
+                <CrmModule
+                  leads={scopedLeads}
+                  allLeads={leads}
+                  leadActivities={leadActivities}
+                  crmHistory={scopedHistory}
+                  assignableUsers={assignableUsers}
+                  currentUserUid={user.uid}
+                  currentUserName={linkedMember?.name || currentUserName}
+                  isCrmAdmin={isCrmAdmin}
+                  activeView={resolvedActiveSection}
+                  onChangeView={(view) => setActiveSection(view)}
+                  defaultUnit={selectedUnit === 'ALL' ? 'ADCA' : selectedUnit}
+                  defaultOwnerName={linkedMember?.name || currentUserName}
+                  suggestedOwners={suggestedOwners}
+                  autoOpenCreate={autoOpenCreate}
+                  onClearAutoOpen={() => setAutoOpenCreate(null)}
+                  focusLeadId={focusLeadId}
+                  onClearFocusLead={() => setFocusLeadId(null)}
+                  onExportCsv={handleExportCsv}
+                  onCreateLead={handleCreateLead}
+                  onUpdateLead={handleUpdateLead}
+                  onMoveStage={handleMoveStage}
+                  onBulkMoveStage={handleBulkMoveStage}
+                  onDeleteLead={handleDeleteLeadRequest}
+                  onCreateActivity={handleCreateActivity}
+                  onUpdateActivity={handleUpdateActivity}
+                  onUpdateActivityStatus={handleUpdateActivityStatus}
+                  onStartTimer={handleStartTimer}
+                  onStopTimer={handleStopTimer}
+                  onReassignActivity={handleReassignActivity}
+                  onDeleteActivity={handleDeleteActivityRequest}
+                />
+              )}
+            </>
           )}
 
           {resolvedActiveSection === 'activities' && (
@@ -4959,18 +4784,95 @@ function CrmApp() {
           )}
 
           {resolvedActiveSection === 'projects' && (
-            <ProjectsModule
+            <>
+              <ProjectsOdooExtensions
+                projects={projects}
+                tasks={tasks}
+                currentUserUid={user.uid}
+                onOpenTasksView={() => openModuleFromNav('tasks')}
+                onOpenTimesheets={() => openModuleFromNav('timesheets')}
+              />
+              <ProjectsModule
+                projects={projects}
+                clients={clients}
+                assignableUsers={assignableUsers}
+                currentUserUid={user.uid}
+                currentUserName={linkedMember?.name || currentUserName}
+                selectedUnit={selectedUnit}
+                accessLevel={userPermissions.projects}
+                onCreateProject={handleCreateProject}
+                onUpdateProject={handleUpdateProject}
+                onUpdateStatus={handleUpdateProjectStatus}
+                onDeleteProject={handleDeleteProjectRequest}
+              />
+            </>
+          )}
+
+          {resolvedActiveSection === 'timesheets' && (
+            <TimesheetsModule
+              timesheets={timesheets}
+              tasks={tasks}
               projects={projects}
-              clients={clients}
-              assignableUsers={assignableUsers}
+              teamMembers={teamMembers}
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
-              selectedUnit={selectedUnit}
-              accessLevel={userPermissions.projects}
-              onCreateProject={handleCreateProject}
-              onUpdateProject={handleUpdateProject}
-              onUpdateStatus={handleUpdateProjectStatus}
-              onDeleteProject={handleDeleteProjectRequest}
+              linkedMember={linkedMember}
+              openShift={openShift}
+              shiftElapsedSeconds={shiftElapsedSeconds}
+              isAdmin={isWorkforceAdmin}
+              onCheckIn={handleCheckIn}
+              onCheckOut={handleCheckOut}
+              onCreateTimesheet={async (data) => {
+                await createTimesheetEntry(user.uid, {
+                  userId: user.uid,
+                  memberId: linkedMember?.id || '',
+                  memberName: linkedMember?.name || currentUserName,
+                  date: data.date,
+                  source: 'manual',
+                  workMode: data.workMode,
+                  checkInIso: `${data.date}T09:00:00.000Z`,
+                  checkOutIso: `${data.date}T17:00:00.000Z`,
+                  checkInTime: '09:00',
+                  checkOutTime: '17:00',
+                  durationSeconds: Math.round(data.hoursLogged * 3600),
+                  hours: data.hoursLogged,
+                  status: 'submitted',
+                  linkedLeadId: '',
+                  linkedActivityId: '',
+                  activityTitle: '',
+                  businessUnit: selectedUnit === 'ALL' ? 'ADCA' : selectedUnit,
+                  functionalTeam: 'operation',
+                  notes: data.notes,
+                });
+                showToast(`Logged ${data.hoursLogged}h timesheet entry.`);
+              }}
+              onUpdateTimesheetStatus={handleUpdateTimesheetStatus}
+            />
+          )}
+
+          {resolvedActiveSection === 'socials' && (
+            <SocialMarketingModule
+              currentUserUid={user.uid}
+              currentUserName={linkedMember?.name || currentUserName}
+              onCreateLeadFromSocial={async ({ title, company, source, notes }) => {
+                await handleCreateLead({
+                  title,
+                  company,
+                  contactName: '',
+                  contactEmail: '',
+                  contactPhone: '',
+                  expectedRevenue: 0,
+                  probability: 20,
+                  stage: 'new',
+                  source,
+                  serviceType: 'Social Media',
+                  expectedCloseDate: '',
+                  businessUnit: selectedUnit === 'ALL' ? 'ADCA' : selectedUnit,
+                  recordType: 'lead',
+                  notes,
+                });
+                showToast(`Created CRM lead: ${title}`);
+              }}
             />
           )}
 
@@ -5052,7 +4954,12 @@ function CrmApp() {
           )}
 
           {resolvedActiveSection === 'workforce' && (
-            <HrmsModule
+            <>
+              <HrmsOdooExtensions
+                members={teamMembers}
+                currentUserUid={user.uid}
+              />
+              <HrmsModule
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
               currentUserEmail={currentUserEmail}
@@ -5097,19 +5004,8 @@ function CrmApp() {
               onDeleteHoliday={handleDeleteHolidayRequest}
               onCreateDocument={handleCreateDocument}
               onDeleteDocument={handleDeleteDocumentRequest}
-              workActivities={workActivities}
-              activityStatus={workMonitor.status}
-              activeMinutesToday={workMonitor.activeMinutesToday}
-              idleMinutesToday={workMonitor.idleMinutesToday}
-              activityPercent={workMonitor.activePercent}
-              idleSeconds={workMonitor.idleSeconds}
-              activityLastSyncedMs={workMonitor.lastSyncedMs}
-              activityLoading={activityLoading}
-              onRefreshWorkActivity={() => {
-                void loadWorkActivities();
-              }}
-              onMarkActive={workMonitor.markActive}
             />
+            </>
           )}
 
           {resolvedActiveSection === 'relationships' && (
@@ -5130,7 +5026,7 @@ function CrmApp() {
                 leaveRequests,
                 payrollRecords,
                 hrDocuments,
-                workActivities,
+                workActivities: [],
                 crmHistory,
                 messages: agencyMessages,
                 directMessages,
@@ -5189,21 +5085,35 @@ function CrmApp() {
           )}
 
           {resolvedActiveSection === 'orders' && (
-            <OrdersInventoryModule
-              salesOrders={salesOrders}
-              inventoryItems={inventoryItems}
-              clients={clients}
-              leads={leads}
-              selectedUnit={selectedUnit}
-              canEdit={hasModuleAccess(userPermissions, 'finance', 'edit')}
-              onCreateOrder={handleCreateSalesOrder}
-              onUpdateOrderStatus={handleUpdateSalesOrderStatus}
-              onConvertOrderToInvoice={handleConvertOrderToInvoice}
-              onDeleteOrder={handleDeleteSalesOrder}
-              onCreateInventoryItem={handleCreateInventoryItem}
-              onAdjustStock={handleAdjustInventoryStock}
-              onDeleteInventoryItem={handleDeleteInventoryItem}
-            />
+            <>
+              <SalesOdooExtensions
+                salesOrders={salesOrders}
+                onOpenCrm={() => {
+                  setCrmSuiteTab('workspace');
+                  openModuleFromNav('leads');
+                }}
+                onOpenCrmForecast={() => {
+                  setCrmSuiteTab('forecast');
+                  openModuleFromNav('leads');
+                }}
+              />
+              <OrdersInventoryModule
+                salesOrders={salesOrders}
+                inventoryItems={inventoryItems}
+                clients={clients}
+                leads={leads}
+                selectedUnit={selectedUnit}
+                currentUserUid={user.uid}
+                canEdit={hasModuleAccess(userPermissions, 'finance', 'edit')}
+                onCreateOrder={handleCreateSalesOrder}
+                onUpdateOrderStatus={handleUpdateSalesOrderStatus}
+                onConvertOrderToInvoice={handleConvertOrderToInvoice}
+                onDeleteOrder={handleDeleteSalesOrder}
+                onCreateInventoryItem={handleCreateInventoryItem}
+                onAdjustStock={handleAdjustInventoryStock}
+                onDeleteInventoryItem={handleDeleteInventoryItem}
+              />
+            </>
           )}
         </main>
       </div>
@@ -5230,6 +5140,23 @@ function CrmApp() {
             ? handleCheckOut(openShift)
             : handleCheckIn(linkedMember?.workMode || 'office'))
         }
+        onQuickCreateTask={
+          isCrmAdmin || userPermissions.tasks === 'edit' || userPermissions.tasks === 'admin'
+            ? () => {
+                setAutoOpenCreateTask(true);
+                setShowLauncher(false);
+                setActiveSection('tasks');
+              }
+            : undefined
+        }
+        onQuickCreateLead={() => {
+          setShowLauncher(false);
+          handleQuickCreate('lead');
+        }}
+        onQuickCreateOpportunity={() => {
+          setShowLauncher(false);
+          handleQuickCreate('opportunity');
+        }}
       />
 
       {/* Confirmation Modal */}

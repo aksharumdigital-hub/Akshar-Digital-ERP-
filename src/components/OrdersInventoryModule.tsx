@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -25,6 +25,12 @@ import {
   isOrderStockDeducted,
 } from '../lib/effezientOps';
 import { PrintableGstInvoiceModal } from './PrintableGstInvoiceModal';
+import {
+  loadWorkspaceSetting,
+  sanitizeQuotationTemplate,
+  saveWorkspaceSetting,
+  type QuotationTemplate,
+} from '../lib/workspaceSettings';
 import type {
   BusinessUnit,
   Client,
@@ -44,6 +50,7 @@ interface OrdersInventoryModuleProps {
   clients: Client[];
   leads: Lead[];
   selectedUnit: 'ALL' | BusinessUnit;
+  currentUserUid?: string;
   canEdit: boolean;
   onCreateOrder: (payload: Omit<SalesOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateOrderStatus: (id: string, status: SalesOrderStatus) => Promise<void>;
@@ -66,6 +73,7 @@ export function OrdersInventoryModule({
   clients,
   leads,
   selectedUnit,
+  currentUserUid = '',
   canEdit,
   onCreateOrder,
   onUpdateOrderStatus,
@@ -99,6 +107,89 @@ export function OrdersInventoryModule({
   const [ordLines, setOrdLines] = useState<OrderLineItem[]>([
     { id: 'ln-1', description: '', quantity: 1, unitPrice: 0 },
   ]);
+  const [ordNotes, setOrdNotes] = useState('');
+
+  // Reusable Quotation Templates synced to Firestore
+  const [templates, setTemplates] = useState<QuotationTemplate[]>([]);
+  const templatesLoadedRef = useRef(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [showSaveTemplateInput, setShowSaveTemplateInput] = useState(false);
+  const [newTemplateName, setNewTemplateName] = useState('');
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadWorkspaceSetting<QuotationTemplate[]>('sales_templates', [], {
+      currentUserUid,
+    }).then((loaded) => {
+      if (!active) return;
+      const sanitized = Array.isArray(loaded)
+        ? loaded
+            .map((t) => sanitizeQuotationTemplate(t))
+            .filter((t): t is QuotationTemplate => Boolean(t))
+        : [];
+      setTemplates(sanitized);
+      templatesLoadedRef.current = true;
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUserUid]);
+
+  const persistTemplates = (next: QuotationTemplate[]) => {
+    setTemplates(next);
+    if (!templatesLoadedRef.current || !currentUserUid) return;
+    void saveWorkspaceSetting('sales_templates', next, currentUserUid).catch(() => {
+      setTemplateNotice('Could not sync templates right now.');
+    });
+  };
+
+  const applyTemplate = (templateId: string) => {
+    setSelectedTemplateId(templateId);
+    const tpl = templates.find((t) => t.id === templateId);
+    if (!tpl) return;
+    setOrdCurrency(tpl.currency);
+    setOrdDiscount(String(tpl.discountPercent));
+    setOrdTax(String(tpl.taxPercent));
+    setOrdLines(
+      tpl.lineItems.map((l, idx) => ({
+        ...l,
+        id: `ln-${Date.now()}-${idx}`,
+      }))
+    );
+    setOrdNotes(tpl.notes);
+    setTemplateNotice(`Applied "${tpl.name}"`);
+  };
+
+  const handleSaveAsTemplate = () => {
+    const validLines = ordLines.filter((l) => l.description.trim() && l.quantity > 0);
+    const sanitized = sanitizeQuotationTemplate({
+      id: `qtpl_${Date.now()}`,
+      name: newTemplateName,
+      currency: ordCurrency,
+      discountPercent: Number(ordDiscount) || 0,
+      taxPercent: Number(ordTax) || 0,
+      lineItems: validLines,
+      notes: ordNotes,
+    });
+    if (!sanitized) {
+      setTemplateNotice('Enter a template name and at least one valid line item.');
+      return;
+    }
+    const next = [sanitized, ...templates.filter((t) => t.name.toLowerCase() !== sanitized.name.toLowerCase())];
+    persistTemplates(next);
+    setSelectedTemplateId(sanitized.id);
+    setNewTemplateName('');
+    setShowSaveTemplateInput(false);
+    setTemplateNotice(`Saved template "${sanitized.name}"`);
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    const next = templates.filter((t) => t.id !== id);
+    persistTemplates(next);
+    if (selectedTemplateId === id) setSelectedTemplateId('');
+    setTemplateNotice('Template deleted');
+  };
 
   // SKU Form
   const [skuCode, setSkuCode] = useState('');
@@ -165,10 +256,13 @@ export function OrdersInventoryModule({
         lineItems: validLines,
         validUntil: ordValidUntil,
         driveFileId: '',
-        notes: '',
+        notes: ordNotes.trim(),
       });
       setOrdClientName('');
       setOrdClientEmail('');
+      setOrdNotes('');
+      setSelectedTemplateId('');
+      setTemplateNotice(null);
       setOrdLines([{ id: `ln-${Date.now()}`, description: '', quantity: 1, unitPrice: 0 }]);
       setShowOrderModal(false);
     } finally {
@@ -487,6 +581,69 @@ export function OrdersInventoryModule({
               <button type="button" onClick={() => setShowOrderModal(false)} aria-label="Close modal"><X className="w-4 h-4" /></button>
             </div>
             <div className="space-y-3 text-xs">
+              {/* Quotation Template Toolbar */}
+              <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-xl p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                    <select
+                      aria-label="Apply quotation template"
+                      value={selectedTemplateId}
+                      onChange={(e) => applyTemplate(e.target.value)}
+                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-[#D4D4CF] rounded-md"
+                    >
+                      <option value="">Apply saved template...</option>
+                      {templates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.lineItems.length} item{t.lineItems.length === 1 ? '' : 's'})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedTemplateId && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTemplate(selectedTemplateId)}
+                        aria-label="Delete selected template"
+                        title="Delete template"
+                        className="p-1.5 text-[#737373] hover:text-[#DC2626] rounded border border-[#D4D4CF] bg-white"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTemplateNotice(null);
+                      setShowSaveTemplateInput((v) => !v);
+                    }}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold bg-white border border-[#D4D4CF] hover:border-[#0A0A0A] rounded-md text-[#0A0A0A] whitespace-nowrap"
+                  >
+                    Save as Template
+                  </button>
+                </div>
+                {showSaveTemplateInput && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newTemplateName}
+                      onChange={(e) => setNewTemplateName(e.target.value)}
+                      placeholder="Template name (e.g. Standard AMC Package)"
+                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-[#D4D4CF] rounded-md"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveAsTemplate}
+                      className="px-3 py-1.5 text-[11px] font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md"
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
+                {templateNotice && (
+                  <p className="text-[11px] font-medium text-[#15803D]">{templateNotice}</p>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="ord-client" className="block font-medium text-[#525252] mb-1">Client Name</label>
@@ -597,6 +754,18 @@ export function OrdersInventoryModule({
                 </div>
               </div>
 
+              <div>
+                <label htmlFor="ord-notes" className="block font-medium text-[#525252] mb-1">Order Terms / Notes (prints on PDF)</label>
+                <textarea
+                  id="ord-notes"
+                  rows={2}
+                  value={ordNotes}
+                  onChange={(e) => setOrdNotes(e.target.value)}
+                  placeholder="Optional delivery schedule or special terms for this quote..."
+                  className="w-full px-3 py-2 border border-[#D4D4CF] rounded-lg"
+                />
+              </div>
+
               <div className="bg-[#F7F7F5] border border-[#E5E5E2] rounded-xl p-3 flex items-center justify-between font-mono text-xs tabular-nums">
                 <span className="text-[#525252]">Subtotal {ordCurrency} {orderTotals.subtotal.toLocaleString()} · Tax {orderTotals.taxAmount.toLocaleString()}</span>
                 <span className="font-bold text-[#0A0A0A]">Total {ordCurrency} {orderTotals.total.toLocaleString()}</span>
@@ -693,7 +862,11 @@ export function OrdersInventoryModule({
       )}
 
       {/* Printable GST Tax Invoice Modal */}
-      <PrintableGstInvoiceModal order={printOrder} onClose={() => setPrintOrder(null)} />
+      <PrintableGstInvoiceModal
+        order={printOrder}
+        currentUserUid={currentUserUid}
+        onClose={() => setPrintOrder(null)}
+      />
     </div>
   );
 }

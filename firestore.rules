@@ -1234,14 +1234,24 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['activities', 'activityDates', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['tags', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'convertedAt', 'stage', 'probability', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
-            'expectedRevenue', 'probability', 'stage', 'source', 'serviceType',
-            'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
-            'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
-            'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
-            'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes', 'updatedAt'
-          ])
+          || (
+            incoming().diff(existing()).addedKeys().hasOnly([
+              'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
+              'expectedRevenue', 'probability', 'stage', 'source', 'serviceType',
+              'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
+              'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
+              'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
+              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes', 'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
+              'expectedRevenue', 'probability', 'stage', 'source', 'serviceType',
+              'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
+              'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
+              'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
+              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes', 'updatedAt'
+            ])
+          )
         );
       allow delete: if isVerified() && isValidId(leadId) && (
         existing().ownerId == request.auth.uid || isCrmAdmin()
@@ -1905,7 +1915,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
       allow delete: if isVerified() && isValidId(notificationId) && (
-        existing().ownerId == request.auth.uid
+        resource == null
+        || existing().ownerId == request.auth.uid
         || existing().recipientUid == request.auth.uid
         || (existing().category == 'admin_event' && isCrmAdmin())
       );
@@ -2288,6 +2299,47 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'unitPrice', 'reorderLevel', 'warehouseBin', 'notes', 'updatedAt']);
       allow delete: if isVerified() && isValidId(itemId) && (
         existing().ownerId == request.auth.uid || isCrmAdmin()
+      );
+    }
+
+    function isValidWorkspaceSettingId(settingId) {
+      return settingId in [
+        'crm_rules', 'crm_lost_reasons', 'hr_skills', 'hr_onboarding',
+        'project_rates', 'sales_templates', 'sales_pdf_terms',
+        'social_posts', 'social_accounts'
+      ];
+    }
+
+    function isValidWorkspaceSetting(data) {
+      return data.keys().hasAll(['payload', 'ownerId', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['payload', 'ownerId', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.payload is string && data.payload.size() <= 120000
+        && isValidId(data.ownerId)
+        && isValidId(data.updatedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /workspaceSettings/{settingId} {
+      allow get: if isVerified() && isValidWorkspaceSettingId(settingId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidWorkspaceSettingId(settingId)
+        && isValidWorkspaceSetting(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidWorkspaceSettingId(settingId)
+        && isValidWorkspaceSetting(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedByUid', 'updatedAt']);
+      allow delete: if isVerified() && isValidWorkspaceSettingId(settingId) && (
+        existing().ownerId == request.auth.uid || isCrmAdmin() || isWorkforceAdmin()
       );
     }
   }

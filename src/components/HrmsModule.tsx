@@ -73,7 +73,6 @@ import {
   teamMemberInputSchema,
   timesheetInputSchema,
 } from '../lib/validation';
-import { EmployeeActivityPanel } from './EmployeeActivityPanel';
 import type {
   AttendanceRecord,
   AttendanceStatus,
@@ -95,8 +94,6 @@ import type {
   TeamMember,
   TimesheetEntry,
   TimesheetStatus,
-  WorkActivityRecord,
-  WorkActivityStatus,
   WorkMode,
   WorkspaceUser,
 } from '../types/crm';
@@ -106,7 +103,6 @@ type HrmsTab =
   | 'employees'
   | 'attendance'
   | 'timesheets'
-  | 'activity'
   | 'leave'
   | 'payroll'
   | 'holidays'
@@ -182,16 +178,6 @@ interface HrmsModuleProps {
     data: Omit<HrDocument, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
   onDeleteDocument: (doc: HrDocument) => void;
-  workActivities?: WorkActivityRecord[];
-  activityStatus?: WorkActivityStatus;
-  activeMinutesToday?: number;
-  idleMinutesToday?: number;
-  activityPercent?: number;
-  idleSeconds?: number;
-  activityLastSyncedMs?: number | null;
-  activityLoading?: boolean;
-  onRefreshWorkActivity?: () => void;
-  onMarkActive?: () => void;
 }
 
 const DOC_TYPES: { id: HrDocumentType; label: string }[] = [
@@ -225,16 +211,6 @@ export function HrmsModule(props: HrmsModuleProps) {
     selectedUnit,
     onCheckIn,
     onCheckOut,
-    workActivities = [],
-    activityStatus = 'offline',
-    activeMinutesToday = 0,
-    idleMinutesToday = 0,
-    activityPercent = 100,
-    idleSeconds = 0,
-    activityLastSyncedMs = null,
-    activityLoading = false,
-    onRefreshWorkActivity,
-    onMarkActive,
   } = props;
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -932,11 +908,6 @@ export function HrmsModule(props: HrmsModuleProps) {
     { id: 'employees', label: 'Employees', count: scopedMembers.length },
     { id: 'attendance', label: 'Attendance' },
     { id: 'timesheets', label: 'Timesheets', count: filteredTimesheets.length },
-    {
-      id: 'activity',
-      label: 'Live Activity',
-      count: workActivities.filter((a) => a.date === todayIso && a.isCheckedIn).length,
-    },
     { id: 'leave', label: 'Leave', count: summary.pendingLeaves },
     { id: 'payroll', label: 'Payroll', count: monthPayroll.length },
     { id: 'holidays', label: 'Holidays & Docs' },
@@ -2375,26 +2346,6 @@ export function HrmsModule(props: HrmsModuleProps) {
             )}
           </div>
         </div>
-      )}
-
-      {/* 7.5 LIVE WORK ACTIVITY */}
-      {tab === 'activity' && (
-        <EmployeeActivityPanel
-          activities={workActivities}
-          members={members}
-          currentUserUid={currentUserUid}
-          isAdmin={isPrimaryAdmin || isCrmAdmin || linkedMember?.permissions?.workforce === 'admin'}
-          isCheckedIn={Boolean(openShift)}
-          myStatus={activityStatus}
-          myActiveMinutesToday={activeMinutesToday}
-          myIdleMinutesToday={idleMinutesToday}
-          myActivityPercent={activityPercent}
-          myIdleSeconds={idleSeconds}
-          myLastSyncedMs={activityLastSyncedMs}
-          loading={activityLoading}
-          onRefresh={onRefreshWorkActivity}
-          onMarkActive={onMarkActive}
-        />
       )}
 
       {/* 8. TEAMS & CAPACITY */}

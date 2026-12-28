@@ -669,6 +669,19 @@
         "reorderLevel", "warehouseBin", "sector", "businessUnit", "notes",
         "ownerId", "createdAt", "updatedAt"
       ]
+    },
+    "WorkspaceSetting": {
+      "title": "WorkspaceSetting",
+      "description": "Shared workspace configuration blob synced once per session with allowlisted document IDs.",
+      "type": "object",
+      "properties": {
+        "payload": { "type": "string", "minLength": 2, "maxLength": 120000 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "object", "format": "timestamp" },
+        "updatedAt": { "type": "object", "format": "timestamp" }
+      },
+      "required": ["payload", "ownerId", "updatedByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -788,6 +801,10 @@
     "/inventoryItems/{itemId}": {
       "schema": { "$ref": "#/entities/InventoryItem" },
       "description": "Product SKU catalog with warehouse stock levels and reorder thresholds."
+    },
+    "/workspaceSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSetting" },
+      "description": "Allowlisted shared workspace settings (CRM rules/lost reasons, HR skills/onboarding, project hourly rates, sales quote templates & PDF terms, social posts/accounts)."
     }
   },
   "relationships": {

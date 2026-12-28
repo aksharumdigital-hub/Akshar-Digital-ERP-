@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Bar,
   BarChart,
@@ -220,14 +220,51 @@ export function CrmModule({
   const [collapsedStages, setCollapsedStages] = useState<Set<LeadStage>>(() => new Set());
   const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<LeadStage | null>(null);
+  const [optimisticStages, setOptimisticStages] = useState<Map<string, LeadStage>>(() => new Map());
+  const [landedLeads, setLandedLeads] = useState<Map<string, { stage: LeadStage; nonce: number }>>(
+    () => new Map()
+  );
+  const [pulsedStage, setPulsedStage] = useState<{ stage: LeadStage; nonce: number } | null>(null);
+  const moveTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    const timers = moveTimersRef.current;
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+      timers.length = 0;
+    };
+  }, []);
+
+  // Reconcile optimistic stage overrides once Firestore snapshots catch up
+  useEffect(() => {
+    setOptimisticStages((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Map(prev);
+      for (const [id, targetStage] of prev.entries()) {
+        const doc = leads.find((l) => l.id === id);
+        if (!doc || doc.stage === targetStage) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [leads]);
 
   const rawLeads = useMemo(
     () => leads.filter((l) => getLeadRecordType(l) === 'lead'),
     [leads]
   );
   const opportunities = useMemo(
-    () => leads.filter((l) => getLeadRecordType(l) === 'opportunity'),
-    [leads]
+    () =>
+      leads
+        .filter((l) => getLeadRecordType(l) === 'opportunity')
+        .map((l) => {
+          const override = optimisticStages.get(l.id);
+          return override && override !== l.stage ? { ...l, stage: override } : l;
+        }),
+    [leads, optimisticStages]
   );
 
   const ownerOptions = useMemo(() => {
@@ -608,13 +645,45 @@ export function CrmModule({
     }
   };
 
+  const triggerStageLandFeedback = (leadId: string, stage: LeadStage) => {
+    const nonce = Date.now();
+    setLandedLeads((prev) => {
+      const next = new Map(prev);
+      next.set(leadId, { stage, nonce });
+      return next;
+    });
+    setPulsedStage({ stage, nonce });
+    const t = window.setTimeout(() => {
+      setLandedLeads((prev) => {
+        const current = prev.get(leadId);
+        if (!current || current.nonce !== nonce) return prev;
+        const next = new Map(prev);
+        next.delete(leadId);
+        return next;
+      });
+      setPulsedStage((prev) => (prev && prev.nonce === nonce ? null : prev));
+    }, 1400);
+    moveTimersRef.current.push(t);
+  };
+
   const handleStageChange = async (lead: Lead, nextStage: LeadStage) => {
     if (mutatingLeadId === lead.id || lead.stage === nextStage) return;
     setMutatingLeadId(lead.id);
+    setOptimisticStages((prev) => {
+      const next = new Map(prev);
+      next.set(lead.id, nextStage);
+      return next;
+    });
+    triggerStageLandFeedback(lead.id, nextStage);
     try {
       await onMoveStage(lead, nextStage);
     } catch {
-      // Error toast is already displayed by the parent handler.
+      // Roll back optimistic move if Firestore rejects the update.
+      setOptimisticStages((prev) => {
+        const next = new Map(prev);
+        next.delete(lead.id);
+        return next;
+      });
     } finally {
       setMutatingLeadId(null);
     }
@@ -1326,6 +1395,7 @@ export function CrmModule({
               const stageLeads = filteredRecords.filter((l) => l.stage === stage.id);
               const metrics = computeSwimlaneMetrics(filteredRecords, stage.id);
               const isDropActive = dragOverStage === stage.id;
+              const isStagePulsed = pulsedStage?.stage === stage.id;
               return (
                 <section
                   key={stage.id}
@@ -1333,16 +1403,21 @@ export function CrmModule({
                   onDragOver={(e) => handleStageDragOver(e, stage.id)}
                   onDragLeave={(e) => handleStageDragLeave(e, stage.id)}
                   onDrop={(e) => handleStageDrop(e, stage.id)}
-                  className={`rounded-lg p-3 flex flex-col min-h-[340px] transition-all border-2 ${
+                  className={`rounded-lg p-3 flex flex-col min-h-[340px] transition-all duration-200 border-2 ${
                     isDropActive
-                      ? 'bg-[#FFFBEB] border-dashed border-[#D97706] ring-2 ring-[#FECD04]/60'
+                      ? 'bg-[#FFFBEB] border-dashed border-[#D97706] ring-2 ring-[#FECD04]/60 shadow-[0_12px_28px_-14px_rgba(217,119,6,0.45)] -translate-y-0.5'
                       : 'bg-[#F2F4F7] border-transparent'
                   }`}
                 >
                   <div className="flex items-baseline justify-between gap-2 px-1 pb-3 border-b border-[#E5E5E2]">
                     <div>
                       <h2 className={`text-sm font-semibold ${stage.accentClass}`}>{stage.label}</h2>
-                      <p className="text-xs font-mono text-[#687080] tabular-nums mt-0.5">
+                      <p
+                        key={isStagePulsed ? `bump-${pulsedStage?.nonce}` : 'static'}
+                        className={`text-xs font-mono text-[#687080] tabular-nums mt-0.5 ${
+                          isStagePulsed ? 'opp-stage-badge-bump' : ''
+                        }`}
+                      >
                         {formatCurrency(metrics.totalValue, 'INR')} · {metrics.count}
                       </p>
                     </div>
@@ -1357,11 +1432,16 @@ export function CrmModule({
                   </div>
 
                   <div className="mt-3 space-y-2.5 flex-1">
+                    {isDropActive && stageLeads.length > 0 && (
+                      <div className="opp-drop-slot rounded-md border-2 border-dashed border-[#D97706] bg-[#FEF3C7]/60 px-3 py-3 text-center text-[11px] font-semibold text-[#92400E]">
+                        Drop to move into {stage.label}
+                      </div>
+                    )}
                     {stageLeads.length === 0 ? (
                       <div
-                        className={`rounded-md border border-dashed px-3 py-6 text-center text-xs transition-colors ${
+                        className={`rounded-md border border-dashed px-3 py-6 text-center text-xs transition-all duration-200 ${
                           isDropActive
-                            ? 'border-[#D97706] bg-[#FEF3C7]/40 font-medium text-[#92400E]'
+                            ? 'opp-drop-slot border-[#D97706] bg-[#FEF3C7]/55 font-semibold text-[#92400E]'
                             : 'border-[#D0D5DD] text-[#687080]'
                         }`}
                       >
@@ -1375,6 +1455,8 @@ export function CrmModule({
                           lead.assignedToUid === currentUserUid;
                         const isSelected = selectedIds.has(lead.id);
                         const isDragging = draggingLeadId === lead.id;
+                        const landedInfo = landedLeads.get(lead.id);
+                        const isLanded = Boolean(landedInfo && landedInfo.stage === stage.id);
                         const prog = activityStatsByLead.get(lead.id) ?? {
                           total: 0,
                           done: 0,
@@ -1387,14 +1469,31 @@ export function CrmModule({
                             draggable={canBulkEdit && mutatingLeadId !== lead.id}
                             onDragStart={(e) => canBulkEdit && handleCardDragStart(e, lead)}
                             onDragEnd={handleCardDragEnd}
-                            className={`bg-white border rounded-md p-3.5 transition-all ${
+                            className={`opp-card-lift bg-white border rounded-md p-3.5 ${
                               isDragging
-                                ? 'opacity-45 scale-[0.98] ring-2 ring-[#FECD04]'
-                                : isSelected
-                                  ? 'border-[#0A0A0A] ring-1 ring-[#FECD04] bg-[#FFFDF4]'
-                                  : 'border-[#E5E5E2] hover:border-[#D0D5DD]'
+                                ? 'opp-card-dragging'
+                                : isLanded
+                                  ? stage.id === 'won'
+                                    ? 'opp-card-won'
+                                    : 'opp-card-landed'
+                                  : isSelected
+                                    ? 'border-[#0A0A0A] ring-1 ring-[#FECD04] bg-[#FFFDF4]'
+                                    : 'border-[#E5E5E2] hover:border-[#D0D5DD]'
                             } ${canBulkEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
                           >
+                            {isLanded && (
+                              <div className="mb-1.5 flex justify-end">
+                                <span
+                                  className={`opp-move-chip inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    stage.id === 'won'
+                                      ? 'bg-[#DCFCE7] text-[#15803D]'
+                                      : 'bg-[#FEF3C7] text-[#92400E]'
+                                  }`}
+                                >
+                                  {stage.id === 'won' ? 'Won!' : `Moved → ${stage.label}`}
+                                </span>
+                              </div>
+                            )}
                             <div className="flex items-start gap-2">
                               {canBulkEdit && (
                                 <div className="flex flex-col items-center gap-1.5 pt-0.5 shrink-0">
@@ -1520,6 +1619,7 @@ export function CrmModule({
             const metrics = computeSwimlaneMetrics(filteredRecords, stage.id);
             const isCollapsed = collapsedStages.has(stage.id);
             const isDropActive = dragOverStage === stage.id;
+            const isStagePulsed = pulsedStage?.stage === stage.id;
             return (
               <section
                 key={stage.id}
@@ -1527,9 +1627,9 @@ export function CrmModule({
                 onDragOver={(e) => handleStageDragOver(e, stage.id)}
                 onDragLeave={(e) => handleStageDragLeave(e, stage.id)}
                 onDrop={(e) => handleStageDrop(e, stage.id)}
-                className={`rounded-lg border-2 transition-all overflow-hidden ${
+                className={`rounded-lg border-2 transition-all duration-200 overflow-hidden ${
                   isDropActive
-                    ? 'border-dashed border-[#D97706] bg-[#FFFBEB] ring-2 ring-[#FECD04]/60'
+                    ? 'border-dashed border-[#D97706] bg-[#FFFBEB] ring-2 ring-[#FECD04]/60 shadow-[0_12px_28px_-14px_rgba(217,119,6,0.42)]'
                     : 'border-[#E5E5E2] bg-white'
                 }`}
               >
@@ -1545,16 +1645,21 @@ export function CrmModule({
                     className="flex items-center gap-2.5 text-left min-w-0 flex-1"
                   >
                     {isCollapsed ? (
-                      <ChevronRight className="w-4 h-4 text-[#525866] shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-[#525866] shrink-0 transition-transform duration-200" />
                     ) : (
-                      <ChevronDown className="w-4 h-4 text-[#525866] shrink-0" />
+                      <ChevronDown className="w-4 h-4 text-[#525866] shrink-0 transition-transform duration-200" />
                     )}
                     <h2 className={`text-sm font-semibold ${stage.accentClass}`}>{stage.label}</h2>
-                    <span className="inline-flex items-center rounded border border-[#E5E5E2] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-[#0A0A0A] tabular-nums">
+                    <span
+                      key={isStagePulsed ? `swim-bump-${pulsedStage?.nonce}` : 'swim-static'}
+                      className={`inline-flex items-center rounded border border-[#E5E5E2] bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-[#0A0A0A] tabular-nums ${
+                        isStagePulsed ? 'opp-stage-badge-bump' : ''
+                      }`}
+                    >
                       {metrics.count}
                     </span>
                     {isDropActive && (
-                      <span className="rounded bg-[#0A0A0A] px-2 py-0.5 text-[10px] font-semibold text-[#FECD04]">
+                      <span className="opp-drop-slot rounded bg-[#0A0A0A] px-2 py-0.5 text-[10px] font-semibold text-[#FECD04]">
                         Drop to move here
                       </span>
                     )}
@@ -1578,13 +1683,19 @@ export function CrmModule({
                   </div>
                 </div>
 
-                {!isCollapsed && (
+                <div className="opp-swimlane-collapse" data-open={isCollapsed ? 'false' : 'true'}>
+                  <div className="opp-swimlane-collapse-inner">
                   <div className="p-4">
+                    {isDropActive && stageLeads.length > 0 && (
+                      <div className="opp-drop-slot mb-3 rounded-md border-2 border-dashed border-[#D97706] bg-[#FEF3C7]/60 px-4 py-2.5 text-center text-xs font-semibold text-[#92400E]">
+                        Release to drop into {stage.label}
+                      </div>
+                    )}
                     {stageLeads.length === 0 ? (
                       <div
-                        className={`rounded-md border border-dashed px-4 py-6 text-center text-xs transition-colors ${
+                        className={`rounded-md border border-dashed px-4 py-6 text-center text-xs transition-all duration-200 ${
                           isDropActive
-                            ? 'border-[#D97706] bg-[#FEF3C7]/40 font-semibold text-[#92400E]'
+                            ? 'opp-drop-slot border-[#D97706] bg-[#FEF3C7]/55 font-semibold text-[#92400E]'
                             : 'border-[#D6D6D1] bg-[#FAF9F7] text-[#687080]'
                         }`}
                       >
@@ -1601,6 +1712,8 @@ export function CrmModule({
                             lead.assignedToUid === currentUserUid;
                           const isSelected = selectedIds.has(lead.id);
                           const isDragging = draggingLeadId === lead.id;
+                          const landedInfo = landedLeads.get(lead.id);
+                          const isLanded = Boolean(landedInfo && landedInfo.stage === stage.id);
                           const prog = activityStatsByLead.get(lead.id) ?? {
                             total: 0,
                             done: 0,
@@ -1613,14 +1726,31 @@ export function CrmModule({
                               draggable={canBulkEdit && mutatingLeadId !== lead.id}
                               onDragStart={(e) => canBulkEdit && handleCardDragStart(e, lead)}
                               onDragEnd={handleCardDragEnd}
-                              className={`flex flex-col justify-between rounded-md border p-3.5 transition-all ${
+                              className={`opp-card-lift flex flex-col justify-between rounded-md border p-3.5 ${
                                 isDragging
-                                  ? 'opacity-45 scale-[0.98] ring-2 ring-[#FECD04] bg-white'
-                                  : isSelected
-                                    ? 'border-[#0A0A0A] ring-1 ring-[#FECD04] bg-[#FFFDF4]'
-                                    : 'border-[#E5E5E2] bg-white hover:border-[#0A0A0A]/40'
+                                  ? 'opp-card-dragging bg-white'
+                                  : isLanded
+                                    ? stage.id === 'won'
+                                      ? 'opp-card-won'
+                                      : 'opp-card-landed'
+                                    : isSelected
+                                      ? 'border-[#0A0A0A] ring-1 ring-[#FECD04] bg-[#FFFDF4]'
+                                      : 'border-[#E5E5E2] bg-white hover:border-[#0A0A0A]/40'
                               } ${canBulkEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
                             >
+                              {isLanded && (
+                                <div className="mb-1.5 flex justify-end">
+                                  <span
+                                    className={`opp-move-chip inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      stage.id === 'won'
+                                        ? 'bg-[#DCFCE7] text-[#15803D]'
+                                        : 'bg-[#FEF3C7] text-[#92400E]'
+                                    }`}
+                                  >
+                                    {stage.id === 'won' ? 'Won!' : `Moved → ${stage.label}`}
+                                  </span>
+                                </div>
+                              )}
                               <div className="flex items-start gap-2">
                                 {canBulkEdit && (
                                   <div className="flex flex-col items-center gap-1.5 pt-0.5 shrink-0">
@@ -1740,7 +1870,8 @@ export function CrmModule({
                       </div>
                     )}
                   </div>
-                )}
+                  </div>
+                </div>
               </section>
             );
           })}

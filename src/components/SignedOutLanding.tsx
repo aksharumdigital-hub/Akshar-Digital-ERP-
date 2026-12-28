@@ -134,21 +134,21 @@ export function SignedOutLanding({
           </div>
 
           <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-white leading-[1.08] text-balance">
-            Unified Operations, Sales &amp; Field Command.
+            CRM, Sales, HRMS &amp; Projects Command.
           </h1>
 
           <p className="text-sm sm:text-base text-[#E4E4E7] leading-relaxed">
-            Run CRM pipelines, tour planning, client visits, SLA &amp; AMC service desks, orders, inventory, finance, HRMS, and team XP missions from one connected 3D workspace.
+            Run CRM pipelines with lead scoring and forecasting, Sales quotations and orders, HRMS org charts and payroll, Projects, Timesheets, and Social Marketing from one connected 3D workspace.
           </p>
 
           <div className="pt-2 grid grid-cols-3 gap-4 border-t border-white/25 max-w-md mx-auto lg:mx-0 text-left">
             <div>
               <p className="font-display text-lg font-semibold text-[#FECD04] tabular-nums">6</p>
-              <p className="text-[11px] font-medium text-[#E4E4E7]">Industry presets</p>
+              <p className="text-[11px] font-medium text-[#E4E4E7]">Core apps</p>
             </div>
             <div>
-              <p className="font-display text-lg font-semibold text-white tabular-nums">17</p>
-              <p className="text-[11px] font-medium text-[#E4E4E7]">Connected modules</p>
+              <p className="font-display text-lg font-semibold text-white tabular-nums">360°</p>
+              <p className="text-[11px] font-medium text-[#E4E4E7]">Lead-to-project flow</p>
             </div>
             <div>
               <p className="font-display text-lg font-semibold text-white tabular-nums">3D</p>

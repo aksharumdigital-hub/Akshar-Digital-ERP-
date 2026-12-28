@@ -82,17 +82,13 @@ export function NotificationBellPopover({
   }, [open]);
 
   const sortedItems = useMemo(() => {
-    const visible = notifications.filter((n) => {
-      if (n.category === 'admin_event') {
-        return isCrmAdmin && (filter === 'all' || filter === 'admin');
-      }
-      if (n.recipientUid !== currentUserUid) return false;
-      return filter === 'all' || filter === 'personal';
-    });
+    const visible = notifications.filter(
+      (n) => n.category !== 'admin_event' && n.recipientUid === currentUserUid
+    );
     return visible
       .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt))
       .slice(0, 8);
-  }, [notifications, isCrmAdmin, currentUserUid, filter]);
+  }, [notifications, currentUserUid]);
 
   // Auto-read & permanently delete visible items shortly after viewing the popover
   useEffect(() => {
@@ -179,29 +175,6 @@ export function NotificationBellPopover({
               </button>
             </div>
           </div>
-
-          {/* Filter Strip (shown to CRM Admins) */}
-          {isCrmAdmin && (
-            <div className="px-3 py-2 bg-[#F7F7F5] border-b border-[#E5E5E2] flex items-center gap-1">
-              {(['all', 'admin', 'personal'] as const).map((tab) => {
-                const active = filter === tab;
-                return (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setFilter(tab)}
-                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
-                      active
-                        ? 'bg-[#0A0A0A] text-white'
-                        : 'text-[#525252] hover:bg-white hover:text-[#0A0A0A]'
-                    }`}
-                  >
-                    {tab === 'all' ? 'All' : tab === 'admin' ? 'Admin ERP' : 'My Alerts'}
-                  </button>
-                );
-              })}
-            </div>
-          )}
 
           {/* List */}
           <div className="max-h-[360px] overflow-y-auto divide-y divide-[#E5E5E2]">

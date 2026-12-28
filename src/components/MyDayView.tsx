@@ -49,6 +49,8 @@ import {
 } from '../lib/domain';
 import { useLanguage } from '../lib/i18n';
 import { buildMyDayOperationsSummary } from '../lib/effezientOps';
+import { MyDayAssignmentsHub } from './MyDayAssignmentsHub';
+import { MyDayExecutiveStrip } from './MyDayExecutiveStrip';
 import type {
   AgencyTask,
   AmcContract,
@@ -58,6 +60,7 @@ import type {
   CustomActivityStatus,
   FieldVisit,
   InventoryItem,
+  Invoice,
   Lead,
   LeadActivityItem,
   MyDayShortcutId,
@@ -67,7 +70,6 @@ import type {
   TaskStatus,
   TeamMember,
   TimesheetEntry,
-  WorkActivityStatus,
   WorkMode,
 } from '../types/crm';
 
@@ -110,12 +112,6 @@ interface MyDayViewProps {
   onDeleteTask?: (task: AgencyTask) => void;
   taskAccessLevel?: import('../types/crm').PermissionLevel;
   onNavigate: (section: MyDayShortcutId) => void;
-  activityStatus?: WorkActivityStatus;
-  activeMinutesToday?: number;
-  idleMinutesToday?: number;
-  activityPercent?: number;
-  idleSeconds?: number;
-  onMarkActive?: () => void;
   level?: number;
   levelTitle?: string;
   totalXp?: number;
@@ -131,7 +127,9 @@ interface MyDayViewProps {
   amcContracts?: AmcContract[];
   inventoryItems?: InventoryItem[];
   salesOrders?: SalesOrder[];
+  invoices?: Invoice[];
   onOpenOpsModule?: (section: 'field-sales' | 'field-service' | 'orders') => void;
+  onOpenWorkspaceModule?: (section: 'timesheets' | 'socials') => void;
 }
 
 function getGreetingKey(hour: number): string {
@@ -171,12 +169,6 @@ export function MyDayView({
   onDeleteTask,
   taskAccessLevel = 'edit',
   onNavigate,
-  activityStatus = 'offline',
-  activeMinutesToday = 0,
-  idleMinutesToday = 0,
-  activityPercent = 100,
-  idleSeconds = 0,
-  onMarkActive,
   level = 1,
   levelTitle = 'Rookie Creator',
   totalXp = 0,
@@ -192,7 +184,9 @@ export function MyDayView({
   amcContracts = [],
   inventoryItems = [],
   salesOrders = [],
+  invoices = [],
   onOpenOpsModule,
+  onOpenWorkspaceModule,
 }: MyDayViewProps) {
   const { t, locale } = useLanguage();
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -617,14 +611,6 @@ export function MyDayView({
           )}
           <button
             type="button"
-            onClick={() => onNavigate('bi')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors"
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            BI Dashboards
-          </button>
-          <button
-            type="button"
             onClick={() => onQuickCreate('opportunity')}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors"
           >
@@ -738,7 +724,7 @@ export function MyDayView({
                 </>
               ) : (
                 <>
-                  Inspecting <strong>{targetUserName}&apos;s My Day</strong>. Personal check-in and screen capture controls are hidden.
+                  Inspecting <strong>{targetUserName}&apos;s My Day</strong>. Personal check-in controls are hidden.
                 </>
               )}
             </span>
@@ -826,15 +812,7 @@ export function MyDayView({
             <p className="text-xs text-[#A3A3A3] leading-relaxed tabular-nums">
               {isSelfView
                 ? openShift
-                  ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · ${
-                      activityStatus === 'active'
-                        ? 'Active now'
-                        : activityStatus === 'away'
-                          ? 'Away'
-                          : idleSeconds >= 60
-                            ? `Idle ${Math.floor(idleSeconds / 60)}m`
-                            : 'Idle'
-                    } · ${activityPercent}% active (${activeMinutesToday}m active / ${idleMinutesToday}m idle)`
+                  ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · Check out manually anytime`
                   : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · Multiple check-ins supported · Check out manually anytime`
                 : viewingOpenShift
                   ? `${targetUserName} is currently checked in since ${viewingOpenShift.checkInTime} (${viewingOpenShift.workMode})`
@@ -879,16 +857,6 @@ export function MyDayView({
                       : 'Check In'}
               </button>
             )}
-            {isSelfView && openShift && activityStatus !== 'active' && onMarkActive && (
-              <button
-                type="button"
-                onClick={onMarkActive}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-lg transition-colors whitespace-nowrap"
-              >
-                <Activity className="w-3.5 h-3.5" />
-                I&apos;m active
-              </button>
-            )}
             <button
               type="button"
               onClick={() => onNavigate('workforce')}
@@ -917,6 +885,71 @@ export function MyDayView({
           </div>
         </div>
       </section>
+
+      {/* Creative Agency Executive Command Center */}
+      <MyDayExecutiveStrip
+        targetUserUid={effectiveScope}
+        targetMemberId={targetMember?.id}
+        targetUserName={targetUserName}
+        isAllMode={isAllMode}
+        weeklyCapacityHours={targetWeeklyCapacityHours}
+        todayIso={todayIso}
+        nowMs={nowMs}
+        tasks={tasks}
+        activities={activities}
+        leads={leads}
+        projects={projects}
+        approvals={approvals}
+        invoices={invoices}
+        salesOrders={salesOrders}
+        serviceTickets={serviceTickets}
+        fieldVisits={fieldVisits}
+        timesheets={timesheets}
+        onQuickCreate={onQuickCreate}
+        onCreateTaskQuick={onCreateTaskQuick}
+        onOpenLead={onOpenLead}
+        onOpenTask={onOpenTask}
+        onNavigate={onNavigate}
+        onOpenOpsModule={onOpenOpsModule}
+        onOpenWorkspaceModule={onOpenWorkspaceModule}
+      />
+
+      {/* Complete Assignments Hub — Everything Assigned with Progress, Pending & Completed */}
+      <MyDayAssignmentsHub
+        currentUserUid={currentUserUid}
+        targetUserUid={effectiveScope}
+        targetMemberId={targetMember?.id}
+        targetUserName={targetUserName}
+        isAllMode={isAllMode}
+        isSelfView={isSelfView}
+        isCrmAdmin={isCrmAdmin}
+        taskAccessLevel={taskAccessLevel}
+        todayIso={todayIso}
+        nowMs={nowMs}
+        tasks={tasks}
+        activities={activities}
+        leads={leads}
+        projects={projects}
+        serviceTickets={serviceTickets}
+        fieldVisits={fieldVisits}
+        approvals={approvals}
+        salesOrders={salesOrders}
+        unsyncedCount={visibleUnsyncedCount}
+        syncingActivities={syncingActivities}
+        onSyncActivitiesToTasks={onSyncActivitiesToTasks ? handleSyncClick : undefined}
+        onCreateTaskQuick={onCreateTaskQuick}
+        onUpdateTaskStatus={onUpdateTaskStatus}
+        onUpdateActivityStatus={onUpdateActivityStatus}
+        onStartTimer={onStartTimer}
+        onStopTimer={onStopTimer}
+        onCheckInTask={onCheckInTask}
+        onCheckOutTask={onCheckOutTask}
+        onOpenLead={onOpenLead}
+        onOpenTask={onOpenTask}
+        onDeleteTask={onDeleteTask}
+        onNavigate={onNavigate}
+        onOpenOpsModule={onOpenOpsModule}
+      />
 
       {/* Today's Quests & XP Progress */}
       <section className="animate-card-rise bg-white border border-[#E5E5E2] rounded-xl p-4 sm:p-5 space-y-3.5">
