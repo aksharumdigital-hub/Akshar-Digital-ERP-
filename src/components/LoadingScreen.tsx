@@ -10,8 +10,8 @@ interface LoadingScreenProps {
 const BOOT_PHASES = [
   'Initializing Akshar Group workspace',
   'Synchronizing CRM, Field & Service modules',
-  'Calibrating 3D command viewport',
-  'Ready for takeoff',
+  'Preparing your workspace',
+  'Almost ready',
 ];
 
 export function LoadingScreen({
@@ -45,24 +45,15 @@ export function LoadingScreen({
       aria-live="polite"
       aria-label={activeMessage}
     >
-      {/* Subtle geometric studio radial glow */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            'radial-gradient(circle at 50% 42%, rgba(254,205,4,0.16) 0%, rgba(254,205,4,0.03) 34%, transparent 66%)',
-        }}
-      />
-
-      <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full gap-7">
-        {/* 3D Orbital Core Loader */}
-        <div className="relative w-32 h-32 flex items-center justify-center fx-loader-stage">
-          <div className="fx-loader-ring fx-loader-ring-1" aria-hidden="true" />
-          <div className="fx-loader-ring fx-loader-ring-2" aria-hidden="true" />
-          <div className="fx-loader-ring fx-loader-ring-3" aria-hidden="true" />
-          <div className="relative w-16 h-16 rounded-2xl bg-[#141414] border border-[#FECD04]/50 flex items-center justify-center shadow-[0_0_40px_rgba(254,205,4,0.2)] fx-loader-core">
-            <AksharLogo variant="mark-dark" className="w-9 h-9" />
+      <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full gap-6">
+        {/* Simple 2D Loader */}
+        <div className="relative w-20 h-20 flex items-center justify-center">
+          <div
+            className="absolute inset-0 rounded-full border-2 border-[#E5E5E2]/20 border-t-[#FECD04] animate-spin"
+            aria-hidden="true"
+          />
+          <div className="relative w-12 h-12 rounded-xl bg-[#141414] border border-[#2A2A2A] flex items-center justify-center">
+            <AksharLogo variant="mark-dark" className="w-7 h-7" />
           </div>
         </div>
 

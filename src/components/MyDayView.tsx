@@ -33,12 +33,15 @@ import {
   buildDailyQuests,
   buildUnifiedMyDayItems,
   calculateUserGamificationStats,
+  computeShiftDurationSeconds,
   DEFAULT_MY_DAY_SHORTCUTS,
+  findActiveOpenShift,
   findUnsyncedActivitiesForTasks,
   formatCurrency,
   formatDurationSeconds,
   formatHoursCompact,
   getLeadRecordType,
+  getLocalDateIso,
   getMyDaySnapshot,
   getTaskPermissionsForCaller,
   isActivityForMyDayUser,
@@ -314,7 +317,7 @@ export function MyDayView({
     }
   };
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalDateIso(nowMs);
   const formattedDate = useMemo(
     () =>
       new Intl.DateTimeFormat(locale, {
@@ -336,17 +339,7 @@ export function MyDayView({
   const viewingOpenShift = useMemo(() => {
     if (isSelfView) return openShift;
     if (isAllMode) return null;
-    const matched = timesheets.filter(
-      (ts) =>
-        ts.date === todayIso &&
-        ts.source === 'shift' &&
-        ts.status === 'open' &&
-        (ts.userId === effectiveScope ||
-          (Boolean(targetMember?.id) &&
-            (ts.memberId === targetMember?.id || ts.userId === targetMember?.id)))
-    );
-    if (matched.length === 0) return null;
-    return matched.sort((a, b) => (b.checkInIso || '').localeCompare(a.checkInIso || ''))[0];
+    return findActiveOpenShift(timesheets, effectiveScope, targetMember?.id, todayIso);
   }, [isSelfView, isAllMode, openShift, timesheets, todayIso, effectiveScope, targetMember?.id]);
 
   useEffect(() => {
@@ -356,16 +349,14 @@ export function MyDayView({
   }, [hasRunningActivity, viewingOpenShift]);
 
   const shiftElapsedSec = useMemo(() => {
-    if (!viewingOpenShift?.checkInIso) return 0;
-    const startedMs = new Date(viewingOpenShift.checkInIso).getTime();
-    if (Number.isNaN(startedMs)) return 0;
-    return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-  }, [viewingOpenShift?.checkInIso, nowMs]);
+    if (!viewingOpenShift) return 0;
+    return computeShiftDurationSeconds(viewingOpenShift, nowMs);
+  }, [viewingOpenShift, nowMs]);
 
   const runningShiftHours = viewingOpenShift ? Math.round((shiftElapsedSec / 3600) * 100) / 100 : 0;
 
   const handleShiftAction = async () => {
-    if (!isSelfView) return;
+    if (!isSelfView || shiftBusy) return;
     setShiftBusy(true);
     try {
       if (openShift) {
@@ -812,10 +803,10 @@ export function MyDayView({
             <p className="text-xs text-[#A3A3A3] leading-relaxed tabular-nums">
               {isSelfView
                 ? openShift
-                  ? `Checked in at ${openShift.checkInTime} (${openShift.workMode}) · Check out manually anytime`
+                  ? `Checked in ${openShift.date !== todayIso ? `${openShift.date} ` : ''}at ${openShift.checkInTime} (${openShift.workMode}) · Check out manually anytime`
                   : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · Multiple check-ins supported · Check out manually anytime`
                 : viewingOpenShift
-                  ? `${targetUserName} is currently checked in since ${viewingOpenShift.checkInTime} (${viewingOpenShift.workMode})`
+                  ? `${targetUserName} is currently checked in since ${viewingOpenShift.date !== todayIso ? `${viewingOpenShift.date} ` : ''}${viewingOpenShift.checkInTime} (${viewingOpenShift.workMode})`
                   : isAllMode
                     ? `Combined daily target across active team members (${formatHoursCompact(snapshot.weeklyTargetHours)}/week)`
                     : `Weekly target ${formatHoursCompact(snapshot.weeklyTargetHours)}/week · ${snapshot.todayShifts.length} shift session${snapshot.todayShifts.length === 1 ? '' : 's'} today`}

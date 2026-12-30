@@ -128,7 +128,7 @@ export function CommandPalette({
     const quickActions: CommandEntry[] = [
       {
         key: 'action-launcher',
-        label: 'All Modules Hub (3D)',
+        label: 'All Modules Hub',
         subtitle: 'Return to the full module launcher',
         section: 'Quick Actions',
         icon: LayoutGrid,

@@ -40,6 +40,7 @@ import {
   calculateMemberCrmWorkload,
   calculatePayrollBreakdown,
   calculateWorkforceSummary,
+  computeShiftDurationSeconds,
   countAccessibleModules,
   EMPLOYMENT_TYPES,
   ERP_PERMISSION_MODULES,
@@ -50,6 +51,7 @@ import {
   getActivityElapsedSeconds,
   getDailyTargetHours,
   getFunctionalTeamMeta,
+  getLocalDateIso,
   getMemberTeams,
   getPermissionPreset,
   getSafeHttpUrl,
@@ -213,7 +215,8 @@ export function HrmsModule(props: HrmsModuleProps) {
     onCheckOut,
   } = props;
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const todayIso = getLocalDateIso(nowMs);
   const currentMonth = todayIso.slice(0, 7);
 
   const [tab, setTab] = useState<HrmsTab>('overview');
@@ -229,7 +232,6 @@ export function HrmsModule(props: HrmsModuleProps) {
   const [syncingLinks, setSyncingLinks] = useState(false);
   const [shiftWorkMode, setShiftWorkMode] = useState<WorkMode>(linkedMember?.workMode || 'office');
   const [shiftBusy, setShiftBusy] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!openShift) return;
@@ -238,11 +240,9 @@ export function HrmsModule(props: HrmsModuleProps) {
   }, [openShift]);
 
   const shiftElapsedSec = useMemo(() => {
-    if (!openShift?.checkInIso) return 0;
-    const startedMs = new Date(openShift.checkInIso).getTime();
-    if (Number.isNaN(startedMs)) return 0;
-    return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-  }, [openShift?.checkInIso, nowMs]);
+    if (!openShift) return 0;
+    return computeShiftDurationSeconds(openShift, nowMs);
+  }, [openShift, nowMs]);
 
   const myTodayShiftCount = useMemo(
     () =>
@@ -1016,6 +1016,7 @@ export function HrmsModule(props: HrmsModuleProps) {
                 type="button"
                 disabled={shiftBusy}
                 onClick={() => {
+                  if (shiftBusy) return;
                   setShiftBusy(true);
                   void (openShift ? onCheckOut(openShift) : onCheckIn(shiftWorkMode)).finally(() =>
                     setShiftBusy(false)

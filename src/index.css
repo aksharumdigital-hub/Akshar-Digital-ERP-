@@ -300,74 +300,16 @@
 }
 
 .fx-tile {
-  transform-style: preserve-3d;
-  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease, box-shadow 200ms ease;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .fx-tile:hover {
-  transform: translateY(-4px) scale(1.015);
-  box-shadow: 0 14px 28px -12px rgba(10, 10, 10, 0.16);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px -12px rgba(10, 10, 10, 0.14);
 }
 
 .fx-tile:active {
-  transform: translateY(-1px) scale(0.975);
-}
-
-/* --- 3D Orbital Loading Screen --- */
-.fx-loader-stage {
-  perspective: 520px;
-  transform-style: preserve-3d;
-}
-
-@keyframes fx-orbit-spin-1 {
-  from { transform: rotateX(68deg) rotateZ(0deg); }
-  to { transform: rotateX(68deg) rotateZ(360deg); }
-}
-
-@keyframes fx-orbit-spin-2 {
-  from { transform: rotateY(65deg) rotateX(28deg) rotateZ(360deg); }
-  to { transform: rotateY(65deg) rotateX(28deg) rotateZ(0deg); }
-}
-
-@keyframes fx-orbit-spin-3 {
-  from { transform: rotateX(-52deg) rotateY(42deg) rotateZ(0deg); }
-  to { transform: rotateX(-52deg) rotateY(42deg) rotateZ(360deg); }
-}
-
-.fx-loader-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 9999px;
-  border: 2px solid transparent;
-}
-
-.fx-loader-ring-1 {
-  border-top-color: #FECD04;
-  border-right-color: rgba(254, 205, 4, 0.35);
-  animation: fx-orbit-spin-1 1.8s linear infinite;
-}
-
-.fx-loader-ring-2 {
-  inset: 10px;
-  border-bottom-color: #FFFFFF;
-  border-left-color: rgba(255, 255, 255, 0.25);
-  animation: fx-orbit-spin-2 2.4s linear infinite;
-}
-
-.fx-loader-ring-3 {
-  inset: 20px;
-  border-top-color: #38BDF8;
-  border-right-color: rgba(254, 205, 4, 0.45);
-  animation: fx-orbit-spin-3 3.1s linear infinite;
-}
-
-@keyframes fx-core-breathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.06); }
-}
-
-.fx-loader-core {
-  animation: fx-core-breathe 2.2s ease-in-out infinite;
+  transform: translateY(0);
 }
 
 /* --- Pipeline Drag-and-Drop & Stage Transition Animations --- */

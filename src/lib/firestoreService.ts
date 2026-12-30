@@ -24,6 +24,8 @@ import {
   getPermissionPreset,
   PRIMARY_ADMIN_EMAIL,
   pruneUndefinedFields,
+  sanitizeAttendancePayload,
+  sanitizeAttendanceUpdatePayload,
   sanitizeLeadActivityUpdatePayload,
   sanitizeLeadCreatePayload,
   sanitizeLeadUpdatePayload,
@@ -110,6 +112,35 @@ export function subscribeDirectory<T extends { id: string }>(
   maxDocs = 80
 ): Unsubscribe {
   const q = query(collection(db, collectionName), limit(maxDocs));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T);
+      onData(rows);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, collectionName);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+/**
+ * Subscribe to a workspace-visible collection ordered by a single field (auto-indexed, no composite index needed)
+ * so high-volume collections like timesheets and attendance always surface the newest daily records first.
+ */
+export function subscribeDirectoryOrdered<T extends { id: string }>(
+  collectionName: string,
+  orderField: string,
+  direction: 'asc' | 'desc',
+  onData: (items: T[]) => void,
+  onError?: (err: Error) => void,
+  maxDocs = 150
+): Unsubscribe {
+  const q = query(collection(db, collectionName), orderBy(orderField, direction), limit(maxDocs));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -1146,10 +1177,10 @@ export async function createAttendanceRecord(
   ownerId: string,
   data: Omit<AttendanceRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
+  const clean = sanitizeAttendancePayload(ownerId, data);
   try {
     const ref = await addDoc(collection(db, 'attendance'), {
-      ...data,
-      memberUserId: data.memberUserId ?? '',
+      ...clean,
       ownerId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1170,7 +1201,9 @@ export async function updateAttendanceRecord(
   >
 ): Promise<void> {
   try {
-    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    const clean = pruneUndefinedFields(
+      sanitizeAttendanceUpdatePayload(data) as Record<string, unknown>
+    );
     if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'attendance', recordId), {
       ...clean,

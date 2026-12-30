@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { AksharLogo } from './AksharLogo';
-import { AksharCoreScene } from './three/AksharCoreScene';
 import { useInteractiveFx } from './InteractiveFxProvider';
 import { LanguageSelector, useLanguage } from '../lib/i18n';
 
@@ -88,22 +87,7 @@ export function SignedOutLanding({
   const errorMessage = localError || notice;
 
   return (
-    <div className="relative min-h-screen bg-[#0D0D0F] text-white flex flex-col lg:flex-row items-center justify-center overflow-hidden">
-      {/* Full-bleed Three.js Akshar Core 3D studio scene */}
-      <div className="absolute inset-0 z-0">
-        <AksharCoreScene intensity="hero" className="w-full h-full" />
-      </div>
-
-      {/* Subtle directional vignette for legibility (no backdrop-blur over WebGL) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-[1]"
-        style={{
-          background:
-            'linear-gradient(105deg, rgba(10,10,12,0.72) 0%, rgba(10,10,12,0.22) 48%, rgba(10,10,12,0.72) 100%)',
-        }}
-      />
-
+    <div className="relative min-h-screen bg-[#F7F7F5] text-[#0A0A0A] flex flex-col lg:flex-row items-center justify-center">
       {/* Top utility controls */}
       <div className="absolute top-4 right-4 sm:top-6 sm:right-6 z-20 flex items-center gap-2">
         <button
@@ -111,7 +95,7 @@ export function SignedOutLanding({
           onClick={toggleSound}
           aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
           title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-          className="inline-flex items-center justify-center w-9 h-9 rounded-md bg-[#161618] border border-[#2D2D32] text-[#E5E5E2] hover:text-[#FECD04] hover:border-[#FECD04]/60 transition-colors"
+          className="inline-flex items-center justify-center w-9 h-9 rounded-md bg-white border border-[#E5E5E2] text-[#525252] hover:text-[#0A0A0A] hover:border-[#0A0A0A] transition-colors"
         >
           {soundEnabled ? (
             <Volume2 className="w-4 h-4 fx-icon-anim" aria-hidden="true" />
@@ -127,39 +111,39 @@ export function SignedOutLanding({
       {/* Split Editorial Showcase + Crisp Auth Card */}
       <div className="relative z-10 w-full max-w-[1160px] mx-auto px-5 sm:px-8 py-16 lg:py-10 flex flex-col lg:flex-row items-center justify-between gap-10 lg:gap-14">
         {/* Left: Akshar Group Narrative */}
-        <section className="max-w-lg text-center lg:text-left space-y-5 [text-shadow:0_2px_14px_rgba(0,0,0,0.85)]">
-          <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.2em] text-[#FECD04]">
-            <Sparkles className="w-3.5 h-3.5 fx-icon-anim" aria-hidden="true" />
+        <section className="max-w-lg text-center lg:text-left space-y-5">
+          <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.2em] text-[#8A6D00]">
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Akshar Group of Companies</span>
           </div>
 
-          <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-white leading-[1.08] text-balance">
+          <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#0A0A0A] leading-[1.08] text-balance">
             CRM, Sales, HRMS &amp; Projects Command.
           </h1>
 
-          <p className="text-sm sm:text-base text-[#E4E4E7] leading-relaxed">
-            Run CRM pipelines with lead scoring and forecasting, Sales quotations and orders, HRMS org charts and payroll, Projects, Timesheets, and Social Marketing from one connected 3D workspace.
+          <p className="text-sm sm:text-base text-[#525252] leading-relaxed">
+            Run CRM pipelines with lead scoring and forecasting, Sales quotations and orders, HRMS org charts and payroll, Projects, Timesheets, and Social Marketing from one connected workspace.
           </p>
 
-          <div className="pt-2 grid grid-cols-3 gap-4 border-t border-white/25 max-w-md mx-auto lg:mx-0 text-left">
+          <div className="pt-4 grid grid-cols-3 gap-4 border-t border-[#E5E5E2] max-w-md mx-auto lg:mx-0 text-left">
             <div>
-              <p className="font-display text-lg font-semibold text-[#FECD04] tabular-nums">6</p>
-              <p className="text-[11px] font-medium text-[#E4E4E7]">Core apps</p>
+              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">6</p>
+              <p className="text-[11px] font-medium text-[#666666]">Core apps</p>
             </div>
             <div>
-              <p className="font-display text-lg font-semibold text-white tabular-nums">360°</p>
-              <p className="text-[11px] font-medium text-[#E4E4E7]">Lead-to-project flow</p>
+              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">360°</p>
+              <p className="text-[11px] font-medium text-[#666666]">Lead-to-project flow</p>
             </div>
             <div>
-              <p className="font-display text-lg font-semibold text-white tabular-nums">3D</p>
-              <p className="text-[11px] font-medium text-[#E4E4E7]">Command hub</p>
+              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">1</p>
+              <p className="text-[11px] font-medium text-[#666666]">Unified hub</p>
             </div>
           </div>
         </section>
 
-        {/* Right: Crisp Solid Auth Card (no backdrop-filter) */}
+        {/* Right: Crisp Solid Auth Card */}
         <main className="w-full max-w-[420px] shrink-0">
-          <div className="bg-white text-[#0A0A0A] border border-[#E5E5E2] rounded-xl overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
+          <div className="bg-white text-[#0A0A0A] border border-[#E5E5E2] rounded-xl overflow-hidden shadow-[0_12px_32px_rgba(10,10,10,0.08)]">
             <div className="h-1.5 w-full bg-[#FECD04]" aria-hidden="true" />
             <div className="px-7 sm:px-8 pt-6 pb-8">
               <div className="flex justify-center">

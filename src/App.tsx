@@ -134,6 +134,7 @@ import {
   setDirectMessagePinned,
   subscribeCollection,
   subscribeDirectory,
+  subscribeDirectoryOrdered,
   subscribeOwnerOrShared,
   subscribeOwnerOrSharedFields,
   subscribeOwnTeamMembers,
@@ -221,8 +222,10 @@ import {
   calculateTaskCheckOutPayload,
   calculateUserGamificationStats,
   canAutoDeleteNotification,
+  computeShiftDurationSeconds,
   DEFAULT_MY_DAY_SHORTCUTS,
   detectIncomingNotifications,
+  findActiveOpenShift,
   findEmployeesMissingCheckIn,
   findUnsyncedActivitiesForTasks,
   formatDurationSeconds,
@@ -233,6 +236,7 @@ import {
   getDailyTargetHours,
   getFunctionalTeamMeta,
   getLeadRecordType,
+  getLocalDateIso,
   getReadableNotificationsForDelete,
   getTaskElapsedSeconds,
   hasModuleAccess,
@@ -561,6 +565,8 @@ function CrmApp() {
   const taskCheckInOutBusyRef = useRef<Set<string>>(new Set());
   const activityTimerBusyRef = useRef<Set<string>>(new Set());
   const syncActivitiesBusyRef = useRef(false);
+  const shiftBusyRef = useRef(false);
+  const [shiftBusy, setShiftBusy] = useState(false);
 
   const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -830,8 +836,22 @@ function CrmApp() {
     const unsubs = isWorkforceAdmin
       ? [
           subscribeDirectory<TeamMember>('teamMembers', setTeamMembers, onSubError, 80),
-          subscribeDirectory<TimesheetEntry>('timesheets', setTimesheets, onSubError, 80),
-          subscribeDirectory<AttendanceRecord>('attendance', setAttendance, onSubError, 80),
+          subscribeDirectoryOrdered<TimesheetEntry>(
+            'timesheets',
+            'date',
+            'desc',
+            setTimesheets,
+            onSubError,
+            150
+          ),
+          subscribeDirectoryOrdered<AttendanceRecord>(
+            'attendance',
+            'date',
+            'desc',
+            setAttendance,
+            onSubError,
+            120
+          ),
           subscribeDirectory<LeaveRequest>('leaveRequests', setLeaveRequests, onSubError, 60),
         ]
       : [
@@ -858,9 +878,10 @@ function CrmApp() {
             (items) =>
               setTimesheets(
                 filterOwnedOrSharedRecords(items, { uid, isAdmin: false }, (t, id) => t.userId === id)
+                  .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.checkInIso || '').localeCompare(a.checkInIso || ''))
               ),
             onSubError,
-            40
+            150
           ),
           subscribeOwnerOrShared<AttendanceRecord>(
             'attendance',
@@ -872,10 +893,10 @@ function CrmApp() {
                   items,
                   { uid, isAdmin: false },
                   (a, id) => a.memberUserId === id
-                )
+                ).sort((a, b) => (b.date || '').localeCompare(a.date || ''))
               ),
             onSubError,
-            40
+            120
           ),
           subscribeOwnerOrShared<LeaveRequest>(
             'leaveRequests',
@@ -1461,19 +1482,12 @@ function CrmApp() {
     );
   }, [tasks, user?.uid]);
 
+  const todayIsoForAttendance = getLocalDateIso(nowMs);
+
   const openShift = useMemo(() => {
     if (!user?.uid) return null;
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const mine = timesheets.filter(
-      (t) =>
-        t.date === todayIso &&
-        t.source === 'shift' &&
-        t.status === 'open' &&
-        (t.userId === user.uid || (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
-    );
-    if (mine.length === 0) return null;
-    return mine.sort((a, b) => (b.checkInIso || '').localeCompare(a.checkInIso || ''))[0];
-  }, [timesheets, user?.uid, linkedMember?.id]);
+    return findActiveOpenShift(timesheets, user.uid, linkedMember?.id, todayIsoForAttendance);
+  }, [timesheets, user?.uid, linkedMember?.id, todayIsoForAttendance]);
 
   useEffect(() => {
     if (!runningActivity && !runningTask && !openShift) return;
@@ -1482,11 +1496,9 @@ function CrmApp() {
   }, [runningActivity, runningTask, openShift]);
 
   const shiftElapsedSeconds = useMemo(() => {
-    if (!openShift?.checkInIso) return 0;
-    const startedMs = new Date(openShift.checkInIso).getTime();
-    if (Number.isNaN(startedMs)) return 0;
-    return Math.max(0, Math.floor((nowMs - startedMs) / 1000));
-  }, [openShift?.checkInIso, nowMs]);
+    if (!openShift) return 0;
+    return computeShiftDurationSeconds(openShift, nowMs);
+  }, [openShift, nowMs]);
 
   const activityElapsedSeconds = useMemo(() => {
     if (!runningActivity) return 0;
@@ -1531,7 +1543,6 @@ function CrmApp() {
       (n) => !n.read && n.category !== 'admin_event' && n.recipientUid === user.uid
     ).length;
   }, [personalNotifications, user?.uid]);
-  const todayIsoForAttendance = new Date().toISOString().slice(0, 10);
   const dailyTargetHours = getDailyTargetHours(linkedMember?.weeklyCapacityHours);
   const todayCheckInStatus = useMemo(() => {
     if (!user?.uid) {
@@ -1735,212 +1746,260 @@ function CrmApp() {
   // --- Multi-Session Daily Check-In / Check-Out Handlers ---
 
   const handleCheckIn = async (workMode: WorkMode) => {
-    if (!user?.uid) return;
-    if (openShift) {
-      showToast(`You already have an active shift started at ${openShift.checkInTime}.`, 'error');
+    if (!user?.uid || shiftBusyRef.current) return;
+    const now = new Date();
+    const todayIso = getLocalDateIso(now);
+    const existingOpen = findActiveOpenShift(timesheets, user.uid, linkedMember?.id, todayIso);
+    if (existingOpen) {
+      const whenLabel =
+        existingOpen.date && existingOpen.date !== todayIso
+          ? `${existingOpen.date} at ${existingOpen.checkInTime}`
+          : existingOpen.checkInTime;
+      showToast(`You already have an active shift started ${whenLabel}. Check out first.`, 'error');
       return;
     }
-    const now = new Date();
-    const todayIso = now.toISOString().slice(0, 10);
-    const checkInTime = formatTimeHHMM(now);
-    const memberId = linkedMember?.id || user.uid;
-    const memberName = linkedMember?.name || currentUserName;
-    const teamMeta = getFunctionalTeamMeta(linkedMember?.department || 'operation');
 
-    const priorTodayShifts = timesheets.filter(
-      (t) =>
-        t.date === todayIso &&
-        t.source === 'shift' &&
-        (t.userId === user.uid || (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
-    );
-    const sessionNumber = priorTodayShifts.length + 1;
-
-    await createTimesheetEntry(user.uid, {
-      userId: user.uid,
-      memberId,
-      memberName,
-      date: todayIso,
-      source: 'shift',
-      workMode,
-      checkInIso: now.toISOString(),
-      checkOutIso: '',
-      checkInTime,
-      checkOutTime: '',
-      durationSeconds: 0,
-      hours: 0,
-      status: 'open',
-      linkedLeadId: '',
-      linkedActivityId: '',
-      activityTitle: `Shift Session #${sessionNumber}`,
-      businessUnit: teamMeta.businessUnit,
-      functionalTeam: teamMeta.id,
-      notes: `Check-in session #${sessionNumber} (${workMode}).`,
-    });
-
-    const summary = summarizeDailyShiftSessions(
-      [
-        ...priorTodayShifts,
-        {
-          id: 'pending-open',
-          checkInIso: now.toISOString(),
-          checkOutIso: '',
-          checkInTime,
-          checkOutTime: '',
-          durationSeconds: 0,
-          hours: 0,
-          workMode,
-          status: 'open' as const,
-        },
-      ],
-      workMode
-    );
-
-    const existingAttendance = attendance.find(
-      (a) =>
-        a.date === todayIso &&
-        (a.memberUserId === user.uid ||
-          (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
-    );
-
-    let attendanceSynced = true;
+    shiftBusyRef.current = true;
+    setShiftBusy(true);
     try {
-      if (existingAttendance) {
-        await updateAttendanceRecord(existingAttendance.id, {
-          status: summary.attendanceStatus,
-          checkIn: summary.firstCheckInTime || checkInTime,
-          hoursWorked: summary.totalShiftHours,
-          workMode,
-          calculatedFromShift: true,
-          notes: `${summary.sessionCount} shift session${summary.sessionCount === 1 ? '' : 's'} · active session #${sessionNumber} started at ${checkInTime}.`.slice(0, 500),
-        });
-      } else {
-        await createAttendanceRecord(user.uid, {
-          memberId,
-          memberName,
-          memberUserId: user.uid,
-          date: todayIso,
-          status: summary.attendanceStatus,
-          checkIn: checkInTime,
-          checkOut: '',
-          hoursWorked: 0,
-          workMode,
-          calculatedFromShift: true,
-          businessUnit: teamMeta.businessUnit,
-          functionalTeam: teamMeta.id,
-          notes: `Shift session #${sessionNumber} started at ${checkInTime}.`.slice(0, 500),
-        });
-      }
-    } catch (err) {
-      attendanceSynced = false;
-      console.error('Attendance summary sync failed during check-in:', err);
-    }
+      const checkInTime = formatTimeHHMM(now);
+      const memberId = linkedMember?.id || user.uid;
+      const memberName = (linkedMember?.name || currentUserName || 'Team Member').trim().slice(0, 100);
+      const teamMeta = getFunctionalTeamMeta(linkedMember?.department || 'operation');
 
-    void notifyAdmins({
-      module: 'Attendance',
-      title: `${memberName} checked in (Session #${sessionNumber})`,
-      body: `Checked in at ${checkInTime} (${workMode}). ${priorTodayShifts.length > 0 ? `Prior hours today: ${formatHoursCompact(summary.totalShiftHours)}.` : 'First session of the day.'}`,
-    });
-    showToast(
-      attendanceSynced
-        ? `Checked in (Session #${sessionNumber}) at ${checkInTime} (${workMode}).`
-        : `Checked in (Session #${sessionNumber}) at ${checkInTime}; daily attendance summary will refresh shortly.`
-    );
-  };
-
-  const handleCheckOut = async (shift: TimesheetEntry) => {
-    if (!user?.uid) return;
-    const now = new Date();
-    const todayIso = shift.date || now.toISOString().slice(0, 10);
-    const checkOutTime = formatTimeHHMM(now);
-    const startedMs = shift.checkInIso ? new Date(shift.checkInIso).getTime() : now.getTime();
-    const durationSeconds = Math.max(
-      0,
-      Math.min(86400, Math.floor((now.getTime() - (Number.isNaN(startedMs) ? now.getTime() : startedMs)) / 1000))
-    );
-    const hours = Math.round((durationSeconds / 3600) * 100) / 100;
-    const memberId = shift.memberId || linkedMember?.id || user.uid;
-    const memberName = shift.memberName || linkedMember?.name || currentUserName;
-    const teamMeta = getFunctionalTeamMeta(shift.functionalTeam || linkedMember?.department || 'operation');
-
-    await updateTimesheetEntry(shift.id, {
-      checkOutIso: now.toISOString(),
-      checkOutTime,
-      durationSeconds,
-      hours: Math.min(24, hours),
-      status: 'submitted',
-    });
-
-    const todayShiftsAfter = timesheets
-      .filter(
+      const priorTodayShifts = timesheets.filter(
         (t) =>
           t.date === todayIso &&
           t.source === 'shift' &&
           (t.userId === user.uid || (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
-      )
-      .map((t) =>
-        t.id === shift.id
-          ? {
-              ...t,
-              checkOutIso: now.toISOString(),
-              checkOutTime,
-              durationSeconds,
-              hours: Math.min(24, hours),
-              status: 'submitted' as const,
-            }
-          : t
+      );
+      const sessionNumber = priorTodayShifts.length + 1;
+
+      await createTimesheetEntry(user.uid, {
+        userId: user.uid,
+        memberId,
+        memberName,
+        date: todayIso,
+        source: 'shift',
+        workMode,
+        checkInIso: now.toISOString(),
+        checkOutIso: '',
+        checkInTime,
+        checkOutTime: '',
+        durationSeconds: 0,
+        hours: 0,
+        status: 'open',
+        linkedLeadId: '',
+        linkedActivityId: '',
+        activityTitle: `Shift Session #${sessionNumber}`,
+        businessUnit: teamMeta.businessUnit,
+        functionalTeam: teamMeta.id,
+        notes: `Check-in session #${sessionNumber} (${workMode}).`,
+      });
+
+      const summary = summarizeDailyShiftSessions(
+        [
+          ...priorTodayShifts,
+          {
+            id: 'pending-open',
+            checkInIso: now.toISOString(),
+            checkOutIso: '',
+            checkInTime,
+            checkOutTime: '',
+            durationSeconds: 0,
+            hours: 0,
+            workMode,
+            status: 'open' as const,
+          },
+        ],
+        workMode
       );
 
-    const summary = summarizeDailyShiftSessions(todayShiftsAfter, shift.workMode);
+      const existingAttendance = attendance.find(
+        (a) =>
+          a.date === todayIso &&
+          (a.memberUserId === user.uid ||
+            (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
+      );
 
-    const existingAttendance = attendance.find(
-      (a) =>
-        a.date === todayIso &&
-        (a.memberUserId === user.uid ||
-          (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
-    );
-
-    const sessionNote = `${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} · total ${formatHoursCompact(summary.totalShiftHours)} (${summary.firstCheckInTime || shift.checkInTime} → ${checkOutTime}).`.slice(0, 500);
-
-    try {
-      if (existingAttendance) {
-        await updateAttendanceRecord(existingAttendance.id, {
-          status: summary.attendanceStatus,
-          checkIn: summary.firstCheckInTime || shift.checkInTime,
-          checkOut: summary.lastCheckOutTime || checkOutTime,
-          hoursWorked: summary.totalShiftHours,
-          workMode: shift.workMode,
-          calculatedFromShift: true,
-          notes: sessionNote,
-        });
-      } else {
-        await createAttendanceRecord(user.uid, {
-          memberId,
-          memberName,
-          memberUserId: user.uid,
-          date: todayIso,
-          status: summary.attendanceStatus,
-          checkIn: summary.firstCheckInTime || shift.checkInTime,
-          checkOut: summary.lastCheckOutTime || checkOutTime,
-          hoursWorked: summary.totalShiftHours,
-          workMode: shift.workMode,
-          calculatedFromShift: true,
-          businessUnit: teamMeta.businessUnit,
-          functionalTeam: teamMeta.id,
-          notes: sessionNote,
-        });
+      let attendanceSynced = true;
+      try {
+        if (existingAttendance) {
+          await updateAttendanceRecord(existingAttendance.id, {
+            status: summary.attendanceStatus,
+            checkIn: summary.firstCheckInTime || checkInTime,
+            hoursWorked: summary.totalShiftHours,
+            workMode,
+            calculatedFromShift: true,
+            notes: `${summary.sessionCount} shift session${summary.sessionCount === 1 ? '' : 's'} · active session #${sessionNumber} started at ${checkInTime}.`.slice(0, 500),
+          });
+        } else {
+          await createAttendanceRecord(user.uid, {
+            memberId,
+            memberName,
+            memberUserId: user.uid,
+            date: todayIso,
+            status: summary.attendanceStatus,
+            checkIn: checkInTime,
+            checkOut: '',
+            hoursWorked: 0,
+            workMode,
+            calculatedFromShift: true,
+            businessUnit: teamMeta.businessUnit,
+            functionalTeam: teamMeta.id,
+            notes: `Shift session #${sessionNumber} started at ${checkInTime}.`.slice(0, 500),
+          });
+        }
+      } catch (err) {
+        attendanceSynced = false;
+        console.error('Attendance summary sync failed during check-in:', err);
       }
+
+      void notifyAdmins({
+        module: 'Attendance',
+        title: `${memberName} checked in (Session #${sessionNumber})`,
+        body: `Checked in at ${checkInTime} (${workMode}). ${priorTodayShifts.length > 0 ? `Prior hours today: ${formatHoursCompact(summary.totalShiftHours)}.` : 'First session of the day.'}`,
+      });
+      showToast(
+        attendanceSynced
+          ? `Checked in (Session #${sessionNumber}) at ${checkInTime} (${workMode}).`
+          : `Checked in (Session #${sessionNumber}) at ${checkInTime}, but daily attendance summary could not update.`,
+        attendanceSynced ? 'info' : 'error'
+      );
     } catch (err) {
-      console.error('Attendance summary sync failed during check-out:', err);
+      console.error('Check-in failed:', err);
+      showToast(formatUserFacingFirestoreError(err, 'Could not check in. Please try again.'), 'error');
+    } finally {
+      shiftBusyRef.current = false;
+      setShiftBusy(false);
+    }
+  };
+
+  const handleCheckOut = async (shift: TimesheetEntry) => {
+    if (!user?.uid || shiftBusyRef.current) return;
+    const liveShift = timesheets.find((t) => t.id === shift.id) || shift;
+    if (liveShift.status !== 'open') {
+      showToast('This shift is already checked out.', 'info');
+      return;
     }
 
-    void notifyAdmins({
-      module: 'Attendance',
-      title: `${memberName} checked out (${formatHoursCompact(hours)})`,
-      body: `Checked out at ${checkOutTime} (${shift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} today: ${formatHoursCompact(summary.totalShiftHours)}.`,
-    });
-    showToast(
-      `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total today: ${formatHoursCompact(summary.totalShiftHours)}.`
-    );
+    shiftBusyRef.current = true;
+    setShiftBusy(true);
+    try {
+      const now = new Date();
+      const shiftDate = liveShift.date || getLocalDateIso(now);
+      const checkOutTime = formatTimeHHMM(now);
+      const durationSeconds = computeShiftDurationSeconds(liveShift, now.getTime());
+      const hours = Math.min(24, Math.round((durationSeconds / 3600) * 100) / 100);
+      const memberId = liveShift.memberId || linkedMember?.id || user.uid;
+      const memberName = (liveShift.memberName || linkedMember?.name || currentUserName || 'Team Member').trim().slice(0, 100);
+      const teamMeta = getFunctionalTeamMeta(liveShift.functionalTeam || linkedMember?.department || 'operation');
+      const checkOutIso = now.toISOString();
+
+      await updateTimesheetEntry(liveShift.id, {
+        checkOutIso,
+        checkOutTime,
+        durationSeconds,
+        hours,
+        status: 'submitted',
+      });
+
+      const dayShiftsAfter = timesheets
+        .filter(
+          (t) =>
+            t.date === shiftDate &&
+            t.source === 'shift' &&
+            (t.userId === user.uid || (Boolean(linkedMember?.id) && t.memberId === linkedMember?.id))
+        )
+        .map((t) =>
+          t.id === liveShift.id
+            ? {
+                ...t,
+                checkOutIso,
+                checkOutTime,
+                durationSeconds,
+                hours,
+                status: 'submitted' as const,
+              }
+            : t
+        );
+
+      // Ensure the checked-out shift is always included even if local list hadn't refreshed yet
+      if (!dayShiftsAfter.some((t) => t.id === liveShift.id)) {
+        dayShiftsAfter.push({
+          ...liveShift,
+          checkOutIso,
+          checkOutTime,
+          durationSeconds,
+          hours,
+          status: 'submitted' as const,
+        });
+      }
+
+      const summary = summarizeDailyShiftSessions(dayShiftsAfter, liveShift.workMode || 'office');
+
+      const existingAttendance = attendance.find(
+        (a) =>
+          a.date === shiftDate &&
+          (a.memberUserId === user.uid ||
+            (Boolean(linkedMember?.id) && a.memberId === linkedMember?.id))
+      );
+
+      const sessionNote = `${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} · total ${formatHoursCompact(summary.totalShiftHours)} (${summary.firstCheckInTime || liveShift.checkInTime} → ${checkOutTime}).`.slice(0, 500);
+
+      let attendanceSynced = true;
+      try {
+        if (existingAttendance) {
+          await updateAttendanceRecord(existingAttendance.id, {
+            status: summary.attendanceStatus,
+            checkIn: summary.firstCheckInTime || liveShift.checkInTime,
+            checkOut: summary.lastCheckOutTime || checkOutTime,
+            hoursWorked: summary.totalShiftHours,
+            workMode: liveShift.workMode || 'office',
+            calculatedFromShift: true,
+            notes: sessionNote,
+          });
+        } else {
+          await createAttendanceRecord(user.uid, {
+            memberId,
+            memberName,
+            memberUserId: user.uid,
+            date: shiftDate,
+            status: summary.attendanceStatus,
+            checkIn: summary.firstCheckInTime || liveShift.checkInTime,
+            checkOut: summary.lastCheckOutTime || checkOutTime,
+            hoursWorked: summary.totalShiftHours,
+            workMode: liveShift.workMode || 'office',
+            calculatedFromShift: true,
+            businessUnit: teamMeta.businessUnit,
+            functionalTeam: teamMeta.id,
+            notes: sessionNote,
+          });
+        }
+      } catch (err) {
+        attendanceSynced = false;
+        console.error('Attendance summary sync failed during check-out:', err);
+      }
+
+      void notifyAdmins({
+        module: 'Attendance',
+        title: `${memberName} checked out (${formatHoursCompact(hours)})`,
+        body: `Checked out at ${checkOutTime} (${liveShift.workMode}). Session: ${formatDurationSeconds(durationSeconds)}. Total across ${summary.sessionCount} session${summary.sessionCount === 1 ? '' : 's'} on ${shiftDate}: ${formatHoursCompact(summary.totalShiftHours)}.`,
+      });
+      const dayLabel = shiftDate === getLocalDateIso(now) ? 'today' : `for ${shiftDate}`;
+      showToast(
+        attendanceSynced
+          ? `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}). Total ${dayLabel}: ${formatHoursCompact(summary.totalShiftHours)}.`
+          : `Checked out at ${checkOutTime} (+${formatDurationSeconds(durationSeconds)}), but daily attendance summary could not update.`,
+        attendanceSynced ? 'info' : 'error'
+      );
+    } catch (err) {
+      console.error('Check-out failed:', err);
+      showToast(formatUserFacingFirestoreError(err, 'Could not check out. Please try again.'), 'error');
+    } finally {
+      shiftBusyRef.current = false;
+      setShiftBusy(false);
+    }
   };
 
   // --- CRM Lead & Opportunity Handlers ---
@@ -2569,7 +2628,7 @@ function CrmApp() {
           userId: user.uid,
           memberId: linkedMember?.id || user.uid,
           memberName: linkedMember?.name || currentUserName,
-          date: endDate.toISOString().slice(0, 10),
+          date: getLocalDateIso(endDate),
           source: 'activity_timer',
           workMode: linkedMember?.workMode || 'office',
           checkInIso: startDate.toISOString(),
@@ -4680,15 +4739,16 @@ function CrmApp() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={shiftBusy}
               onClick={() =>
                 void (openShift ? handleCheckOut(openShift) : handleCheckIn(linkedMember?.workMode || 'office'))
               }
               title={
                 openShift
-                  ? `Check out of active shift (started ${openShift.checkInTime})`
+                  ? `Check out of active shift (${openShift.date !== todayIsoForAttendance ? `${openShift.date} ` : ''}started ${openShift.checkInTime})`
                   : 'Check in to start a shift session'
               }
-              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
                 openShift
                   ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
                   : 'bg-[#0A0A0A] text-[#FECD04] hover:bg-[#222222]'

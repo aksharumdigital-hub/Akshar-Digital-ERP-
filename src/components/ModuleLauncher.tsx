@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { AksharLogo } from './AksharLogo';
-import { CommandConstellation3D } from './three/CommandConstellation3D';
 import { useInteractiveFx } from './InteractiveFxProvider';
 import type { BusinessUnit, TimesheetEntry } from '../types/crm';
 import { formatDurationSeconds } from '../lib/domain';
@@ -99,7 +98,6 @@ export function ModuleLauncher({
   const { soundEnabled, toggleSound, playSound } = useInteractiveFx();
   const [search, setSearch] = useState('');
   const [activeGroup, setActiveGroup] = useState<string>('ALL');
-  const [pulseToken, setPulseToken] = useState(0);
 
   const firstName = (userName || 'Team Member').trim().split(/\s+/)[0];
   const greeting = getTimeGreeting(new Date().getHours());
@@ -138,16 +136,6 @@ export function ModuleLauncher({
     });
   }, [modules, search, activeGroup]);
 
-  const constellationNodes = useMemo(
-    () =>
-      filteredModules.map((mod) => ({
-        id: mod.id,
-        label: mod.label,
-        groupId: mod.groupId,
-      })),
-    [filteredModules]
-  );
-
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
   const pinnedModules = useMemo(() => {
@@ -164,11 +152,9 @@ export function ModuleLauncher({
       .slice(0, 5);
   }, [modules, recentIds, pinnedSet]);
 
-  const triggerPulse = () => setPulseToken((prev) => prev + 1);
-
   return (
     <div className="min-h-screen bg-[#F7F7F5] text-[#0A0A0A] flex flex-col">
-      {/* Top Bar (solid white — no backdrop-filter near WebGL) */}
+      {/* Top Bar */}
       <header className="h-16 bg-white border-b border-[#E5E5E2] px-4 sm:px-6 lg:px-10 flex items-center justify-between gap-4 sticky top-0 z-20">
         <div className="flex items-center gap-3 min-w-0">
           <AksharLogo variant="light" className="w-[128px] sm:w-[144px] h-[40px] shrink-0" />
@@ -183,7 +169,6 @@ export function ModuleLauncher({
             value={selectedUnit}
             onChange={(e) => {
               playSound('tab');
-              triggerPulse();
               onChangeUnit(e.target.value as 'ALL' | BusinessUnit);
             }}
             className="hidden sm:block px-2.5 py-1.5 text-xs font-mono font-semibold text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FECD04]/60"
@@ -212,7 +197,6 @@ export function ModuleLauncher({
             type="button"
             onClick={() => {
               playSound('success');
-              triggerPulse();
               onToggleShift();
             }}
             className={`fx-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap min-h-[36px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FECD04] ${
@@ -336,7 +320,6 @@ export function ModuleLauncher({
                 type="button"
                 onClick={() => {
                   playSound('levelup');
-                  triggerPulse();
                   onOpenRewards?.();
                 }}
                 className="fx-tile group bg-[#0A0A0A] text-white border border-[#232326] rounded-xl px-4 py-2.5 flex items-center gap-3.5 text-left min-w-[240px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FECD04]"
@@ -382,7 +365,6 @@ export function ModuleLauncher({
                   value={search}
                   onChange={(e) => {
                     setSearch(e.target.value);
-                    triggerPulse();
                   }}
                   placeholder="Search modules..."
                   aria-label="Search modules"
@@ -394,7 +376,6 @@ export function ModuleLauncher({
                     onClick={() => {
                       playSound('tab');
                       setSearch('');
-                      triggerPulse();
                     }}
                     aria-label="Clear search"
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#687080] hover:text-[#0A0A0A]"
@@ -419,18 +400,6 @@ export function ModuleLauncher({
             </div>
           </div>
         </div>
-
-        {/* Interactive 3D Command Constellation */}
-        <CommandConstellation3D
-          nodes={constellationNodes}
-          level={gamification?.level ?? 1}
-          xpPercent={gamification?.levelProgressPercent ?? 12}
-          pulseToken={pulseToken}
-          onSelectNode={(id) => {
-            playSound('success');
-            onSelectModule(id);
-          }}
-        />
 
         {/* Pinned Favorites & Recent Apps */}
         {(pinnedModules.length > 0 || recentModules.length > 0) && !search.trim() && activeGroup === 'ALL' && (
@@ -528,7 +497,6 @@ export function ModuleLauncher({
               onClick={() => {
                 playSound('tab');
                 setActiveGroup('ALL');
-                triggerPulse();
               }}
               className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors min-h-[36px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FECD04] ${
                 activeGroup === 'ALL'
@@ -550,7 +518,6 @@ export function ModuleLauncher({
                   onClick={() => {
                     playSound('tab');
                     setActiveGroup(group.id);
-                    triggerPulse();
                   }}
                   className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors min-h-[36px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FECD04] ${
                     active
@@ -575,7 +542,6 @@ export function ModuleLauncher({
                 playSound('tab');
                 setSearch('');
                 setActiveGroup('ALL');
-                triggerPulse();
               }}
               className="fx-btn-primary px-4 py-2 text-xs font-semibold bg-[#0A0A0A] text-white rounded-lg hover:bg-[#222222] transition-colors"
             >

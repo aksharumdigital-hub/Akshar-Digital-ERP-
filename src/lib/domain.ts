@@ -3185,6 +3185,21 @@ function formatClockHHMM(date: Date): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
+export function getLocalDateIso(input: Date | number = new Date()): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) {
+    const fallback = new Date();
+    const y = String(fallback.getFullYear()).padStart(4, '0');
+    const m = String(fallback.getMonth() + 1).padStart(2, '0');
+    const d = String(fallback.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const y = String(date.getFullYear()).padStart(4, '0');
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export interface TaskCheckOutComputation {
   deltaSeconds: number;
   nextAccumulatedSeconds: number;
@@ -3230,7 +3245,7 @@ export function calculateTaskCheckOutPayload(
     checkOutIso: endDate.toISOString(),
     checkInTime: formatClockHHMM(startDate),
     checkOutTime: formatClockHHMM(endDate),
-    date: endDate.toISOString().slice(0, 10),
+    date: getLocalDateIso(endDate),
     hours,
   };
 }
@@ -3399,6 +3414,75 @@ export function summarizeDailyShiftSessions<T extends DailyShiftSessionLike>(
     attendanceStatus: calc.status,
     isLate: calc.isLate,
   };
+}
+
+export function findActiveOpenShift<
+  T extends Pick<TimesheetEntry, 'id' | 'date' | 'source' | 'status' | 'userId' | 'memberId' | 'checkInIso' | 'checkInTime'>
+>(
+  timesheets: T[],
+  userUid: string,
+  linkedMemberId?: string | null,
+  preferredDateIso?: string
+): T | null {
+  if (!userUid && !linkedMemberId) return null;
+  const matchesUser = (t: T) =>
+    (Boolean(userUid) && t.userId === userUid) ||
+    (Boolean(linkedMemberId) && (t.memberId === linkedMemberId || t.userId === linkedMemberId));
+
+  const openList = timesheets.filter(
+    (t) => t.source === 'shift' && t.status === 'open' && matchesUser(t)
+  );
+  if (openList.length === 0) return null;
+
+  const sortNewest = (a: T, b: T) => {
+    const isoCmp = (b.checkInIso || '').localeCompare(a.checkInIso || '');
+    if (isoCmp !== 0) return isoCmp;
+    const dateCmp = (b.date || '').localeCompare(a.date || '');
+    if (dateCmp !== 0) return dateCmp;
+    return (b.checkInTime || '').localeCompare(a.checkInTime || '');
+  };
+
+  if (preferredDateIso) {
+    const todayOpen = openList.filter((t) => t.date === preferredDateIso);
+    if (todayOpen.length > 0) {
+      return [...todayOpen].sort(sortNewest)[0];
+    }
+  }
+  return [...openList].sort(sortNewest)[0];
+}
+
+export function computeShiftDurationSeconds(
+  shift: Pick<TimesheetEntry, 'date' | 'checkInIso' | 'checkInTime'>,
+  nowMs: number = Date.now()
+): number {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  let startedMs = NaN;
+  if (shift.checkInIso) {
+    const parsed = new Date(shift.checkInIso).getTime();
+    if (!Number.isNaN(parsed) && parsed > 0) {
+      startedMs = parsed;
+    }
+  }
+  if (Number.isNaN(startedMs) && shift.date && shift.checkInTime) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(shift.date.trim());
+    const tm = /^(\d{1,2}):(\d{2})/.exec(shift.checkInTime.trim());
+    if (m && tm) {
+      const dt = new Date(
+        Number(m[1]),
+        Number(m[2]) - 1,
+        Number(m[3]),
+        Number(tm[1]),
+        Number(tm[2]),
+        0,
+        0
+      );
+      if (!Number.isNaN(dt.getTime())) {
+        startedMs = dt.getTime();
+      }
+    }
+  }
+  if (Number.isNaN(startedMs)) return 0;
+  return Math.max(0, Math.min(86400, Math.floor((safeNow - startedMs) / 1000)));
 }
 
 export interface IncomingNotificationLike {
@@ -4771,7 +4855,7 @@ export function sanitizeTimesheetPayload(
     userId: toSafeOptionalId(data.userId),
     memberId: toSafeOptionalId(data.memberId) || safeOwnerId,
     memberName: rawMemberName.slice(0, 100) || 'Team Member',
-    date: rawDate.slice(0, 32) || new Date().toISOString().slice(0, 10),
+    date: rawDate.slice(0, 32) || getLocalDateIso(),
     source: validSources.includes(data.source) ? data.source : 'manual',
     workMode: validModes.includes(data.workMode) ? data.workMode : 'office',
     checkInIso: rawCheckInIso.slice(0, 40),
@@ -4861,6 +4945,107 @@ export function sanitizeTimesheetUpdatePayload(
   }
   if (data.notes !== undefined && typeof data.notes === 'string') {
     out.notes = data.notes.trim().slice(0, 600);
+  }
+  return out;
+}
+
+export function sanitizeAttendancePayload(
+  ownerId: string,
+  data: Omit<AttendanceRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Omit<AttendanceRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+  const validStatuses: AttendanceStatus[] = [
+    'present',
+    'remote',
+    'half_day',
+    'late',
+    'absent',
+    'on_leave',
+  ];
+  const validModes: WorkMode[] = ['office', 'remote', 'hybrid'];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+
+  const safeOwnerId = toSafeOptionalId(ownerId) || 'user';
+  const rawName = typeof data.memberName === 'string' ? data.memberName.trim() : '';
+  const rawDate = typeof data.date === 'string' ? data.date.trim() : '';
+  const rawCheckIn = typeof data.checkIn === 'string' ? data.checkIn.trim() : '';
+  const rawCheckOut = typeof data.checkOut === 'string' ? data.checkOut.trim() : '';
+  const rawNotes = typeof data.notes === 'string' ? data.notes.trim() : '';
+  const hoursWorked =
+    typeof data.hoursWorked === 'number' && Number.isFinite(data.hoursWorked)
+      ? Math.max(0, Math.min(24, Math.round(data.hoursWorked * 100) / 100))
+      : 0;
+
+  return {
+    memberId: toSafeOptionalId(data.memberId) || safeOwnerId,
+    memberName: rawName.slice(0, 100) || 'Team Member',
+    memberUserId: toSafeOptionalId(data.memberUserId),
+    date: rawDate.slice(0, 32) || getLocalDateIso(),
+    status: validStatuses.includes(data.status) ? data.status : 'present',
+    checkIn: rawCheckIn.slice(0, 16),
+    checkOut: rawCheckOut.slice(0, 16),
+    hoursWorked,
+    workMode: validModes.includes(data.workMode as WorkMode)
+      ? (data.workMode as WorkMode)
+      : 'office',
+    calculatedFromShift: Boolean(data.calculatedFromShift),
+    businessUnit: validUnits.includes(data.businessUnit as BusinessUnit)
+      ? (data.businessUnit as BusinessUnit)
+      : 'ADCA',
+    functionalTeam: normalizeFunctionalTeam(data.functionalTeam),
+    notes: rawNotes.slice(0, 500),
+  };
+}
+
+export function sanitizeAttendanceUpdatePayload(
+  data: Partial<
+    Pick<
+      AttendanceRecord,
+      'status' | 'checkIn' | 'checkOut' | 'hoursWorked' | 'workMode' | 'calculatedFromShift' | 'notes'
+    >
+  >
+): Partial<
+  Pick<
+    AttendanceRecord,
+    'status' | 'checkIn' | 'checkOut' | 'hoursWorked' | 'workMode' | 'calculatedFromShift' | 'notes'
+  >
+> {
+  const validStatuses: AttendanceStatus[] = [
+    'present',
+    'remote',
+    'half_day',
+    'late',
+    'absent',
+    'on_leave',
+  ];
+  const validModes: WorkMode[] = ['office', 'remote', 'hybrid'];
+  const out: Partial<
+    Pick<
+      AttendanceRecord,
+      'status' | 'checkIn' | 'checkOut' | 'hoursWorked' | 'workMode' | 'calculatedFromShift' | 'notes'
+    >
+  > = {};
+
+  if (data.status !== undefined && validStatuses.includes(data.status)) out.status = data.status;
+  if (data.checkIn !== undefined && typeof data.checkIn === 'string') {
+    out.checkIn = data.checkIn.trim().slice(0, 16);
+  }
+  if (data.checkOut !== undefined && typeof data.checkOut === 'string') {
+    out.checkOut = data.checkOut.trim().slice(0, 16);
+  }
+  if (data.hoursWorked !== undefined) {
+    out.hoursWorked =
+      typeof data.hoursWorked === 'number' && Number.isFinite(data.hoursWorked)
+        ? Math.max(0, Math.min(24, Math.round(data.hoursWorked * 100) / 100))
+        : 0;
+  }
+  if (data.workMode !== undefined && validModes.includes(data.workMode as WorkMode)) {
+    out.workMode = data.workMode as WorkMode;
+  }
+  if (data.calculatedFromShift !== undefined) {
+    out.calculatedFromShift = Boolean(data.calculatedFromShift);
+  }
+  if (data.notes !== undefined && typeof data.notes === 'string') {
+    out.notes = data.notes.trim().slice(0, 500);
   }
   return out;
 }

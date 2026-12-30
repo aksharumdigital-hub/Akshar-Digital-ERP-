@@ -690,11 +690,8 @@ service cloud.firestore {
         && data.hoursWorked is number && data.hoursWorked >= 0 && data.hoursWorked <= 24
         && (!('workMode' in data) || (data.workMode is string && data.workMode in ['office', 'remote', 'hybrid']))
         && (!('calculatedFromShift' in data) || data.calculatedFromShift is bool)
-        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
-        && data.functionalTeam is string && data.functionalTeam in [
-          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
-          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
-        ]
+        && (data.businessUnit is string && (data.businessUnit == '' || data.businessUnit in ['ADCA', 'SB', 'SBS']))
+        && (data.functionalTeam is string && (data.functionalTeam == '' || isValidDepartmentValue(data.functionalTeam)))
         && data.notes is string && data.notes.size() <= 500
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
@@ -854,11 +851,8 @@ service cloud.firestore {
         && isOptionalId(data.linkedLeadId)
         && isOptionalId(data.linkedActivityId)
         && data.activityTitle is string && data.activityTitle.size() <= 160
-        && data.businessUnit is string && data.businessUnit in ['ADCA', 'SB', 'SBS']
-        && data.functionalTeam is string && data.functionalTeam in [
-          'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
-          'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios'
-        ]
+        && (data.businessUnit is string && (data.businessUnit == '' || data.businessUnit in ['ADCA', 'SB', 'SBS']))
+        && (data.functionalTeam is string && (data.functionalTeam == '' || isValidDepartmentValue(data.functionalTeam)))
         && data.notes is string && data.notes.size() <= 600
         && isValidId(data.ownerId)
         && data.createdAt is timestamp

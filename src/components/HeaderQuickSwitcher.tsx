@@ -133,7 +133,7 @@ export function HeaderQuickSwitcher({
               className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-[#0A0A0A] text-[#FECD04] hover:bg-[#222222]"
             >
               <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
-              3D Hub
+              All Apps
             </button>
             <button
               type="button"

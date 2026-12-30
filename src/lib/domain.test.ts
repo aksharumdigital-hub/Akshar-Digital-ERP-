@@ -39,6 +39,7 @@ import {
   calculateWorkforceSummary,
   canAutoDeleteNotification,
   computeSelectAllState,
+  computeShiftDurationSeconds,
   computeScreenFrameChange,
   countAccessibleModules,
   countUnreadDirectMessages,
@@ -49,6 +50,7 @@ import {
   detectIncomingNotifications,
   evaluateWorkflowCondition,
   extractSafeUrlsFromText,
+  findActiveOpenShift,
   findEmployeesMissingCheckIn,
   findUnsyncedActivitiesForTasks,
   formatCurrency,
@@ -63,6 +65,7 @@ import {
   getDirectChatThreadId,
   getFunctionalTeamMeta,
   getLeadRecordType,
+  getLocalDateIso,
   getMatchingWorkflows,
   getMemberTeams,
   getMyDaySnapshot,
@@ -90,6 +93,8 @@ import {
   PRIMARY_ADMIN_EMAIL,
   pruneBulkSelection,
   reorderMyDayShortcuts,
+  sanitizeAttendancePayload,
+  sanitizeAttendanceUpdatePayload,
   sanitizeTaskPayload,
   selectBestTeamMemberForUser,
   renderWorkflowTemplate,
@@ -3715,6 +3720,118 @@ test('activity <-> task sync patch builders sanitize fields and skip invalid/emp
   assert.equal('title' in cleanActUpdate, false);
   assert.equal(cleanActUpdate.accumulatedSeconds, 36000000);
   assert.equal(cleanActUpdate.timerStartedAtMs, null);
+});
+
+test('getLocalDateIso, findActiveOpenShift, and computeShiftDurationSeconds handle rollover and fallback', () => {
+  const sample = new Date(2026, 11, 29, 0, 15, 0); // 12:15 AM local
+  assert.equal(getLocalDateIso(sample), '2026-12-29');
+
+  const shifts = [
+    {
+      id: 'old-closed',
+      date: '2026-12-28',
+      source: 'shift' as const,
+      status: 'submitted' as const,
+      userId: 'u1',
+      memberId: 'm1',
+      checkInIso: '2026-12-28T03:00:00.000Z',
+      checkInTime: '08:30',
+    },
+    {
+      id: 'yesterday-open',
+      date: '2026-12-28',
+      source: 'shift' as const,
+      status: 'open' as const,
+      userId: 'u1',
+      memberId: 'm1',
+      checkInIso: '2026-12-28T17:00:00.000Z',
+      checkInTime: '22:30',
+    },
+    {
+      id: 'other-user-open',
+      date: '2026-12-29',
+      source: 'shift' as const,
+      status: 'open' as const,
+      userId: 'u2',
+      memberId: 'm2',
+      checkInIso: '2026-12-29T04:00:00.000Z',
+      checkInTime: '09:30',
+    },
+  ];
+
+  // Cross-midnight open shift is still recoverable
+  assert.equal(findActiveOpenShift(shifts, 'u1', 'm1', '2026-12-29')?.id, 'yesterday-open');
+
+  // When a today open shift also exists, it takes priority
+  const withToday = [
+    ...shifts,
+    {
+      id: 'today-open',
+      date: '2026-12-29',
+      source: 'shift' as const,
+      status: 'open' as const,
+      userId: 'u1',
+      memberId: 'm1',
+      checkInIso: '2026-12-29T04:30:00.000Z',
+      checkInTime: '10:00',
+    },
+  ];
+  assert.equal(findActiveOpenShift(withToday, 'u1', 'm1', '2026-12-29')?.id, 'today-open');
+
+  // Duration clamps at 86400s and falls back to date + checkInTime
+  const now = new Date(2026, 11, 29, 10, 30, 0).getTime();
+  assert.equal(
+    computeShiftDurationSeconds(
+      { date: '2026-12-29', checkInIso: '', checkInTime: '09:00' },
+      now
+    ),
+    5400
+  );
+  assert.equal(
+    computeShiftDurationSeconds(
+      { date: '2026-12-20', checkInIso: new Date(2026, 11, 20, 9, 0, 0).toISOString(), checkInTime: '09:00' },
+      now
+    ),
+    86400
+  );
+});
+
+test('sanitizeAttendancePayload and sanitizeAttendanceUpdatePayload enforce firestore.rules bounds', () => {
+  const clean = sanitizeAttendancePayload('owner_1', {
+    memberId: 'bad id!',
+    memberName: '   ',
+    memberUserId: 'uid with spaces',
+    date: '2026-12-29',
+    status: 'invalid' as 'present',
+    checkIn: '09:00:00 EXTRA LONG',
+    checkOut: '18:00',
+    hoursWorked: 36,
+    workMode: 'bogus' as 'office',
+    calculatedFromShift: true,
+    businessUnit: 'ALL' as 'ADCA',
+    functionalTeam: 'operations' as 'operation',
+    notes: 'X'.repeat(600),
+  });
+
+  assert.equal(clean.memberId, 'owner_1');
+  assert.equal(clean.memberName, 'Team Member');
+  assert.equal(clean.memberUserId, '');
+  assert.equal(clean.status, 'present');
+  assert.equal(clean.checkIn.length, 16);
+  assert.equal(clean.hoursWorked, 24);
+  assert.equal(clean.workMode, 'office');
+  assert.equal(clean.businessUnit, 'ADCA');
+  assert.equal(clean.functionalTeam, 'operation');
+  assert.equal(clean.notes.length, 500);
+
+  const patch = sanitizeAttendanceUpdatePayload({
+    hoursWorked: -5,
+    notes: 'Y'.repeat(550),
+    workMode: 'hybrid',
+  });
+  assert.equal(patch.hoursWorked, 0);
+  assert.equal(patch.notes?.length, 500);
+  assert.equal(patch.workMode, 'hybrid');
 });
 
 
