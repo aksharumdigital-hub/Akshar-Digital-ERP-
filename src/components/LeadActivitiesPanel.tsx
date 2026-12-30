@@ -14,11 +14,16 @@ import {
 import {
   buildSafeMailtoUrl,
   CUSTOM_ACTIVITY_STATUSES,
-  CUSTOM_ACTIVITY_TYPES,
   formatDurationSeconds,
   getActivityElapsedSeconds,
-  LEAD_ACTIVITIES,
 } from '../lib/domain';
+import {
+  DEFAULT_CRM_ACTIVITY_CONFIG,
+  findActivityTitleMatch,
+  mergeActivityTypeOptions,
+  resolveActivityTypeLabel,
+  type CrmActivityConfig,
+} from '../lib/activityConfig';
 import { leadActivityItemInputSchema } from '../lib/validation';
 import type {
   CustomActivityStatus,
@@ -44,6 +49,7 @@ interface LeadActivitiesPanelProps {
   currentUserName: string;
   isCrmAdmin?: boolean;
   teamMembers?: TeamMember[];
+  activityConfig?: CrmActivityConfig;
   onCreateActivity: (
     data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     notifyAssignee: boolean
@@ -71,6 +77,7 @@ export function LeadActivitiesPanel({
   currentUserUid,
   currentUserName,
   isCrmAdmin = false,
+  activityConfig = DEFAULT_CRM_ACTIVITY_CONFIG,
   onCreateActivity,
   onUpdateActivity,
   onUpdateActivityStatus,
@@ -80,10 +87,11 @@ export function LeadActivitiesPanel({
   onDeleteActivity,
   onConvertToOpportunity,
 }: LeadActivitiesPanelProps) {
+  const defaultTypeId = activityConfig.types[0]?.id ?? 'call';
   const [showForm, setShowForm] = useState(false);
   const [editingItem, setEditingItem] = useState<LeadActivityItem | null>(null);
   const [title, setTitle] = useState('');
-  const [activityType, setActivityType] = useState<CustomActivityType>('call');
+  const [activityType, setActivityType] = useState<CustomActivityType>(defaultTypeId);
   const [editStatus, setEditStatus] = useState<CustomActivityStatus>('todo');
   const [assignedToUid, setAssignedToUid] = useState(lead.assignedToUid || currentUserUid);
   const [dueDate, setDueDate] = useState(new Date().toISOString().slice(0, 10));
@@ -120,6 +128,15 @@ export function LeadActivitiesPanel({
         return rank[a.status] - rank[b.status] || (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
       }),
     [activities]
+  );
+
+  const typeOptions = useMemo(
+    () =>
+      mergeActivityTypeOptions(
+        activityConfig.types,
+        editingItem ? [editingItem.activityType] : []
+      ),
+    [activityConfig.types, editingItem]
   );
 
   const summary = useMemo(() => {
@@ -206,12 +223,14 @@ export function LeadActivitiesPanel({
     <div className="space-y-4">
       {/* Progress & Logged Time Summary */}
       <div className="bg-[#FAF9F7] border border-[#E5E5E2] rounded-lg p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
             <p className="text-xs font-medium text-[#525866]">Lead activities &amp; time logged</p>
-            <p className="mt-0.5 font-mono text-lg font-semibold text-[#0A0A0A] tabular-nums">
-              {summary.done} / {summary.total} done
-              <span className="ml-2 text-xs font-normal text-[#687080]">
+            <p className="mt-0.5 flex flex-wrap items-baseline gap-x-2 font-mono text-lg font-semibold text-[#0A0A0A] tabular-nums">
+              <span>
+                {summary.done} / {summary.total} done
+              </span>
+              <span className="text-xs font-normal text-[#687080]">
                 ({formatDurationSeconds(summary.totalSeconds)})
               </span>
             </p>
@@ -225,14 +244,15 @@ export function LeadActivitiesPanel({
               } else {
                 setEditingItem(null);
                 setTitle('');
+                setActivityType(defaultTypeId);
                 setNotes('');
                 setFormError(null);
                 setShowForm(true);
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             {showForm ? 'Close form' : 'Add activity'}
           </button>
         </div>
@@ -274,25 +294,62 @@ export function LeadActivitiesPanel({
           <p className="text-xs font-semibold text-[#0A0A0A]">
             {editingItem ? `Edit activity — ${editingItem.title}` : `Create activity for ${lead.company}`}
           </p>
-          <div>
-            <label htmlFor="act-title" className="block text-[11px] font-medium text-[#525866] mb-1">
-              Activity title * (pick a template or type custom)
-            </label>
-            <input
-              id="act-title"
-              list="lead-activity-templates"
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., Outreach on WhatsApp, Prepare a Quote..."
-              className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
-            />
-            <datalist id="lead-activity-templates">
-              {LEAD_ACTIVITIES.map((step) => (
-                <option key={step.key} value={step.label} />
-              ))}
-            </datalist>
+          <div className="space-y-2">
+            {activityConfig.titles.length > 0 && (
+              <div>
+                <label
+                  htmlFor="act-title-preset"
+                  className="block text-[11px] font-medium text-[#525866] mb-1"
+                >
+                  Quick-pick preset title (optional)
+                </label>
+                <select
+                  id="act-title-preset"
+                  value=""
+                  onChange={(e) => {
+                    const picked = activityConfig.titles.find((t) => t.id === e.target.value);
+                    if (!picked) return;
+                    setTitle(picked.label);
+                    if (picked.defaultTypeId) setActivityType(picked.defaultTypeId);
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-[#FAF9F7] border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
+                >
+                  <option value="">Choose from configured titles...</option>
+                  {activityConfig.titles.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label htmlFor="act-title" className="block text-[11px] font-medium text-[#525866] mb-1">
+                Activity title * (pick a preset or type custom)
+              </label>
+              <input
+                id="act-title"
+                list="lead-activity-templates"
+                type="text"
+                required
+                value={title}
+                onChange={(e) => {
+                  const nextTitle = e.target.value;
+                  setTitle(nextTitle);
+                  const matched = findActivityTitleMatch(activityConfig.titles, nextTitle);
+                  if (matched && !editingItem) {
+                    setActivityType(matched.defaultTypeId);
+                  }
+                }}
+                placeholder="e.g., Outreach on WhatsApp, Prepare a Quote..."
+                className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
+              />
+              <datalist id="lead-activity-templates">
+                {activityConfig.titles.map((step) => (
+                  <option key={step.id} value={step.label} />
+                ))}
+              </datalist>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -305,7 +362,7 @@ export function LeadActivitiesPanel({
                 onChange={(e) => setActivityType(e.target.value as CustomActivityType)}
                 className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
               >
-                {CUSTOM_ACTIVITY_TYPES.map((t) => (
+                {typeOptions.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.label}
                   </option>
@@ -427,9 +484,7 @@ export function LeadActivitiesPanel({
             const statusMeta =
               CUSTOM_ACTIVITY_STATUSES.find((s) => s.id === item.status) ??
               CUSTOM_ACTIVITY_STATUSES[0];
-            const typeLabel =
-              CUSTOM_ACTIVITY_TYPES.find((t) => t.id === item.activityType)?.label ??
-              item.activityType;
+            const typeLabel = resolveActivityTypeLabel(item.activityType, activityConfig.types);
             const mailtoUrl = item.assignedToEmail
               ? buildSafeMailtoUrl({
                   to: item.assignedToEmail,
@@ -495,7 +550,7 @@ export function LeadActivitiesPanel({
 
                 {/* Assignee + Live Timer Controls */}
                 <div className="mt-3 pt-2.5 border-t border-[#F0F1F4] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none">
                     <UserCheck className="w-3.5 h-3.5 text-[#687080] shrink-0" />
                     <label htmlFor={`reassign-${item.id}`} className="sr-only">
                       Assignee for {item.title}
@@ -507,7 +562,7 @@ export function LeadActivitiesPanel({
                         const found = assignableUsers.find((u) => u.uid === e.target.value);
                         if (found) void onReassignActivity(item, found);
                       }}
-                      className="text-xs text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded px-2 py-1 max-w-[160px] truncate"
+                      className="text-xs text-[#0A0A0A] bg-[#F7F7F5] border border-[#E5E5E2] rounded px-2 py-1 min-w-0 flex-1 sm:flex-none sm:max-w-[160px] truncate"
                     >
                       {assignableUsers.map((u) => (
                         <option key={u.uid} value={u.uid}>
@@ -522,14 +577,14 @@ export function LeadActivitiesPanel({
                       <a
                         href={mailtoUrl}
                         title={`Email ${item.assignedToName}`}
-                        className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                        className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded shrink-0"
                       >
                         <Mail className="w-3.5 h-3.5" />
                       </a>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span
                       className={`font-mono text-xs font-semibold tabular-nums px-2 py-1 rounded ${
                         isRunning
@@ -555,7 +610,7 @@ export function LeadActivitiesPanel({
                             setBusyId(null);
                           }
                         }}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded whitespace-nowrap transition-colors ${
                           isRunning
                             ? 'bg-[#0A0A0A] text-white hover:bg-[#222222]'
                             : 'bg-white border border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5]'
@@ -563,12 +618,12 @@ export function LeadActivitiesPanel({
                       >
                         {isRunning ? (
                           <>
-                            <Pause className="w-3 h-3" />
+                            <Pause className="w-3 h-3 shrink-0" />
                             Stop &amp; Log
                           </>
                         ) : (
                           <>
-                            <Play className="w-3 h-3" />
+                            <Play className="w-3 h-3 shrink-0" />
                             Start
                           </>
                         )}
@@ -580,7 +635,7 @@ export function LeadActivitiesPanel({
                         onClick={() => startEditItem(item)}
                         aria-label={`Edit activity ${item.title}`}
                         title="Edit activity"
-                        className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                        className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -591,7 +646,7 @@ export function LeadActivitiesPanel({
                         onClick={() => onDeleteActivity(item)}
                         aria-label={`Delete activity ${item.title}`}
                         title="Delete activity"
-                        className="p-1 text-[#687080] hover:text-[#DC2626] rounded"
+                        className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

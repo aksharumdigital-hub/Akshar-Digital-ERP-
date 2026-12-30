@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -17,12 +18,15 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   chunkArray,
+  diagnoseLegacyTaskFields,
   getDefaultProbabilityForStage,
   getPermissionPreset,
   PRIMARY_ADMIN_EMAIL,
+  prepareLeadRepairSetDocPayload,
+  prepareTaskRepairSetDocPayload,
   pruneUndefinedFields,
   sanitizeAttendancePayload,
   sanitizeAttendanceUpdatePayload,
@@ -31,6 +35,7 @@ import {
   sanitizeLeadUpdatePayload,
   sanitizeNotificationPayload,
   sanitizeTaskPayload,
+  sanitizeTaskUpdatePayload,
   sanitizeTimesheetPayload,
   sanitizeTimesheetUpdatePayload,
   sanitizeWorkActivityPayload,
@@ -64,6 +69,8 @@ import type {
   PayrollStatus,
   Project,
   ProjectStatus,
+  SalesOrder,
+  SalesOrderStatus,
   TaskStatus,
   TeamMember,
   TimesheetEntry,
@@ -760,26 +767,27 @@ export async function updateLead(
   } catch (err) {
     const code = (err as { code?: unknown })?.code;
     if (code === 'permission-denied') {
+      let snap;
       try {
-        const snap = await getDoc(leadRef);
-        if (snap.exists()) {
-          const raw = snap.data() as Record<string, unknown>;
-          if (typeof raw.ownerId === 'string' && raw.ownerId && raw.createdAt != null) {
-            const rebuilt = sanitizeLeadCreatePayload({
-              ...(raw as Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>),
-              ...clean,
-            });
-            await setDoc(leadRef, {
-              ...rebuilt,
-              ownerId: raw.ownerId,
-              createdAt: raw.createdAt,
-              updatedAt: serverTimestamp(),
-            });
+        snap = await getDoc(leadRef);
+      } catch {
+        // Rethrow the original update error below when the caller cannot read the document.
+        handleFirestoreError(err, OperationType.UPDATE, `leads/${leadId}`);
+      }
+      if (snap.exists()) {
+        const repaired = prepareLeadRepairSetDocPayload(
+          snap.data() as Record<string, unknown>,
+          clean,
+          serverTimestamp()
+        );
+        if (repaired) {
+          try {
+            await setDoc(leadRef, repaired);
             return;
+          } catch (repairErr) {
+            handleFirestoreError(repairErr, OperationType.UPDATE, `leads/${leadId}`);
           }
         }
-      } catch (repairErr) {
-        handleFirestoreError(repairErr, OperationType.UPDATE, `leads/${leadId}`);
       }
     }
     handleFirestoreError(err, OperationType.UPDATE, `leads/${leadId}`);
@@ -1744,11 +1752,77 @@ export async function updateExpenseStatus(expenseId: string, status: ExpenseStat
   }
 }
 
+export async function updateExpense(
+  expenseId: string,
+  data: Partial<Omit<Expense, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
+  try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
+    await updateDoc(doc(db, 'expenses', expenseId), {
+      ...clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `expenses/${expenseId}`);
+  }
+}
+
 export async function deleteExpense(expenseId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'expenses', expenseId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `expenses/${expenseId}`);
+  }
+}
+
+// --- Creative Agency ERP: Proposals & Quotations (Sales Orders) ---
+
+export async function createSalesOrder(
+  ownerId: string,
+  data: Omit<SalesOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const ref = await addDoc(collection(db, 'salesOrders'), {
+      ...data,
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'salesOrders');
+  }
+}
+
+export async function updateSalesOrder(
+  orderId: string,
+  data: Partial<Omit<SalesOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Promise<void> {
+  try {
+    const clean = pruneUndefinedFields(data as Record<string, unknown>);
+    if (Object.keys(clean).length === 0) return;
+    await updateDoc(doc(db, 'salesOrders', orderId), {
+      ...clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `salesOrders/${orderId}`);
+  }
+}
+
+export async function updateSalesOrderStatus(
+  orderId: string,
+  status: SalesOrderStatus
+): Promise<void> {
+  await updateSalesOrder(orderId, { status });
+}
+
+export async function deleteSalesOrder(orderId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'salesOrders', orderId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `salesOrders/${orderId}`);
   }
 }
 
@@ -1817,14 +1891,85 @@ export async function updateTask(
   taskId: string,
   data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
 ): Promise<void> {
+  const clean = pruneUndefinedFields(sanitizeTaskUpdatePayload(data) as Record<string, unknown>);
+  if (Object.keys(clean).length === 0) return;
+  const taskRef = doc(db, 'tasks', taskId);
+  const withDiag = (baseErr: unknown, diagInfo: Record<string, unknown>): Error => {
+    const baseMsg = baseErr instanceof Error ? baseErr.message : String(baseErr);
+    return new Error(`${baseMsg} | diag=${JSON.stringify(diagInfo)}`);
+  };
   try {
-    const clean = pruneUndefinedFields(data as Record<string, unknown>);
-    if (Object.keys(clean).length === 0) return;
-    await updateDoc(doc(db, 'tasks', taskId), {
+    await updateDoc(taskRef, {
       ...clean,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    if (code === 'permission-denied') {
+      const callerUid = auth.currentUser?.uid ?? null;
+      const callerEmail = auth.currentUser?.email ?? null;
+      let snap;
+      try {
+        snap = await getDocFromServer(taskRef);
+      } catch (serverReadErr) {
+        const readCode = (serverReadErr as { code?: unknown })?.code;
+        if (readCode === 'unavailable' || readCode === 'failed-precondition') {
+          try {
+            snap = await getDoc(taskRef);
+          } catch {
+            handleFirestoreError(
+              withDiag(err, { stage: 'getDoc', updateKeys: Object.keys(clean) }),
+              OperationType.UPDATE,
+              `tasks/${taskId}`
+            );
+          }
+        } else {
+          handleFirestoreError(
+            withDiag(err, {
+              stage: 'getDocFromServer',
+              readCode: typeof readCode === 'string' ? readCode : 'unknown',
+              updateKeys: Object.keys(clean),
+            }),
+            OperationType.UPDATE,
+            `tasks/${taskId}`
+          );
+        }
+      }
+      if (snap.exists()) {
+        const raw = snap.data() as Record<string, unknown>;
+        const diag = diagnoseLegacyTaskFields(raw, callerUid, callerEmail);
+        const repaired = prepareTaskRepairSetDocPayload(
+          raw,
+          clean as Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>,
+          serverTimestamp(),
+          callerUid ?? undefined
+        );
+        if (repaired) {
+          try {
+            await setDoc(taskRef, repaired);
+            return;
+          } catch (repairErr) {
+            handleFirestoreError(
+              withDiag(repairErr, { stage: 'setDoc', updateKeys: Object.keys(clean), ...diag }),
+              OperationType.UPDATE,
+              `tasks/${taskId}`
+            );
+          }
+        } else {
+          handleFirestoreError(
+            withDiag(err, { stage: 'repairedNull', updateKeys: Object.keys(clean), ...diag }),
+            OperationType.UPDATE,
+            `tasks/${taskId}`
+          );
+        }
+      } else {
+        handleFirestoreError(
+          withDiag(err, { stage: 'missingDoc', updateKeys: Object.keys(clean) }),
+          OperationType.UPDATE,
+          `tasks/${taskId}`
+        );
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, `tasks/${taskId}`);
   }
 }
@@ -1844,7 +1989,9 @@ export async function batchUpdateTasks(
     for (const chunk of chunkArray(updates, 400)) {
       const batch = writeBatch(db);
       for (const item of chunk) {
-        const clean = pruneUndefinedFields(item.data as Record<string, unknown>);
+        const clean = pruneUndefinedFields(
+          sanitizeTaskUpdatePayload(item.data) as Record<string, unknown>
+        );
         if (Object.keys(clean).length === 0) continue;
         batch.update(doc(db, 'tasks', item.id), {
           ...clean,

@@ -42,7 +42,7 @@ export function ConfirmModal({ dialog, busy = false, onClose }: ConfirmModalProp
       aria-labelledby="confirm-modal-title"
       aria-describedby="confirm-modal-desc"
     >
-      <div className="w-full max-w-md bg-white border border-[#E5E5E2] rounded-lg p-6">
+      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-[#E5E5E2] rounded-lg p-5 sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <h2 id="confirm-modal-title" className="text-base font-semibold text-[#0A0A0A]">
             {dialog.title}
@@ -52,7 +52,7 @@ export function ConfirmModal({ dialog, busy = false, onClose }: ConfirmModalProp
             onClick={onClose}
             disabled={busy}
             aria-label="Close confirmation dialog"
-            className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded transition-colors disabled:opacity-50"
+            className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded transition-colors disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
@@ -72,7 +72,7 @@ export function ConfirmModal({ dialog, busy = false, onClose }: ConfirmModalProp
           </ul>
         )}
 
-        <div className="mt-6 flex items-center justify-end gap-3">
+        <div className="mt-6 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-3">
           <button
             ref={cancelRef}
             type="button"

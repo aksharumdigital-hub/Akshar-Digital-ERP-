@@ -62,7 +62,7 @@ const EN: TranslationDict = {
   // Common Actions
   'action.signOut': 'Sign out',
   'action.signIn': 'Sign in',
-  'action.createAccount': 'Create account',
+  'action.createAccount': 'Sign up',
   'action.save': 'Save',
   'action.saving': 'Saving...',
   'action.cancel': 'Cancel',
@@ -126,7 +126,7 @@ const EN: TranslationDict = {
   'auth.fullName': 'Full name',
   'auth.confirmPassword': 'Confirm password',
   'auth.forgot': 'Forgot password?',
-  'auth.loading': 'Loading Akshar Digital CRM...',
+  'auth.loading': 'Loading Akshar Digital ERP...',
 };
 
 const HI: TranslationDict = {
@@ -218,7 +218,7 @@ const HI: TranslationDict = {
   'auth.fullName': 'पूरा नाम',
   'auth.confirmPassword': 'पासवर्ड की पुष्टि करें',
   'auth.forgot': 'पासवर्ड भूल गए?',
-  'auth.loading': 'Akshar Digital CRM लोड हो रहा है...',
+  'auth.loading': 'Akshar Digital ERP लोड हो रहा है...',
 };
 
 const GU: TranslationDict = {
@@ -310,7 +310,7 @@ const GU: TranslationDict = {
   'auth.fullName': 'પૂરું નામ',
   'auth.confirmPassword': 'પાસવર્ડ કન્ફર્મ કરો',
   'auth.forgot': 'પાસવર્ડ ભૂલી ગયા છો?',
-  'auth.loading': 'Akshar Digital CRM લોડ થઈ રહ્યું છે...',
+  'auth.loading': 'Akshar Digital ERP લોડ થઈ રહ્યું છે...',
 };
 
 const ES: TranslationDict = {
@@ -402,7 +402,7 @@ const ES: TranslationDict = {
   'auth.fullName': 'Nombre completo',
   'auth.confirmPassword': 'Confirmar contraseña',
   'auth.forgot': '¿Olvidaste tu contraseña?',
-  'auth.loading': 'Cargando Akshar Digital CRM...',
+  'auth.loading': 'Cargando Akshar Digital ERP...',
 };
 
 const FR: TranslationDict = {
@@ -494,7 +494,7 @@ const FR: TranslationDict = {
   'auth.fullName': 'Nom complet',
   'auth.confirmPassword': 'Confirmer le mot de passe',
   'auth.forgot': 'Mot de passe oublié ?',
-  'auth.loading': 'Chargement de Akshar Digital CRM...',
+  'auth.loading': 'Chargement de Akshar Digital ERP...',
 };
 
 const DICTIONARIES: Record<AppLanguage, TranslationDict> = {

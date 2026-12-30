@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Eye, EyeOff, Volume2, VolumeX } from 'lucide-react';
 import { AksharLogo } from './AksharLogo';
 import { useInteractiveFx } from './InteractiveFxProvider';
 import { LanguageSelector, useLanguage } from '../lib/i18n';
@@ -109,43 +109,42 @@ export function SignedOutLanding({
       </div>
 
       {/* Split Editorial Showcase + Crisp Auth Card */}
-      <div className="relative z-10 w-full max-w-[1160px] mx-auto px-5 sm:px-8 py-16 lg:py-10 flex flex-col lg:flex-row items-center justify-between gap-10 lg:gap-14">
+      <div className="relative z-10 w-full max-w-[1160px] mx-auto px-4 sm:px-8 pt-20 pb-10 sm:py-16 lg:py-10 flex flex-col lg:flex-row items-center justify-between gap-8 sm:gap-10 lg:gap-14">
         {/* Left: Akshar Group Narrative */}
-        <section className="max-w-lg text-center lg:text-left space-y-5">
-          <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.2em] text-[#8A6D00]">
-            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Akshar Group of Companies</span>
-          </div>
+        <section className="w-full min-w-0 max-w-lg text-center lg:text-left space-y-4 sm:space-y-5">
+          <p className="text-xs font-medium tracking-wide text-[#8A6D00]">
+            Akshar Group of Companies
+          </p>
 
           <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#0A0A0A] leading-[1.08] text-balance">
-            CRM, Sales, HRMS &amp; Projects Command.
+            Akshar Digital ERP.
           </h1>
 
           <p className="text-sm sm:text-base text-[#525252] leading-relaxed">
-            Run CRM pipelines with lead scoring and forecasting, Sales quotations and orders, HRMS org charts and payroll, Projects, Timesheets, and Social Marketing from one connected workspace.
+            Unify CRM, proposals, client approvals, creative production, team capacity, payroll, GST billing, and live P&amp;L analytics in one agency platform.
           </p>
 
-          <div className="pt-4 grid grid-cols-3 gap-4 border-t border-[#E5E5E2] max-w-md mx-auto lg:mx-0 text-left">
+          <div className="pt-4 grid grid-cols-3 gap-3 sm:gap-4 border-t border-[#E5E5E2] max-w-md mx-auto lg:mx-0 text-center lg:text-left">
             <div>
-              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">6</p>
-              <p className="text-[11px] font-medium text-[#666666]">Core apps</p>
+              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">5</p>
+              <p className="text-[11px] font-medium text-[#666666]">Core ERP modules</p>
             </div>
             <div>
-              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">360°</p>
-              <p className="text-[11px] font-medium text-[#666666]">Lead-to-project flow</p>
+              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">7</p>
+              <p className="text-[11px] font-medium text-[#666666]">RBAC role tiers</p>
             </div>
             <div>
-              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">1</p>
-              <p className="text-[11px] font-medium text-[#666666]">Unified hub</p>
+              <p className="font-display text-lg font-semibold text-[#0A0A0A] tabular-nums">3</p>
+              <p className="text-[11px] font-medium text-[#666666]">Business units</p>
             </div>
           </div>
         </section>
 
         {/* Right: Crisp Solid Auth Card */}
-        <main className="w-full max-w-[420px] shrink-0">
+        <main className="w-full min-w-0 max-w-[420px] shrink-0">
           <div className="bg-white text-[#0A0A0A] border border-[#E5E5E2] rounded-xl overflow-hidden shadow-[0_12px_32px_rgba(10,10,10,0.08)]">
-            <div className="h-1.5 w-full bg-[#FECD04]" aria-hidden="true" />
-            <div className="px-7 sm:px-8 pt-6 pb-8">
+            <div className="h-1 w-full bg-[#FECD04]" aria-hidden="true" />
+            <div className="px-5 sm:px-8 pt-6 pb-7 sm:pb-8">
               <div className="flex justify-center">
                 <AksharLogo variant="light" className="w-[172px] h-[56px]" />
               </div>
@@ -161,7 +160,7 @@ export function SignedOutLanding({
                     role="tab"
                     aria-selected={mode === 'signin'}
                     onClick={() => switchMode('signin')}
-                    className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
+                    className={`py-2 px-2 text-xs font-semibold rounded whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
                       mode === 'signin'
                         ? 'bg-[#0A0A0A] text-[#FECD04]'
                         : 'text-[#525252] hover:text-[#0A0A0A]'
@@ -174,7 +173,7 @@ export function SignedOutLanding({
                     role="tab"
                     aria-selected={mode === 'signup'}
                     onClick={() => switchMode('signup')}
-                    className={`py-2 text-xs font-semibold rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
+                    className={`py-2 px-2 text-xs font-semibold rounded whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A0A0A] ${
                       mode === 'signup'
                         ? 'bg-[#0A0A0A] text-[#FECD04]'
                         : 'text-[#525252] hover:text-[#0A0A0A]'
@@ -195,9 +194,9 @@ export function SignedOutLanding({
                 </h2>
                 <p className="mt-1 text-sm text-[#525252] leading-relaxed">
                   {mode === 'signin'
-                    ? 'Sign in to access Akshar Group ERP & CRM.'
+                    ? 'Sign in to access Akshar Digital ERP.'
                     : mode === 'signup'
-                    ? 'Set up your account to launch your workspace.'
+                    ? 'Set up your account to access the ERP.'
                     : 'Enter your email and we will send a reset link.'}
                 </p>
               </div>
@@ -272,7 +271,7 @@ export function SignedOutLanding({
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder={mode === 'signup' ? 'Minimum 6 characters' : 'Enter your password'}
-                        className="w-full pl-3 pr-10 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
+                        className="w-full pl-3 pr-11 py-2.5 text-sm bg-white border border-[#D4D4CF] rounded-md text-[#0A0A0A] placeholder:text-[#8A8A85] focus:outline-none focus:ring-2 focus:ring-[#FECD04]/50 focus:border-[#0A0A0A]"
                       />
                       <button
                         type="button"
@@ -281,7 +280,7 @@ export function SignedOutLanding({
                           setShowPassword((prev) => !prev);
                         }}
                         aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#666666] hover:text-[#0A0A0A] rounded"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 inline-flex items-center justify-center text-[#666666] hover:text-[#0A0A0A] rounded"
                       >
                         {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
@@ -343,6 +342,32 @@ export function SignedOutLanding({
                     : 'Send reset link'}
                 </button>
 
+                {mode === 'signin' && (
+                  <p className="text-center text-xs text-[#525252]">
+                    New here?{' '}
+                    <button
+                      type="button"
+                      onClick={() => switchMode('signup')}
+                      className="font-semibold text-[#0A0A0A] underline underline-offset-2 hover:text-[#8A6D00]"
+                    >
+                      Sign up with email
+                    </button>
+                  </p>
+                )}
+
+                {mode === 'signup' && (
+                  <p className="text-center text-xs text-[#525252]">
+                    Already have an account?{' '}
+                    <button
+                      type="button"
+                      onClick={() => switchMode('signin')}
+                      className="font-semibold text-[#0A0A0A] underline underline-offset-2 hover:text-[#8A6D00]"
+                    >
+                      Sign in
+                    </button>
+                  </p>
+                )}
+
                 {mode === 'reset' && (
                   <button
                     type="button"
@@ -355,7 +380,7 @@ export function SignedOutLanding({
               </form>
 
               <p className="mt-6 pt-5 border-t border-[#ECECE8] text-center text-[11px] leading-relaxed text-[#666666]">
-                Akshar Group of Companies · ADCA · SB · SBS
+                Email &amp; password sign-in · Akshar Group · ADCA · SB · SBS
               </p>
             </div>
           </div>

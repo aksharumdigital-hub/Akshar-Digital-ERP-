@@ -31,10 +31,15 @@ service cloud.firestore {
         && request.auth.token.email.lower() == 'aksharumdigital@gmail.com';
     }
 
+    function callerMemberIdFromUser(userData) {
+      return 'memberId' in userData && userData.memberId is string
+        ? userData.memberId
+        : '';
+    }
+
     function callerMemberId() {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId is string
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId
+        ? callerMemberIdFromUser(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
         : '';
     }
 
@@ -45,28 +50,54 @@ service cloud.firestore {
         && data.permissions.crm == 'admin';
     }
 
+    function isActiveLinkedCallerMember(memberData) {
+      return 'linkedUserId' in memberData
+        && memberData.linkedUserId == request.auth.uid
+        && 'active' in memberData
+        && memberData.active == true;
+    }
+
+    function isMemberDocAdminFor(memberData, permKey) {
+      return isActiveLinkedCallerMember(memberData)
+        && 'permissions' in memberData
+        && memberData.permissions is map
+        && permKey in memberData.permissions
+        && memberData.permissions[permKey] == 'admin';
+    }
+
+    function hasTeamPermissionAdmin(memberId, permKey) {
+      return memberId != ''
+        && exists(/databases/$(database)/documents/teamMembers/$(memberId))
+        && isMemberDocAdminFor(
+          get(/databases/$(database)/documents/teamMembers/$(memberId)).data,
+          permKey
+        );
+    }
+
+    function hasAnyTeamAdmin(memberId, permKeyA, permKeyB) {
+      return memberId != ''
+        && exists(/databases/$(database)/documents/teamMembers/$(memberId))
+        && (
+          isMemberDocAdminFor(
+            get(/databases/$(database)/documents/teamMembers/$(memberId)).data,
+            permKeyA
+          )
+          || isMemberDocAdminFor(
+            get(/databases/$(database)/documents/teamMembers/$(memberId)).data,
+            permKeyB
+          )
+        );
+    }
+
     function isCrmAdmin() {
       return isPrimaryAdmin() || (
-        isVerified()
-        && callerMemberId() != ''
-        && exists(/databases/$(database)/documents/teamMembers/$(callerMemberId()))
-        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.linkedUserId == request.auth.uid
-        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.active == true
-        && hasCrmAdminPermission(get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data)
+        isVerified() && hasTeamPermissionAdmin(callerMemberId(), 'crm')
       );
     }
 
     function isWorkforceAdmin() {
       return isPrimaryAdmin() || (
-        isVerified()
-        && callerMemberId() != ''
-        && exists(/databases/$(database)/documents/teamMembers/$(callerMemberId()))
-        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.linkedUserId == request.auth.uid
-        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.active == true
-        && 'permissions' in get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data
-        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.permissions is map
-        && 'workforce' in get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.permissions
-        && get(/databases/$(database)/documents/teamMembers/$(callerMemberId())).data.permissions.workforce == 'admin'
+        isVerified() && hasTeamPermissionAdmin(callerMemberId(), 'workforce')
       );
     }
 
@@ -154,7 +185,8 @@ service cloud.firestore {
           'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
           'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
           'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
-          'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes',
+          'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags',
+          'timerStartedAtMs', 'accumulatedSeconds', 'notes',
           'ownerId', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
@@ -185,6 +217,8 @@ service cloud.firestore {
         && (!('activities' in data) || isValidLeadActivityMap(data.activities))
         && (!('activityDates' in data) || isValidLeadActivityMap(data.activityDates))
         && (!('tags' in data) || isValidLeadTags(data.tags))
+        && (!('timerStartedAtMs' in data) || data.timerStartedAtMs == null || (data.timerStartedAtMs is number && data.timerStartedAtMs > 0))
+        && (!('accumulatedSeconds' in data) || (data.accumulatedSeconds is number && data.accumulatedSeconds >= 0 && data.accumulatedSeconds <= 36000000))
         && data.notes is string && data.notes.size() <= 2000
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
@@ -770,10 +804,10 @@ service cloud.firestore {
         && data.company is string && data.company.size() >= 1 && data.company.size() <= 120
         && data.leadTitle is string && data.leadTitle.size() >= 1 && data.leadTitle.size() <= 140
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
-        && data.activityType is string && data.activityType in [
-          'call', 'whatsapp', 'email', 'instagram', 'facebook', 'meeting',
-          'pitch_deck', 'quote', 'followup', 'task', 'other'
-        ]
+        && data.activityType is string
+        && data.activityType.size() >= 1
+        && data.activityType.size() <= 48
+        && data.activityType.matches('^[a-z0-9][a-z0-9_-]*$')
         && data.status is string && data.status in ['todo', 'in_progress', 'done', 'cancelled']
         && isOptionalId(data.assignedToUid)
         && data.assignedToName is string && data.assignedToName.size() <= 100
@@ -1214,15 +1248,40 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
+    function isLeadAssignedByEmail(data) {
+      return request.auth.token.email is string
+        && request.auth.token.email != ''
+        && 'assignedToEmail' in data
+        && data.assignedToEmail is string
+        && data.assignedToEmail != ''
+        && data.assignedToEmail.lower() == request.auth.token.email.lower()
+        && (!('assignedToUid' in data) || data.assignedToUid == '' || data.assignedToUid == request.auth.uid);
+    }
+
+    function isLeadCreatedAtRepair(existingData, incomingData) {
+      return (!('createdAt' in existingData) || !(existingData.createdAt is timestamp))
+        && incomingData.createdAt == request.time;
+    }
+
     match /leads/{leadId} {
       allow get: if isVerified() && isValidId(leadId) && (
         existing().ownerId == request.auth.uid
         || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+        || isLeadAssignedByEmail(existing())
         || isCrmAdmin()
       );
       allow list: if isVerified() && (
         resource.data.ownerId == request.auth.uid
         || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
+        || (
+          request.auth.token.email is string
+          && request.auth.token.email != ''
+          && 'assignedToEmail' in resource.data
+          && resource.data.assignedToEmail is string
+          && resource.data.assignedToEmail != ''
+          && resource.data.assignedToEmail == request.auth.token.email.lower()
+          && (!('assignedToUid' in resource.data) || resource.data.assignedToUid == '' || resource.data.assignedToUid == request.auth.uid)
+        )
         || isCrmAdmin()
       );
       allow create: if isVerified()
@@ -1237,15 +1296,20 @@ service cloud.firestore {
         && (
           existing().ownerId == request.auth.uid
           || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
+          || isLeadAssignedByEmail(existing())
           || isCrmAdmin()
         )
         && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
+        && (
+          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
+          || isLeadCreatedAtRepair(existing(), incoming())
+        )
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'probability', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['activities', 'activityDates', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['tags', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['timerStartedAtMs', 'accumulatedSeconds', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['recordType', 'convertedAt', 'stage', 'probability', 'updatedAt'])
           || (
             incoming().diff(existing()).addedKeys().hasOnly([
@@ -1254,7 +1318,8 @@ service cloud.firestore {
               'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
               'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
               'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
-              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes', 'updatedAt'
+              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags',
+              'timerStartedAtMs', 'accumulatedSeconds', 'notes', 'updatedAt'
             ])
             && incoming().diff(existing()).changedKeys().hasOnly([
               'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
@@ -1262,7 +1327,29 @@ service cloud.firestore {
               'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
               'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
               'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
-              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags', 'notes', 'updatedAt'
+              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags',
+              'timerStartedAtMs', 'accumulatedSeconds', 'notes', 'updatedAt'
+            ])
+          )
+          || (
+            isLeadCreatedAtRepair(existing(), incoming())
+            && incoming().diff(existing()).addedKeys().hasOnly([
+              'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
+              'expectedRevenue', 'probability', 'stage', 'source', 'serviceType',
+              'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
+              'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
+              'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
+              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags',
+              'timerStartedAtMs', 'accumulatedSeconds', 'notes', 'createdAt', 'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'title', 'company', 'contactName', 'contactEmail', 'contactPhone',
+              'expectedRevenue', 'probability', 'stage', 'source', 'serviceType',
+              'expectedCloseDate', 'businessUnit', 'recordType', 'leadCode',
+              'dateCreated', 'leadOwner', 'assignedToUid', 'assignedToEmail',
+              'secondaryPhone', 'website', 'socialIg', 'socialFb', 'socialGmb',
+              'socialLn', 'convertedAt', 'activities', 'activityDates', 'tags',
+              'timerStartedAtMs', 'accumulatedSeconds', 'notes', 'createdAt', 'updatedAt'
             ])
           )
         );
@@ -1306,18 +1393,64 @@ service cloud.firestore {
       );
     }
 
+    function isTaskOwner(data) {
+      return 'ownerId' in data
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid;
+    }
+
+    function isTaskAssignedByEmail(data) {
+      return request.auth.token.email is string
+        && request.auth.token.email != ''
+        && 'assignedToEmail' in data
+        && data.assignedToEmail is string
+        && data.assignedToEmail != ''
+        && data.assignedToEmail.lower() == request.auth.token.email.lower()
+        && (
+          !('assignedToUid' in data)
+          || data.assignedToUid == null
+          || data.assignedToUid == ''
+          || data.assignedToUid == request.auth.uid
+        );
+    }
+
+    function isTaskCreatedAtRepair(existingData, incomingData) {
+      return (!('createdAt' in existingData) || !(existingData.createdAt is timestamp))
+        && incomingData.createdAt == request.time;
+    }
+
+    function isTaskOwnerRepair(existingData, incomingData) {
+      return (!('ownerId' in existingData) || !(existingData.ownerId is string) || existingData.ownerId == '')
+        && isValidId(incomingData.ownerId)
+        && incomingData.ownerId == request.auth.uid;
+    }
+
+    function isTaskAdmin() {
+      return isPrimaryAdmin() || (
+        isVerified() && hasTeamPermissionAdmin(callerMemberId(), 'tasks')
+      );
+    }
+
+    function isCrmOrTaskAdmin() {
+      return isPrimaryAdmin() || (
+        isVerified() && hasAnyTeamAdmin(callerMemberId(), 'crm', 'tasks')
+      );
+    }
+
     match /tasks/{taskId} {
       allow get: if isVerified() && isValidId(taskId) && (
-        existing().ownerId == request.auth.uid
+        isTaskOwner(existing())
         || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
         || ('checkedInByUid' in existing() && existing().checkedInByUid == request.auth.uid)
-        || isCrmAdmin()
+        || isTaskAssignedByEmail(existing())
+        || isCrmOrTaskAdmin()
       );
       allow list: if isVerified() && (
-        resource.data.ownerId == request.auth.uid
+        isTaskOwner(resource.data)
         || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
         || ('checkedInByUid' in resource.data && resource.data.checkedInByUid == request.auth.uid)
-        || isCrmAdmin()
+        || isTaskAssignedByEmail(resource.data)
+        || isCrmOrTaskAdmin()
       );
       allow create: if isVerified()
         && isValidId(taskId)
@@ -1329,13 +1462,20 @@ service cloud.firestore {
         && isValidId(taskId)
         && isValidTaskCore(incoming())
         && (
-          existing().ownerId == request.auth.uid
+          isTaskOwner(existing())
           || ('assignedToUid' in existing() && existing().assignedToUid == request.auth.uid)
           || ('checkedInByUid' in existing() && existing().checkedInByUid == request.auth.uid)
-          || isCrmAdmin()
+          || isTaskAssignedByEmail(existing())
+          || isCrmOrTaskAdmin()
         )
-        && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
+        && (
+          ('ownerId' in existing() && existing().ownerId is string && existing().ownerId != '' && incoming().ownerId == existing().ownerId)
+          || isTaskOwnerRepair(existing(), incoming())
+        )
+        && (
+          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
+          || isTaskCreatedAtRepair(existing(), incoming())
+        )
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recurrenceNextSpawned', 'updatedAt'])
@@ -1343,21 +1483,92 @@ service cloud.firestore {
             'status', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
             'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime', 'updatedAt'
           ])
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'description', 'dueDate', 'priority', 'status',
-            'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
-            'assignedToUid', 'assignedToName', 'assignedToEmail',
-            'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
-            'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
-            'category', 'businessUnit', 'functionalTeam',
-            'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
-            'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
-            'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
-            'recurrenceNextSpawned', 'updatedAt'
-          ])
+          || (
+            isValidTask(incoming())
+            && incoming().diff(existing()).addedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'priority', 'status',
+              'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
+              'assignedToUid', 'assignedToName', 'assignedToEmail',
+              'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+              'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+              'category', 'businessUnit', 'functionalTeam',
+              'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+              'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+              'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+              'recurrenceNextSpawned', 'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'priority', 'status',
+              'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
+              'assignedToUid', 'assignedToName', 'assignedToEmail',
+              'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+              'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+              'category', 'businessUnit', 'functionalTeam',
+              'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+              'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+              'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+              'recurrenceNextSpawned', 'updatedAt'
+            ])
+          )
+          || (
+            isValidTask(incoming())
+            && isTaskCreatedAtRepair(existing(), incoming())
+            && incoming().diff(existing()).addedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'priority', 'status',
+              'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
+              'assignedToUid', 'assignedToName', 'assignedToEmail',
+              'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+              'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+              'category', 'businessUnit', 'functionalTeam',
+              'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+              'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+              'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+              'recurrenceNextSpawned', 'createdAt', 'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'priority', 'status',
+              'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
+              'assignedToUid', 'assignedToName', 'assignedToEmail',
+              'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+              'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+              'category', 'businessUnit', 'functionalTeam',
+              'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+              'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+              'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+              'recurrenceNextSpawned', 'createdAt', 'updatedAt'
+            ])
+          )
+          || (
+            isValidTask(incoming())
+            && isTaskOwnerRepair(existing(), incoming())
+            && incoming().diff(existing()).addedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'priority', 'status',
+              'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
+              'assignedToUid', 'assignedToName', 'assignedToEmail',
+              'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+              'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+              'category', 'businessUnit', 'functionalTeam',
+              'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+              'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+              'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+              'recurrenceNextSpawned', 'ownerId', 'createdAt', 'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'priority', 'status',
+              'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
+              'assignedToUid', 'assignedToName', 'assignedToEmail',
+              'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+              'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+              'category', 'businessUnit', 'functionalTeam',
+              'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+              'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+              'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+              'recurrenceNextSpawned', 'ownerId', 'createdAt', 'updatedAt'
+            ])
+          )
         );
       allow delete: if isVerified() && isValidId(taskId) && (
-        existing().ownerId == request.auth.uid || isCrmAdmin()
+        isTaskOwner(existing()) || isCrmOrTaskAdmin()
       );
     }
 
@@ -2321,9 +2532,11 @@ service cloud.firestore {
 
     function isValidWorkspaceSettingId(settingId) {
       return settingId in [
-        'crm_rules', 'crm_lost_reasons', 'hr_skills', 'hr_onboarding',
+        'crm_rules', 'crm_lost_reasons', 'crm_activity_config', 'hr_skills', 'hr_onboarding',
         'project_rates', 'sales_templates', 'sales_pdf_terms',
-        'social_posts', 'social_accounts'
+        'social_posts', 'social_accounts',
+        'erp_creative_proofs', 'erp_contracts', 'erp_retainers',
+        'erp_audit_log', 'erp_integrations'
       ];
     }
 

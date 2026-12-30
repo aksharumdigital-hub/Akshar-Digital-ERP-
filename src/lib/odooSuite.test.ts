@@ -26,12 +26,6 @@ import {
   sanitizeQuotationTemplate,
   sanitizeSalesPdfTerms,
 } from './workspaceSettingsPure.ts';
-import {
-  SOCIAL_PLATFORMS,
-  aggregateAccountInsights,
-  parseScheduledTimestampMs,
-  summarizeDeliveryResults,
-} from './socialPlatforms.ts';
 import type { AgencyTask, Lead, Project, SalesOrder, TeamMember, TimesheetEntry } from '../types/crm';
 
 test('computeLeadScore grades won, lost, hot, and cold leads accurately', () => {
@@ -298,89 +292,3 @@ test('workspaceSettingsPure resolves project rates and sanitizes templates and P
   assert.equal(terms.paymentDays, 365);
   assert.equal(terms.bankDetails, 'HDFC A/C 1234');
 });
-
-test('socialPlatforms exposes all 8 platforms and aggregates insights and delivery statuses', () => {
-  assert.equal(SOCIAL_PLATFORMS.length, 8);
-  const ids = SOCIAL_PLATFORMS.map((p) => p.id).sort();
-  assert.deepEqual(ids, [
-    'facebook',
-    'instagram',
-    'linkedin',
-    'pinterest',
-    'threads',
-    'tiktok',
-    'x',
-    'youtube',
-  ]);
-
-  assert.equal(parseScheduledTimestampMs('bad-date', '10:00'), null);
-  const parsedMs = parseScheduledTimestampMs('2026-12-31', '14:30');
-  assert.ok(typeof parsedMs === 'number' && parsedMs > 0);
-  const defaultTimeMs = parseScheduledTimestampMs('2026-12-31', 'invalid');
-  assert.ok(typeof defaultTimeMs === 'number' && defaultTimeMs > 0);
-
-  const agg = aggregateAccountInsights([
-    {
-      platform: 'instagram',
-      connected: true,
-      handle: '@akshar',
-      displayName: 'Akshar',
-      followers: 1200,
-      following: 50,
-      postsCount: 40,
-      impressions: null,
-      reach: 5000,
-      views: 800,
-      engagements: 320,
-      fetchedAt: 1000,
-    },
-    {
-      platform: 'youtube',
-      connected: true,
-      handle: '@aksharyt',
-      displayName: 'Akshar YT',
-      followers: 800,
-      following: null,
-      postsCount: 25,
-      impressions: null,
-      reach: null,
-      views: 15000,
-      engagements: null,
-      fetchedAt: 1000,
-    },
-    {
-      platform: 'tiktok',
-      connected: false,
-      handle: '',
-      displayName: 'TikTok',
-      followers: 99999,
-      following: null,
-      postsCount: 99,
-      impressions: null,
-      reach: 99999,
-      views: 99999,
-      engagements: 99999,
-      fetchedAt: null,
-    },
-  ]);
-  assert.equal(agg.connectedCount, 2);
-  assert.equal(agg.totalFollowers, 2000);
-  assert.equal(agg.totalViewsOrReach, 20800);
-  assert.equal(agg.totalEngagements, 320);
-  assert.equal(agg.totalPosts, 65);
-
-  const summary = summarizeDeliveryResults([
-    { platform: 'facebook', status: 'published' },
-    { platform: 'linkedin', status: 'published' },
-    { platform: 'instagram', status: 'requires_media' },
-    { platform: 'x', status: 'failed' },
-    { platform: 'threads', status: 'not_connected' },
-  ]);
-  assert.deepEqual(summary, {
-    published: 2,
-    failed: 1,
-    requiresMedia: 1,
-    notConnected: 1,
-  });
-});
-

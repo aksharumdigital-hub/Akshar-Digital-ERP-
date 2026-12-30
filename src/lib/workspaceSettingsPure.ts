@@ -3,13 +3,19 @@ import type { CurrencyCode, OrderLineItem } from '../types/crm';
 export type WorkspaceSettingKey =
   | 'crm_rules'
   | 'crm_lost_reasons'
+  | 'crm_activity_config'
   | 'hr_skills'
   | 'hr_onboarding'
   | 'project_rates'
   | 'sales_templates'
   | 'sales_pdf_terms'
   | 'social_posts'
-  | 'social_accounts';
+  | 'social_accounts'
+  | 'erp_creative_proofs'
+  | 'erp_contracts'
+  | 'erp_retainers'
+  | 'erp_audit_log'
+  | 'erp_integrations';
 
 export interface ProjectRatesConfig {
   defaultRate: number;

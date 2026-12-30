@@ -47,6 +47,8 @@
             "required": ["id", "label", "color"]
           }
         },
+        "timerStartedAtMs": { "type": ["number", "null"], "description": "Epoch ms when the active timer on this lead/opportunity started, or null when stopped." },
+        "accumulatedSeconds": { "type": "number", "minimum": 0, "maximum": 36000000, "description": "Total accumulated tracked seconds on this lead/opportunity." },
         "notes": { "type": "string", "maxLength": 2000 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "object", "format": "timestamp" },
@@ -817,7 +819,7 @@
     },
     "/workspaceSettings/{settingId}": {
       "schema": { "$ref": "#/entities/WorkspaceSetting" },
-      "description": "Allowlisted shared workspace settings (CRM rules/lost reasons, HR skills/onboarding, project hourly rates, sales quote templates & PDF terms, social posts/accounts)."
+      "description": "Allowlisted shared workspace settings (CRM rules, lost reasons, configurable activity titles & types, HR skills/onboarding, project hourly rates, sales quote templates & PDF terms, social posts/accounts)."
     }
   },
   "relationships": {

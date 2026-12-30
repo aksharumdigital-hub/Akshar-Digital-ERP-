@@ -96,8 +96,8 @@ export function CrmHistoryTimeline({
   return (
     <div className="space-y-4">
       {showFilterBar && (
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md">
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md overflow-x-auto max-w-full no-scrollbar">
             {(
               [
                 ['all', 'All'],
@@ -110,7 +110,7 @@ export function CrmHistoryTimeline({
                 key={id}
                 type="button"
                 onClick={() => setEntityFilter(id)}
-                className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                className={`px-3 py-1 text-xs font-semibold rounded whitespace-nowrap shrink-0 transition-colors ${
                   entityFilter === id
                     ? 'bg-[#0A0A0A] text-white'
                     : 'text-[#525866] hover:text-[#0A0A0A]'
@@ -120,7 +120,7 @@ export function CrmHistoryTimeline({
               </button>
             ))}
           </div>
-          <div className="relative flex-1 min-w-[200px] max-w-xs">
+          <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-xs">
             <Search className="w-4 h-4 text-[#687080] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="search"
@@ -130,7 +130,7 @@ export function CrmHistoryTimeline({
               className="w-full pl-9 pr-3 py-1.5 text-sm border border-[#D0D5DD] rounded-md"
             />
           </div>
-          <span className="ml-auto font-mono text-xs text-[#687080] tabular-nums">
+          <span className="sm:ml-auto font-mono text-xs text-[#687080] tabular-nums whitespace-nowrap">
             {filtered.length} event{filtered.length === 1 ? '' : 's'}
           </span>
         </div>

@@ -8,15 +8,15 @@ interface LoadingScreenProps {
 }
 
 const BOOT_PHASES = [
-  'Initializing Akshar Group workspace',
-  'Synchronizing CRM, Field & Service modules',
+  'Initializing Akshar Digital ERP',
+  'Loading CRM, projects & finance',
   'Preparing your workspace',
   'Almost ready',
 ];
 
 export function LoadingScreen({
   message,
-  subtitle = 'Akshar Group of Companies · Unified Operations Suite',
+  subtitle = 'Akshar Group of Companies · Agency ERP',
   progress,
 }: LoadingScreenProps) {
   const [phaseIdx, setPhaseIdx] = useState(0);
@@ -60,7 +60,7 @@ export function LoadingScreen({
         {/* Wordmark & phase message */}
         <div className="space-y-2">
           <h1 className="font-display text-xl font-semibold tracking-tight text-white">
-            Akshar Group Command
+            Akshar Digital ERP
           </h1>
           <p className="text-xs text-[#A3A3A3] tracking-wide">{subtitle}</p>
         </div>

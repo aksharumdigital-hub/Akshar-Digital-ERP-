@@ -10,6 +10,8 @@ import {
   buildErpAssistantContext,
   buildInvoiceDocumentText,
   buildLeadRepairFields,
+  isFirestoreTimestampLike,
+  prepareLeadRepairSetDocPayload,
   buildLeadsCsv,
   buildMimeEmail,
   buildSafeMailtoUrl,
@@ -3302,6 +3304,54 @@ test('buildLeadRepairFields fixes only broken legacy fields and leaves valid lea
   assert.deepEqual(repair.activities, { data_gathering: 'done' });
   assert.equal(repair.probability, 30);
   assert.equal('company' in repair, false);
+});
+
+test('prepareLeadRepairSetDocPayload preserves valid timestamps, repairs missing/invalid createdAt, and strips extra keys', () => {
+  const sentinel = { __serverTimestamp: true };
+  const validTs = { toMillis: () => 1700000000000 };
+
+  assert.equal(isFirestoreTimestampLike(validTs), true);
+  assert.equal(isFirestoreTimestampLike('2026-01-01'), false);
+  assert.equal(isFirestoreTimestampLike(null), false);
+
+  assert.equal(prepareLeadRepairSetDocPayload({ ownerId: '' }, { stage: 'qualified' }, sentinel), null);
+  assert.equal(prepareLeadRepairSetDocPayload({ ownerId: 'bad uid!' }, { stage: 'qualified' }, sentinel), null);
+
+  const preserved = prepareLeadRepairSetDocPayload(
+    {
+      ownerId: 'owner_1',
+      createdAt: validTs,
+      company: 'Acme',
+      contactName: 'Riya',
+      legacyShadowField: 'drop-me',
+      assignedToEmail: '  AksharGandhi.ADCA@Gmail.com ',
+    },
+    { stage: 'proposal', probability: 60 },
+    sentinel
+  );
+  assert.ok(preserved);
+  assert.equal(preserved.ownerId, 'owner_1');
+  assert.equal(preserved.createdAt, validTs);
+  assert.equal(preserved.updatedAt, sentinel);
+  assert.equal(preserved.stage, 'proposal');
+  assert.equal(preserved.probability, 60);
+  assert.equal(preserved.assignedToEmail, 'akshargandhi.adca@gmail.com');
+  assert.equal('legacyShadowField' in preserved, false);
+
+  const repairedBadTs = prepareLeadRepairSetDocPayload(
+    {
+      ownerId: 'owner_1',
+      createdAt: '2025-12-01T00:00:00Z',
+      company: '',
+      contactName: null,
+    },
+    { stage: 'qualified' },
+    sentinel
+  );
+  assert.ok(repairedBadTs);
+  assert.equal(repairedBadTs.createdAt, sentinel);
+  assert.equal(repairedBadTs.company, 'Unnamed Business');
+  assert.equal(repairedBadTs.contactName, 'Unnamed Business');
 });
 
 test('leadInputSchema trims and lowercases emails/IDs and formatUserFacingFirestoreError unwraps JSON errors', () => {

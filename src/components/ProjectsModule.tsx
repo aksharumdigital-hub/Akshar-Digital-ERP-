@@ -1,994 +1,718 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  Calendar,
-  Clock,
-  Kanban,
-  List,
-  Pencil,
+  ArrowRight,
+  CheckCircle2,
+  ExternalLink,
   Plus,
   RotateCcw,
-  Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
-import {
-  AGENCY_SERVICES,
-  BUSINESS_UNITS,
-  calculateProjectStats,
-  collectUniqueSortedOptions,
-  DUE_DATE_BUCKET_OPTIONS,
-  formatCurrency,
-  formatHoursCompact,
-  FUNCTIONAL_TEAMS,
-  getFunctionalTeamMeta,
-  matchesDueDateBucket,
-  PROJECT_SORT_OPTIONS,
-  PROJECT_STATUSES,
-  sortProjects,
-  type DueDateBucketFilter,
-  type ProjectSortField,
-  type SortDirection,
-} from '../lib/domain';
-import { projectInputSchema } from '../lib/validation';
+import { formatCurrency, getSafeHttpUrl } from '../lib/domain';
+import type { CreativeProof, ProofVersion } from '../lib/erpCore';
 import type {
+  AgencyTask,
+  ApprovalCategory,
+  ApprovalItem,
+  ApprovalStatus,
   BusinessUnit,
   Client,
-  FunctionalTeam,
-  PermissionLevel,
   Project,
   ProjectStatus,
 } from '../types/crm';
-import type { AssignableUserOption } from './CrmModule';
 
 interface ProjectsModuleProps {
   projects: Project[];
+  tasks?: AgencyTask[];
   clients: Client[];
-  assignableUsers: AssignableUserOption[];
-  currentUserUid: string;
+  proofs: CreativeProof[];
+  approvals: ApprovalItem[];
+  defaultUnit: BusinessUnit;
   currentUserName: string;
-  selectedUnit: 'ALL' | BusinessUnit;
-  accessLevel: PermissionLevel;
-  onCreateProject: (
-    data: Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
-  ) => Promise<void>;
-  onUpdateProject: (
-    projectId: string,
-    data: Partial<Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
-  ) => Promise<void>;
-  onUpdateStatus: (projectId: string, status: ProjectStatus) => Promise<void>;
+  canEdit: boolean;
+  onOpenProjectTasks?: (projectId: string) => void;
+  onCreateProject: (data: Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onUpdateProject: (id: string, data: Partial<Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>) => Promise<void>;
   onDeleteProject: (project: Project) => void;
+  onSaveProofs: (next: CreativeProof[]) => Promise<void>;
+  onApproveProof: (proof: CreativeProof) => Promise<void>;
+  onRequestProofRevision: (proof: CreativeProof, feedback: string) => Promise<void>;
+  onCreateApproval: (data: Omit<ApprovalItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onUpdateApprovalStatus: (item: ApprovalItem, status: ApprovalStatus) => Promise<void>;
+  onDeleteApproval: (item: ApprovalItem) => void;
 }
-
-const STATUS_BADGE: Record<ProjectStatus, string> = {
-  planning: 'bg-[#F2F2EE] text-[#525866]',
-  in_progress: 'bg-[#E0F2FE] text-[#0369A1]',
-  review: 'bg-[#FFF8D6] text-[#8A6D00]',
-  completed: 'bg-[#DCFCE7] text-[#15803D]',
-  on_hold: 'bg-[#FEE2E2] text-[#DC2626]',
-};
 
 export function ProjectsModule({
   projects,
+  tasks = [],
   clients,
-  assignableUsers,
-  currentUserUid,
+  proofs,
+  approvals,
+  defaultUnit,
   currentUserName,
-  selectedUnit,
-  accessLevel,
+  canEdit,
+  onOpenProjectTasks,
   onCreateProject,
   onUpdateProject,
-  onUpdateStatus,
   onDeleteProject,
+  onSaveProofs,
+  onApproveProof,
+  onRequestProofRevision,
+  onCreateApproval,
+  onUpdateApprovalStatus,
+  onDeleteApproval,
 }: ProjectsModuleProps) {
-  const canEdit = accessLevel === 'edit' || accessLevel === 'admin';
-  const canAdmin = accessLevel === 'admin';
+  const [subTab, setSubTab] = useState<'projects' | 'proofing' | 'approvals'>('projects');
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const [viewMode, setViewMode] = useState<'board' | 'list'>('board');
-  const [search, setSearch] = useState('');
-  const [teamFilter, setTeamFilter] = useState<'all' | FunctionalTeam>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
-  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
-  const [clientFilter, setClientFilter] = useState<string>('all');
-  const [serviceFilter, setServiceFilter] = useState<string>('all');
-  const [dueFilter, setDueFilter] = useState<DueDateBucketFilter>('all');
-  const [sortBy, setSortBy] = useState<ProjectSortField>('dueDate');
-  const [sortDir, setSortDir] = useState<SortDirection>('asc');
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<Project | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [projModal, setProjModal] = useState(false);
+  const [proofModal, setProofModal] = useState(false);
+  const [versionModalProof, setVersionModalProof] = useState<CreativeProof | null>(null);
+  const [approvalModal, setApprovalModal] = useState(false);
 
-  const [form, setForm] = useState({
+  const taskCountsByProject = useMemo(() => {
+    const counts = new Map<string, { total: number; open: number }>();
+    for (const t of tasks) {
+      if (!t.linkedProjectId) continue;
+      const cur = counts.get(t.linkedProjectId) ?? { total: 0, open: 0 };
+      cur.total += 1;
+      if (t.status !== 'done') cur.open += 1;
+      counts.set(t.linkedProjectId, cur);
+    }
+    return counts;
+  }, [tasks]);
+
+  const [pForm, setPForm] = useState({
     name: '',
     clientName: '',
-    clientId: '',
-    serviceType: AGENCY_SERVICES[0],
-    status: 'planning' as ProjectStatus,
-    assignedToUid: currentUserUid,
+    serviceType: 'Campaign Production',
     assigneeName: currentUserName,
-    dueDate: todayIso,
-    budget: '0',
-    hoursBudgeted: '20',
-    hoursLogged: '0',
-    progress: '0',
-    businessUnit: (selectedUnit === 'ALL' ? 'ADCA' : selectedUnit) as BusinessUnit,
-    functionalTeam: 'design' as FunctionalTeam,
+    dueDate: '',
+    budget: 80000,
+    hoursBudgeted: 40,
+    businessUnit: defaultUnit,
     notes: '',
   });
 
-  const unitProjects = useMemo(
-    () => projects.filter((p) => selectedUnit === 'ALL' || (p.businessUnit ?? 'ADCA') === selectedUnit),
-    [projects, selectedUnit]
-  );
+  const [prForm, setPrForm] = useState({
+    title: '',
+    projectId: '',
+    clientName: '',
+    assetType: 'design' as CreativeProof['assetType'],
+    maxRevisions: 3,
+    assetUrl: '',
+    dueDate: '',
+    notes: '',
+  });
 
-  const assigneeOptions = useMemo(
-    () => collectUniqueSortedOptions(unitProjects.map((p) => p.assigneeName)),
-    [unitProjects]
-  );
+  const [vForm, setVForm] = useState({ assetUrl: '', notes: '' });
 
-  const clientOptions = useMemo(
-    () => collectUniqueSortedOptions(unitProjects.map((p) => p.clientName)),
-    [unitProjects]
-  );
+  const [aForm, setAForm] = useState({
+    title: '',
+    category: 'creative' as ApprovalCategory,
+    approverName: '',
+    amount: 0,
+    dueDate: '',
+    notes: '',
+  });
 
-  const serviceOptions = useMemo(
-    () => collectUniqueSortedOptions(unitProjects.map((p) => p.serviceType)),
-    [unitProjects]
-  );
-
-  const filteredProjects = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const matched = unitProjects.filter((p) => {
-      if (teamFilter !== 'all' && p.functionalTeam !== teamFilter) return false;
-      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
-      if (
-        assigneeFilter !== 'all' &&
-        (p.assigneeName || '').trim().toLowerCase() !== assigneeFilter.toLowerCase()
-      ) {
-        return false;
-      }
-      if (
-        clientFilter !== 'all' &&
-        (p.clientName || '').trim().toLowerCase() !== clientFilter.toLowerCase()
-      ) {
-        return false;
-      }
-      if (
-        serviceFilter !== 'all' &&
-        (p.serviceType || '').trim().toLowerCase() !== serviceFilter.toLowerCase()
-      ) {
-        return false;
-      }
-      if (!matchesDueDateBucket(p.dueDate, dueFilter, todayIso, p.status === 'completed')) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.clientName.toLowerCase().includes(q) ||
-        p.assigneeName.toLowerCase().includes(q) ||
-        p.serviceType.toLowerCase().includes(q)
-      );
-    });
-    return sortProjects(matched, sortBy, sortDir);
-  }, [
-    unitProjects,
-    teamFilter,
-    statusFilter,
-    assigneeFilter,
-    clientFilter,
-    serviceFilter,
-    dueFilter,
-    todayIso,
-    search,
-    sortBy,
-    sortDir,
-  ]);
-
-  const hasActiveFilterOrSort =
-    search.trim() !== '' ||
-    teamFilter !== 'all' ||
-    statusFilter !== 'all' ||
-    assigneeFilter !== 'all' ||
-    clientFilter !== 'all' ||
-    serviceFilter !== 'all' ||
-    dueFilter !== 'all' ||
-    sortBy !== 'dueDate' ||
-    sortDir !== 'asc';
-
-  const resetFilters = () => {
-    setSearch('');
-    setTeamFilter('all');
-    setStatusFilter('all');
-    setAssigneeFilter('all');
-    setClientFilter('all');
-    setServiceFilter('all');
-    setDueFilter('all');
-    setSortBy('dueDate');
-    setSortDir('asc');
-  };
-
-  const visibleBoardColumns = useMemo(
-    () =>
-      statusFilter === 'all'
-        ? PROJECT_STATUSES
-        : PROJECT_STATUSES.filter((col) => col.id === statusFilter),
-    [statusFilter]
-  );
-
-  const stats = useMemo(() => calculateProjectStats(filteredProjects), [filteredProjects]);
-
-  const openCreate = () => {
-    setEditing(null);
-    setFormError(null);
-    setForm({
-      name: '',
-      clientName: clients[0]?.name || '',
-      clientId: clients[0]?.id || '',
-      serviceType: AGENCY_SERVICES[0],
+  const handleCreateProj = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pForm.name.trim() || !pForm.clientName.trim()) return;
+    const client = clients.find((c) => c.name === pForm.clientName);
+    await onCreateProject({
+      name: pForm.name.trim(),
+      clientName: pForm.clientName.trim(),
+      clientId: client?.id || '',
+      orderId: '',
+      serviceType: pForm.serviceType.trim() || 'Creative Campaign',
       status: 'planning',
-      assignedToUid: currentUserUid,
+      assigneeName: pForm.assigneeName.trim(),
+      dueDate: pForm.dueDate,
+      budget: Math.max(0, Number(pForm.budget) || 0),
+      hoursBudgeted: Math.max(0, Number(pForm.hoursBudgeted) || 0),
+      hoursLogged: 0,
+      progress: 0,
+      businessUnit: pForm.businessUnit,
+      notes: pForm.notes.trim(),
+    });
+    setProjModal(false);
+    setPForm({
+      name: '',
+      clientName: '',
+      serviceType: 'Campaign Production',
       assigneeName: currentUserName,
-      dueDate: new Date().toISOString().slice(0, 10),
-      budget: '0',
-      hoursBudgeted: '20',
-      hoursLogged: '0',
-      progress: '0',
-      businessUnit: selectedUnit === 'ALL' ? 'ADCA' : selectedUnit,
-      functionalTeam: 'design',
+      dueDate: '',
+      budget: 80000,
+      hoursBudgeted: 40,
+      businessUnit: defaultUnit,
       notes: '',
     });
-    setModalOpen(true);
   };
 
-  const openEdit = (p: Project) => {
-    setEditing(p);
-    setFormError(null);
-    setForm({
-      name: p.name,
-      clientName: p.clientName,
-      clientId: p.clientId || '',
-      serviceType: p.serviceType || AGENCY_SERVICES[0],
-      status: p.status,
-      assignedToUid: p.assignedToUid || '',
-      assigneeName: p.assigneeName || '',
-      dueDate: p.dueDate || '',
-      budget: String(p.budget ?? 0),
-      hoursBudgeted: String(p.hoursBudgeted ?? 0),
-      hoursLogged: String(p.hoursLogged ?? 0),
-      progress: String(p.progress ?? 0),
-      businessUnit: p.businessUnit ?? 'ADCA',
-      functionalTeam: p.functionalTeam ?? 'design',
-      notes: p.notes || '',
-    });
-    setModalOpen(true);
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
+  const handleCreateProofSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setFormError(null);
-
-    const parsed = projectInputSchema.safeParse({
-      name: form.name,
-      clientName: form.clientName,
-      clientId: form.clientId,
-      orderId: editing?.orderId || '',
-      serviceType: form.serviceType,
-      status: form.status,
-      assigneeName: form.assigneeName,
-      assignedToUid: form.assignedToUid,
-      dueDate: form.dueDate,
-      budget: Number(form.budget) || 0,
-      hoursBudgeted: Number(form.hoursBudgeted) || 0,
-      hoursLogged: Number(form.hoursLogged) || 0,
-      progress: Math.min(100, Math.max(0, Number(form.progress) || 0)),
-      businessUnit: form.businessUnit,
-      functionalTeam: form.functionalTeam,
-      notes: form.notes,
+    if (!prForm.title.trim()) return;
+    const proj = projects.find((p) => p.id === prForm.projectId);
+    const today = new Date().toISOString().slice(0, 10);
+    const next: CreativeProof = {
+      id: `proof_${Date.now()}`,
+      title: prForm.title.trim(),
+      projectId: proj?.id || '',
+      projectName: proj?.name || '',
+      clientName: prForm.clientName.trim() || proj?.clientName || 'Internal',
+      assetType: prForm.assetType,
+      status: 'in_review',
+      maxRevisions: Math.max(1, Math.min(20, Number(prForm.maxRevisions) || 3)),
+      revisionsUsed: 0,
+      currentVersion: 1,
+      versions: [
+        {
+          versionNumber: 1,
+          label: 'v1',
+          assetUrl: prForm.assetUrl.trim(),
+          submittedBy: currentUserName,
+          submittedAt: today,
+          notes: prForm.notes.trim(),
+        },
+      ],
+      clientFeedback: '',
+      dueDate: prForm.dueDate,
+      updatedAt: today,
+    };
+    await onSaveProofs([next, ...proofs]);
+    setProofModal(false);
+    setPrForm({
+      title: '',
+      projectId: '',
+      clientName: '',
+      assetType: 'design',
+      maxRevisions: 3,
+      assetUrl: '',
+      dueDate: '',
+      notes: '',
     });
-
-    if (!parsed.success) {
-      setFormError(parsed.error.issues[0]?.message || 'Check project details.');
-      return;
-    }
-
-    setSaving(true);
-    try {
-      if (editing) {
-        await onUpdateProject(editing.id, parsed.data);
-      } else {
-        await onCreateProject(parsed.data);
-      }
-      setModalOpen(false);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to save project.');
-    } finally {
-      setSaving(false);
-    }
   };
 
-  const canModifyProject = (p: Project) =>
-    canEdit && (p.ownerId === currentUserUid || p.assignedToUid === currentUserUid);
+  const handleAddVersionSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!versionModalProof) return;
+    const nextVer = versionModalProof.currentVersion + 1;
+    const today = new Date().toISOString().slice(0, 10);
+    const newVersion: ProofVersion = {
+      versionNumber: nextVer,
+      label: `v${nextVer}`,
+      assetUrl: vForm.assetUrl.trim(),
+      submittedBy: currentUserName,
+      submittedAt: today,
+      notes: vForm.notes.trim(),
+    };
+    const updatedList = proofs.map((p) =>
+      p.id === versionModalProof.id
+        ? {
+            ...p,
+            currentVersion: nextVer,
+            status: 'in_review' as const,
+            versions: [...p.versions, newVersion],
+            updatedAt: today,
+          }
+        : p
+    );
+    await onSaveProofs(updatedList);
+    setVersionModalProof(null);
+    setVForm({ assetUrl: '', notes: '' });
+  };
+
+  const handleCreateApprovalSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!aForm.title.trim()) return;
+    await onCreateApproval({
+      title: aForm.title.trim(),
+      businessUnit: defaultUnit,
+      category: aForm.category,
+      requestedBy: currentUserName,
+      approverName: aForm.approverName.trim() || 'Creative Director',
+      amount: Math.max(0, Number(aForm.amount) || 0),
+      currency: 'INR',
+      dueDate: aForm.dueDate,
+      status: 'pending',
+      notes: aForm.notes.trim(),
+    });
+    setApprovalModal(false);
+    setAForm({ title: '', category: 'creative', approverName: '', amount: 0, dueDate: '', notes: '' });
+  };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#0A0A0A]">
-            Project Management
-          </h1>
-          <p className="mt-1 text-sm text-[#687080]">
-            Track creative campaigns, production deliverables, budgets, hours logged, and team ownership.
+          <h1 className="text-2xl font-semibold tracking-tight text-[#0A0A0A]">Projects</h1>
+          <p className="mt-1 text-sm text-[#525252]">
+            Manage campaign briefs, milestone budgets, versioned asset proofing, and approval queues.
           </p>
         </div>
-        <div className="flex items-center gap-2 self-start md:self-auto">
-          <div className="inline-flex bg-[#F2F2EE] p-1 rounded-md">
+        <div className="flex flex-wrap items-center gap-2">
+          {subTab === 'projects' && canEdit && (
             <button
               type="button"
-              onClick={() => setViewMode('board')}
-              aria-label="Board view"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded transition-colors ${
-                viewMode === 'board' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866]'
-              }`}
+              onClick={() => setProjModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FECD04] hover:bg-[#E5B800] text-[#0A0A0A] rounded-md"
             >
-              <Kanban className="w-3.5 h-3.5" />
-              Board
+              <Plus className="w-3.5 h-3.5" /> New Project
             </button>
+          )}
+          {subTab === 'proofing' && canEdit && (
             <button
               type="button"
-              onClick={() => setViewMode('list')}
-              aria-label="List view"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded transition-colors ${
-                viewMode === 'list' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866]'
-              }`}
+              onClick={() => setProofModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FECD04] hover:bg-[#E5B800] text-[#0A0A0A] rounded-md"
             >
-              <List className="w-3.5 h-3.5" />
-              List
+              <Plus className="w-3.5 h-3.5" /> New Proof
             </button>
-          </div>
-          {canEdit && (
+          )}
+          {subTab === 'approvals' && canEdit && (
             <button
               type="button"
-              onClick={openCreate}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors"
+              onClick={() => setApprovalModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FECD04] hover:bg-[#E5B800] text-[#0A0A0A] rounded-md"
             >
-              <Plus className="w-4 h-4" />
-              New project
+              <Plus className="w-3.5 h-3.5" /> New Request
             </button>
           )}
         </div>
       </div>
 
-      {!canEdit && (
-        <div className="px-4 py-2.5 text-xs font-medium text-[#8A6D00] bg-[#FFF8D6] border border-[#FECD04]/60 rounded-md">
-          View-only access enabled for Project Management. Contact an admin to create or update projects.
+      {/* Sub-navigation */}
+      <div className="flex items-center gap-1 p-1 bg-[#EFEFEA] rounded-lg w-fit max-w-full overflow-x-auto">
+        {(
+          [
+            ['projects', `Projects (${projects.length})`],
+            ['proofing', `Asset Proofing (${proofs.length})`],
+            ['approvals', `Approvals (${approvals.length})`],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSubTab(id)}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap transition-colors ${
+              subTab === id
+                ? 'bg-white text-[#0A0A0A] shadow-sm'
+                : 'text-[#525252] hover:text-[#0A0A0A]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {errorBanner && (
+        <div className="text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-4 py-2.5 flex items-center justify-between gap-2">
+          <span>{errorBanner}</span>
+          <button type="button" onClick={() => setErrorBanner(null)} className="underline font-semibold">
+            Dismiss
+          </button>
         </div>
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
-          <p className="text-xs text-[#687080]">Active projects</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
-            {stats.activeProjects}
-          </p>
-          <p className="text-[11px] text-[#687080] mt-0.5">{stats.completedProjects} completed</p>
-        </div>
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
-          <p className="text-xs text-[#687080]">Total budget</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
-            {formatCurrency(stats.totalBudget, 'INR')}
-          </p>
-          <p className="text-[11px] text-[#687080] mt-0.5">{stats.totalProjects} total projects</p>
-        </div>
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
-          <p className="text-xs text-[#687080]">Hours logged</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
-            {formatHoursCompact(stats.totalHoursLogged)}
-          </p>
-          <p className="text-[11px] text-[#687080] mt-0.5">
-            of {formatHoursCompact(stats.totalHoursBudgeted)} budgeted
-          </p>
-        </div>
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
-          <p className="text-xs text-[#687080]">Average progress</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-[#15803D] tabular-nums">
-            {stats.averageProgressPercent}%
-          </p>
-          <div className="mt-2 h-1.5 bg-[#F2F2EE] rounded-full overflow-hidden">
-            <div
-              className="h-full bg-[#FECD04] rounded-full transition-all"
-              style={{ width: `${stats.averageProgressPercent}%` }}
-            />
+      {/* PROJECTS & BRIEFS */}
+      {subTab === 'projects' && (
+        projects.length === 0 ? (
+          <div className="bg-white border border-[#E5E5E2] rounded-lg py-14 px-6 text-center">
+            <h2 className="text-base font-semibold text-[#0A0A0A]">No projects yet</h2>
+            <p className="mt-1 text-sm text-[#666666]">
+              Create a campaign brief to track hours, milestones, budgets, and profitability.
+            </p>
           </div>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[200px] max-w-xs">
-          <Search className="w-4 h-4 text-[#8C8C8C] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search projects, clients, assignees..."
-            className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/45"
-          />
-        </div>
-        <select
-          aria-label="Filter by status"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as 'all' | ProjectStatus)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
-        >
-          <option value="all">All statuses</option>
-          {PROJECT_STATUSES.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by functional team"
-          value={teamFilter}
-          onChange={(e) => setTeamFilter(e.target.value as 'all' | FunctionalTeam)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
-        >
-          <option value="all">All 12 Teams</option>
-          {FUNCTIONAL_TEAMS.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.label}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by assignee"
-          value={assigneeFilter}
-          onChange={(e) => setAssigneeFilter(e.target.value)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
-        >
-          <option value="all">All assignees</option>
-          {assigneeOptions.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by client"
-          value={clientFilter}
-          onChange={(e) => setClientFilter(e.target.value)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md max-w-[190px]"
-        >
-          <option value="all">All clients</option>
-          {clientOptions.map((client) => (
-            <option key={client} value={client}>
-              {client}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by service"
-          value={serviceFilter}
-          onChange={(e) => setServiceFilter(e.target.value)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md max-w-[190px]"
-        >
-          <option value="all">All services</option>
-          {serviceOptions.map((svc) => (
-            <option key={svc} value={svc}>
-              {svc}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by due date"
-          value={dueFilter}
-          onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
-        >
-          {DUE_DATE_BUCKET_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-        <div className="inline-flex items-center rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
-          <select
-            aria-label="Sort projects"
-            value={sortBy}
-            onChange={(e) => {
-              const next = e.target.value as ProjectSortField;
-              setSortBy(next);
-              const meta = PROJECT_SORT_OPTIONS.find((o) => o.id === next);
-              if (meta) setSortDir(meta.defaultDir);
-            }}
-            className="px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
-          >
-            {PROJECT_SORT_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                Sort: {opt.label}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-            aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
-            title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-            className="px-2 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors"
-          >
-            {sortDir === 'asc' ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
-          </button>
-        </div>
-        {hasActiveFilterOrSort && (
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-[#F7F7F5] hover:bg-[#EFEFEB] border border-[#E5E5E2] rounded-md transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset
-          </button>
-        )}
-        <span className="text-xs font-medium text-[#687080] tabular-nums whitespace-nowrap ml-auto">
-          Showing {filteredProjects.length} of {unitProjects.length}
-        </span>
-      </div>
-
-      {/* Board View */}
-      {viewMode === 'board' ? (
-        <div
-          className={`grid grid-cols-1 gap-4 ${
-            visibleBoardColumns.length === 1
-              ? 'max-w-xl'
-              : 'md:grid-cols-2 xl:grid-cols-5'
-          }`}
-        >
-          {visibleBoardColumns.map((col) => {
-            const colItems = filteredProjects.filter((p) => p.status === col.id);
-            return (
-              <div
-                key={col.id}
-                className="bg-[#EFEFEB] border border-[#E5E5E2] rounded-lg p-3 flex flex-col gap-3 min-h-[220px]"
-              >
-                <div className="flex items-center justify-between px-1">
-                  <span className={`text-xs font-semibold uppercase tracking-wide ${col.accentClass}`}>
-                    {col.label}
-                  </span>
-                  <span className="font-mono text-[11px] font-semibold text-[#525866] tabular-nums">
-                    {colItems.length}
-                  </span>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {projects.map((p) => (
+              <article key={p.id} className="bg-white border border-[#E5E5E2] rounded-lg p-5 flex flex-col">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono text-[#666666]">
+                      {p.businessUnit || 'ADCA'} · {p.serviceType}
+                    </p>
+                    <h3 className="mt-1 text-base font-semibold text-[#0A0A0A] leading-snug">
+                      {p.name}
+                    </h3>
+                    <p className="text-xs text-[#525252] mt-0.5">{p.clientName}</p>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteProject(p)}
+                      aria-label={`Delete project ${p.name}`}
+                      className="p-1 text-[#666666] hover:text-[#DC2626]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
-                {colItems.length === 0 ? (
-                  <div className="flex-1 flex items-center justify-center text-xs text-[#8C8C8C] py-6">
-                    No projects
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {colItems.map((p) => {
-                      const modifiable = canModifyProject(p);
-                      const team = getFunctionalTeamMeta(p.functionalTeam);
-                      return (
-                        <div
-                          key={p.id}
-                          className="bg-white border border-[#E5E5E2] rounded-md p-3 space-y-2.5"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-[#0A0A0A] leading-snug">
-                                {p.name}
-                              </p>
-                              <p className="text-xs text-[#687080] truncate">{p.clientName}</p>
-                            </div>
-                            <span className="font-mono text-[10px] font-semibold text-[#525866] bg-[#F2F2EE] px-1.5 py-0.5 rounded shrink-0">
-                              {p.businessUnit || 'ADCA'}
-                            </span>
-                          </div>
 
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#525866]">
-                            <span>{team.shortLabel}</span>
-                            {p.dueDate && (
-                              <span className="inline-flex items-center gap-1">
-                                <Calendar className="w-3 h-3" />
-                                {p.dueDate}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-[#687080]">{p.assigneeName || 'Unassigned'}</span>
-                              <span className="font-mono font-semibold text-[#0A0A0A] tabular-nums">
-                                {p.progress}%
-                              </span>
-                            </div>
-                            <div className="h-1.5 bg-[#F2F2EE] rounded-full overflow-hidden">
-                              <div
-                                className="h-full bg-[#FECD04] rounded-full"
-                                style={{ width: `${Math.min(100, Math.max(0, p.progress))}%` }}
-                              />
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-between pt-1 border-t border-[#F2F2EE] text-[11px]">
-                            <span className="inline-flex items-center gap-1 font-mono text-[#525866]">
-                              <Clock className="w-3 h-3" />
-                              {p.hoursLogged}/{p.hoursBudgeted}h
-                            </span>
-                            <div className="flex items-center gap-1">
-                              {modifiable && (
-                                <select
-                                  aria-label={`Change status for ${p.name}`}
-                                  value={p.status}
-                                  onChange={(e) =>
-                                    void onUpdateStatus(p.id, e.target.value as ProjectStatus)
-                                  }
-                                  className="text-[10px] border border-[#E5E5E2] rounded px-1 py-0.5 bg-[#F7F7F5]"
-                                >
-                                  {PROJECT_STATUSES.map((s) => (
-                                    <option key={s.id} value={s.id}>
-                                      {s.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                              {modifiable && (
-                                <button
-                                  type="button"
-                                  onClick={() => openEdit(p)}
-                                  aria-label={`Edit ${p.name}`}
-                                  className="p-1 text-[#525866] hover:text-[#0A0A0A]"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {canAdmin && p.ownerId === currentUserUid && (
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteProject(p)}
-                                  aria-label={`Delete ${p.name}`}
-                                  className="p-1 text-[#DC2626] hover:text-[#991B1B]"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                {p.notes && (
+                  <p className="mt-2.5 text-xs text-[#525252] line-clamp-2">{p.notes}</p>
                 )}
-              </div>
-            );
-          })}
-        </div>
-      ) : (
+
+                <div className="mt-4 space-y-2 text-xs">
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="text-[#666666]">Budget</span>
+                    <span className="text-[#0A0A0A] font-semibold">
+                      {formatCurrency(p.budget, 'INR')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="text-[#666666]">Hours Logged</span>
+                    <span className="text-[#0A0A0A]">
+                      {p.hoursLogged}h / {p.hoursBudgeted}h
+                    </span>
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-[#666666]">Milestone Progress</span>
+                      <span className="font-mono text-[#0A0A0A] tabular-nums">{p.progress}%</span>
+                    </div>
+                    <div className="h-1.5 bg-[#EFEFEA] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#FECD04]"
+                        style={{ width: `${Math.min(100, p.progress)}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-[#EFEFEA] flex items-center justify-between gap-2">
+                  <select
+                    aria-label={`Status for ${p.name}`}
+                    value={p.status}
+                    disabled={!canEdit}
+                    onChange={(e) =>
+                      void onUpdateProject(p.id, { status: e.target.value as ProjectStatus })
+                    }
+                    className="text-xs font-medium bg-transparent border border-[#E5E5E2] rounded px-2 py-1"
+                  >
+                    <option value="planning">Planning</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="review">In Review</option>
+                    <option value="on_hold">On Hold</option>
+                    <option value="completed">Completed</option>
+                  </select>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdateProject(p.id, {
+                          progress: Math.min(100, (p.progress || 0) + 10),
+                        })
+                      }
+                      className="text-xs font-medium text-[#0A0A0A] hover:underline"
+                    >
+                      +10%
+                    </button>
+                  )}
+                  {onOpenProjectTasks && (() => {
+                    const stats = taskCountsByProject.get(p.id) ?? { total: 0, open: 0 };
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProjectTasks(p.id)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0A0A0A] hover:underline whitespace-nowrap"
+                      >
+                        Tasks ({stats.total}) <ArrowRight className="w-3 h-3" />
+                      </button>
+                    );
+                  })()}
+                </div>
+              </article>
+            ))}
+          </div>
+        )
+      )}
+
+      {/* CREATIVE ASSET PROOFING */}
+      {subTab === 'proofing' && (
+        proofs.length === 0 ? (
+          <div className="bg-white border border-[#E5E5E2] rounded-lg py-14 px-6 text-center">
+            <h2 className="text-base font-semibold text-[#0A0A0A]">No creative proofs yet</h2>
+            <p className="mt-1 text-sm text-[#666666]">
+              Track deliverable versions (v1, v2, v3) and enforce client revision limits before sign-off.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {proofs.map((proof) => {
+              const latest = proof.versions[proof.versions.length - 1];
+              const safeUrl = latest?.assetUrl ? getSafeHttpUrl(latest.assetUrl) : null;
+              const atLimit = proof.revisionsUsed >= proof.maxRevisions;
+              return (
+                <article key={proof.id} className="bg-white border border-[#E5E5E2] rounded-lg p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs text-[#666666] capitalize">
+                        {proof.assetType} · {proof.clientName} · {proof.projectName || 'Campaign'}
+                      </p>
+                      <h3 className="text-base font-semibold text-[#0A0A0A]">{proof.title}</h3>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold capitalize ${
+                        proof.status === 'approved'
+                          ? 'text-[#15803D]'
+                          : proof.status === 'revision_requested'
+                            ? 'text-[#D97706]'
+                            : 'text-[#1D4ED8]'
+                      }`}
+                    >
+                      {proof.status.replace('_', ' ')}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs font-mono bg-[#F7F7F5] rounded px-3 py-2">
+                    <span>Current: v{proof.currentVersion}</span>
+                    <span className={atLimit ? 'text-[#DC2626] font-semibold' : 'text-[#525252]'}>
+                      Revisions: {proof.revisionsUsed} / {proof.maxRevisions}
+                    </span>
+                  </div>
+
+                  {safeUrl && (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#0A0A0A] underline"
+                    >
+                      Preview latest version (v{proof.currentVersion}) <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+
+                  {proof.clientFeedback && (
+                    <p className="text-xs text-[#525252] border-t border-[#EFEFEA] pt-2">
+                      Latest feedback: {proof.clientFeedback}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EFEFEA]">
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVersionModalProof(proof);
+                          setVForm({ assetUrl: '', notes: '' });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-[#E5E5E2] hover:border-[#0A0A0A] rounded"
+                      >
+                        <Upload className="w-3 h-3" /> Upload v{proof.currentVersion + 1}
+                      </button>
+                    )}
+                    {proof.status !== 'approved' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={atLimit}
+                          onClick={async () => {
+                            try {
+                              await onRequestProofRevision(proof, 'Internal revision logged.');
+                            } catch (err) {
+                              setErrorBanner(err instanceof Error ? err.message : 'Revision limit reached.');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#D97706] border border-[#FDE68A] rounded disabled:opacity-45"
+                        >
+                          <RotateCcw className="w-3 h-3" /> {atLimit ? 'Cap Hit' : 'Revise'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onApproveProof(proof)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#15803D] rounded"
+                        >
+                          <CheckCircle2 className="w-3 h-3" /> Approve
+                        </button>
+                      </>
+                    )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => void onSaveProofs(proofs.filter((x) => x.id !== proof.id))}
+                        className="ml-auto p-1 text-[#666666] hover:text-[#DC2626]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* APPROVALS QUEUE */}
+      {subTab === 'approvals' && (
         <div className="bg-white border border-[#E5E5E2] rounded-lg overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[760px]">
+          <table className="w-full text-left border-collapse min-w-[700px] text-sm">
             <thead>
-              <tr className="border-b border-[#E5E5E2] bg-[#F7F7F5] text-[11px] uppercase tracking-wider text-[#687080]">
-                <th className="py-3 px-4 font-semibold">Project</th>
-                <th className="py-3 px-4 font-semibold">Team / Unit</th>
-                <th className="py-3 px-4 font-semibold">Assignee</th>
-                <th className="py-3 px-4 font-semibold">Status</th>
-                <th className="py-3 px-4 font-semibold">Progress</th>
-                <th className="py-3 px-4 font-semibold">Hours</th>
-                <th className="py-3 px-4 font-semibold text-right">Budget</th>
-                <th className="py-3 px-4 font-semibold text-right">Actions</th>
+              <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#666666]">
+                <th className="py-3 px-4">Item</th>
+                <th className="py-3 px-4">Category</th>
+                <th className="py-3 px-4">Requested By</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#F2F2EE] text-sm">
-              {filteredProjects.length === 0 ? (
+            <tbody className="divide-y divide-[#E5E5E2]">
+              {approvals.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-sm text-[#687080]">
-                    No projects found. Create your first campaign project to begin tracking delivery.
+                  <td colSpan={5} className="py-10 text-center text-xs text-[#666666]">
+                    No approval requests yet.
                   </td>
                 </tr>
               ) : (
-                filteredProjects.map((p) => {
-                  const modifiable = canModifyProject(p);
-                  return (
-                    <tr key={p.id} className="hover:bg-[#FAF9F6]">
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-[#0A0A0A]">{p.name}</p>
-                        <p className="text-xs text-[#687080]">
-                          {p.clientName} · {p.serviceType}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-[#525866]">
-                        {getFunctionalTeamMeta(p.functionalTeam).shortLabel} · {p.businessUnit || 'ADCA'}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-[#0A0A0A]">
-                        {p.assigneeName || 'Unassigned'}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded ${STATUS_BADGE[p.status]}`}
+                approvals.map((a) => (
+                  <tr key={a.id} className="hover:bg-[#F7F7F5]">
+                    <td className="py-3 px-4 font-medium text-[#0A0A0A]">{a.title}</td>
+                    <td className="py-3 px-4 text-xs text-[#525252] capitalize">{a.category.replace('_', ' ')}</td>
+                    <td className="py-3 px-4 text-xs text-[#525252]">{a.requestedBy}</td>
+                    <td className="py-3 px-4">
+                      <select
+                        value={a.status}
+                        onChange={(e) => void onUpdateApprovalStatus(a, e.target.value as ApprovalStatus)}
+                        className="text-xs border border-[#E5E5E2] rounded px-2 py-1 bg-white"
+                      >
+                        <option value="pending">Pending</option>
+                        <option value="approved">Approved</option>
+                        <option value="revision_requested">Revision Requested</option>
+                        <option value="rejected">Rejected</option>
+                      </select>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteApproval(a)}
+                          className="p-1 text-[#666666] hover:text-[#DC2626]"
                         >
-                          {PROJECT_STATUSES.find((s) => s.id === p.status)?.label ?? p.status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums">{p.progress}%</td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums">
-                        {p.hoursLogged}/{p.hoursBudgeted}h
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-right">
-                        {formatCurrency(p.budget, 'INR')}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {modifiable && (
-                            <button
-                              type="button"
-                              onClick={() => openEdit(p)}
-                              aria-label={`Edit ${p.name}`}
-                              className="p-1.5 text-[#525866] hover:text-[#0A0A0A]"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                          )}
-                          {canAdmin && p.ownerId === currentUserUid && (
-                            <button
-                              type="button"
-                              onClick={() => onDeleteProject(p)}
-                              aria-label={`Delete ${p.name}`}
-                              className="p-1.5 text-[#DC2626] hover:text-[#991B1B]"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </div>
       )}
 
-      {/* Create / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0A]/55 p-4">
-          <div className="bg-white rounded-xl border border-[#E5E5E2] w-full max-w-xl max-h-[90vh] overflow-y-auto">
-            <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between">
-              <h2 className="font-display text-lg font-semibold text-[#0A0A0A]">
-                {editing ? 'Edit Project' : 'New Agency Project'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                aria-label="Close modal"
-                className="p-1 text-[#687080] hover:text-[#0A0A0A]"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      {/* Modals */}
+      {projModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-xl w-full max-w-lg p-6">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-base font-semibold">New Project / Campaign Brief</h2>
+              <button type="button" onClick={() => setProjModal(false)}><X className="w-4 h-4" /></button>
             </div>
-            <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4">
-              {formError && (
-                <p className="text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 rounded-md">
-                  {formError}
-                </p>
-              )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Project name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.name}
-                    onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                    placeholder="e.g., Festive Campaign Launch 2026"
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">Client *</label>
-                  <input
-                    type="text"
-                    required
-                    list="erp-client-list"
-                    value={form.clientName}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const match = clients.find((c) => c.name.toLowerCase() === val.toLowerCase());
-                      setForm((f) => ({ ...f, clientName: val, clientId: match?.id || '' }));
-                    }}
-                    placeholder="Client name"
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  />
-                  <datalist id="erp-client-list">
-                    {clients.map((c) => (
-                      <option key={c.id} value={c.name} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">Service</label>
-                  <select
-                    value={form.serviceType}
-                    onChange={(e) => setForm((f) => ({ ...f, serviceType: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  >
-                    {AGENCY_SERVICES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Business unit
-                  </label>
-                  <select
-                    value={form.businessUnit}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, businessUnit: e.target.value as BusinessUnit }))
-                    }
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  >
-                    {BUSINESS_UNITS.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.label} — {u.description}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Functional team
-                  </label>
-                  <select
-                    value={form.functionalTeam}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, functionalTeam: e.target.value as FunctionalTeam }))
-                    }
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  >
-                    {FUNCTIONAL_TEAMS.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">Assignee</label>
-                  <select
-                    value={form.assignedToUid}
-                    onChange={(e) => {
-                      const u = assignableUsers.find((opt) => opt.uid === e.target.value);
-                      setForm((f) => ({
-                        ...f,
-                        assignedToUid: e.target.value,
-                        assigneeName: u?.name || '',
-                      }));
-                    }}
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  >
-                    <option value="">Unassigned</option>
-                    {assignableUsers.map((u) => (
-                      <option key={u.uid} value={u.uid}>
-                        {u.name} ({u.role})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">Status</label>
-                  <select
-                    value={form.status}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, status: e.target.value as ProjectStatus }))
-                    }
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  >
-                    {PROJECT_STATUSES.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">Due date</label>
-                  <input
-                    type="date"
-                    value={form.dueDate}
-                    onChange={(e) => setForm((f) => ({ ...f, dueDate: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Budget (INR)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={form.budget}
-                    onChange={(e) => setForm((f) => ({ ...f, budget: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Hours budgeted
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={form.hoursBudgeted}
-                    onChange={(e) => setForm((f) => ({ ...f, hoursBudgeted: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Hours logged
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={form.hoursLogged}
-                    onChange={(e) => setForm((f) => ({ ...f, hoursLogged: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Progress ({form.progress}%)
-                  </label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="5"
-                    value={form.progress}
-                    onChange={(e) => setForm((f) => ({ ...f, progress: e.target.value }))}
-                    className="w-full accent-[#FECD04]"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#525866] mb-1">
-                    Deliverables &amp; brief notes
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={form.notes}
-                    onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-                    placeholder="Key milestones, shoot dates, client feedback..."
-                    className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md"
-                  />
-                </div>
+            <form onSubmit={handleCreateProj} className="space-y-3">
+              <input required placeholder="Project name" value={pForm.name} onChange={(e) => setPForm({ ...pForm, name: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <div className="grid grid-cols-2 gap-3">
+                <input required list="proj-clients" placeholder="Client name" value={pForm.clientName} onChange={(e) => setPForm({ ...pForm, clientName: e.target.value })} className="px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+                <datalist id="proj-clients">{clients.map((c) => <option key={c.id} value={c.name} />)}</datalist>
+                <input placeholder="Service / type" value={pForm.serviceType} onChange={(e) => setPForm({ ...pForm, serviceType: e.target.value })} className="px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+                <input type="number" min="0" placeholder="Budget (INR)" value={pForm.budget} onChange={(e) => setPForm({ ...pForm, budget: Number(e.target.value) })} className="px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md" />
+                <input type="number" min="0" placeholder="Hours budgeted" value={pForm.hoursBudgeted} onChange={(e) => setPForm({ ...pForm, hoursBudgeted: Number(e.target.value) })} className="px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md" />
+                <input type="date" value={pForm.dueDate} onChange={(e) => setPForm({ ...pForm, dueDate: e.target.value })} className="px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+                <select value={pForm.businessUnit} onChange={(e) => setPForm({ ...pForm, businessUnit: e.target.value as BusinessUnit })} className="px-3 py-2 text-sm border border-[#E5E5E2] rounded-md bg-white">
+                  <option value="ADCA">ADCA</option>
+                  <option value="SB">SB</option>
+                  <option value="SBS">SBS</option>
+                </select>
               </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-[#525866] bg-[#F2F2EE] hover:bg-[#E5E5E2] rounded-md"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md disabled:opacity-50"
-                >
-                  {saving ? 'Saving...' : editing ? 'Save changes' : 'Create project'}
-                </button>
+              <textarea rows={2} placeholder="Creative brief, deliverables & milestones..." value={pForm.notes} onChange={(e) => setPForm({ ...pForm, notes: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setProjModal(false)} className="px-3 py-2 text-xs text-[#525252]">Cancel</button>
+                <button type="submit" className="px-4 py-2 text-xs font-semibold bg-[#FECD04] text-[#0A0A0A] rounded-md">Create Project</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {proofModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-xl w-full max-w-lg p-6">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-base font-semibold">New Creative Asset Proof</h2>
+              <button type="button" onClick={() => setProofModal(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <form onSubmit={handleCreateProofSubmit} className="space-y-3">
+              <input required placeholder="Deliverable title (e.g. Hero Carousel Banner)" value={prForm.title} onChange={(e) => setPrForm({ ...prForm, title: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <div className="grid grid-cols-2 gap-3">
+                <select value={prForm.projectId} onChange={(e) => setPrForm({ ...prForm, projectId: e.target.value })} className="px-3 py-2 text-sm border border-[#E5E5E2] rounded-md bg-white">
+                  <option value="">Select project</option>
+                  {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+                <input placeholder="Client name" value={prForm.clientName} onChange={(e) => setPrForm({ ...prForm, clientName: e.target.value })} className="px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+                <select value={prForm.assetType} onChange={(e) => setPrForm({ ...prForm, assetType: e.target.value as CreativeProof['assetType'] })} className="px-3 py-2 text-sm border border-[#E5E5E2] rounded-md bg-white">
+                  <option value="design">Design</option>
+                  <option value="video">Video</option>
+                  <option value="social">Social Creative</option>
+                  <option value="copy">Copywriting</option>
+                  <option value="deck">Pitch Deck</option>
+                  <option value="web">Web / UI</option>
+                </select>
+                <input type="number" min="1" max="20" placeholder="Revision limit" value={prForm.maxRevisions} onChange={(e) => setPrForm({ ...prForm, maxRevisions: Number(e.target.value) })} className="px-3 py-2 text-sm font-mono border border-[#E5E5E2] rounded-md" />
+              </div>
+              <input type="url" placeholder="Preview link (Figma / Drive / Frame.io URL)" value={prForm.assetUrl} onChange={(e) => setPrForm({ ...prForm, assetUrl: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setProofModal(false)} className="px-3 py-2 text-xs text-[#525252]">Cancel</button>
+                <button type="submit" className="px-4 py-2 text-xs font-semibold bg-[#FECD04] text-[#0A0A0A] rounded-md">Publish v1</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {versionModalProof && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-xl w-full max-w-md p-6">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-base font-semibold">
+                Upload v{versionModalProof.currentVersion + 1} · {versionModalProof.title}
+              </h2>
+              <button type="button" onClick={() => setVersionModalProof(null)}><X className="w-4 h-4" /></button>
+            </div>
+            <form onSubmit={handleAddVersionSubmit} className="space-y-3">
+              <input type="url" required placeholder="Updated asset URL" value={vForm.assetUrl} onChange={(e) => setVForm({ ...vForm, assetUrl: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <textarea rows={2} placeholder="What changed in this version?" value={vForm.notes} onChange={(e) => setVForm({ ...vForm, notes: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setVersionModalProof(null)} className="px-3 py-2 text-xs text-[#525252]">Cancel</button>
+                <button type="submit" className="px-4 py-2 text-xs font-semibold bg-[#FECD04] text-[#0A0A0A] rounded-md">Publish Version</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {approvalModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white border border-[#E5E5E2] rounded-xl w-full max-w-md p-6">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="text-base font-semibold">New Approval Request</h2>
+              <button type="button" onClick={() => setApprovalModal(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <form onSubmit={handleCreateApprovalSubmit} className="space-y-3">
+              <input required placeholder="Approval title" value={aForm.title} onChange={(e) => setAForm({ ...aForm, title: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <select value={aForm.category} onChange={(e) => setAForm({ ...aForm, category: e.target.value as ApprovalCategory })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md bg-white">
+                <option value="creative">Creative</option>
+                <option value="client_asset">Client Asset</option>
+                <option value="proposal">Proposal</option>
+                <option value="budget">Budget</option>
+                <option value="expense">Expense</option>
+                <option value="hiring">Hiring</option>
+              </select>
+              <input placeholder="Approver name" value={aForm.approverName} onChange={(e) => setAForm({ ...aForm, approverName: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#E5E5E2] rounded-md" />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setApprovalModal(false)} className="px-3 py-2 text-xs text-[#525252]">Cancel</button>
+                <button type="submit" className="px-4 py-2 text-xs font-semibold bg-[#FECD04] text-[#0A0A0A] rounded-md">Submit Request</button>
               </div>
             </form>
           </div>

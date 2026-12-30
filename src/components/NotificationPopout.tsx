@@ -20,7 +20,7 @@ const CATEGORY_LABELS: Record<NotificationCategory, string> = {
   payroll_update: 'Payroll Update',
   message: 'In-Mail',
   system: 'System Alert',
-  admin_event: 'Admin ERP Alert',
+  admin_event: 'CRM Alert',
 };
 
 function formatShortTime(value: unknown): string {
@@ -136,7 +136,7 @@ export function NotificationBellPopover({
         <div
           role="dialog"
           aria-label="Notifications dropdown"
-          className="animate-popout-down fixed sm:absolute right-3 sm:right-0 top-14 sm:top-full sm:mt-2 w-[calc(100vw-24px)] sm:w-[376px] max-w-[390px] bg-white border border-[#E5E5E2] rounded-xl shadow-2xl z-50 overflow-hidden"
+          className="animate-popout-down fixed sm:absolute right-3 sm:right-0 top-16 mt-1 sm:mt-2 sm:top-full w-[calc(100vw-24px)] sm:w-[376px] max-w-[390px] bg-white border border-[#E5E5E2] rounded-xl shadow-2xl z-50 overflow-hidden"
         >
           {/* Header */}
           <div className="px-4 py-3 bg-[#0A0A0A] text-white flex items-center justify-between gap-2">
@@ -245,7 +245,7 @@ export function NotificationBellPopover({
             }}
             className="w-full px-4 py-2.5 bg-[#F7F7F5] hover:bg-[#EFEFEB] border-t border-[#E5E5E2] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#0A0A0A] transition-colors"
           >
-            Open Discussions &amp; Alerts
+            Open Activities
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -277,7 +277,7 @@ export function LiveNotificationStack({
     <div
       aria-live="polite"
       className={`fixed z-[60] flex flex-col-reverse items-end gap-2 w-[calc(100vw-24px)] max-w-[390px] pointer-events-none transition-all duration-200 ${
-        assistantOpen ? 'bottom-5 right-5 sm:right-[452px]' : 'bottom-20 right-5'
+        assistantOpen ? 'bottom-5 right-3 sm:right-[452px]' : 'bottom-4 sm:bottom-6 right-3 sm:right-5'
       }`}
     >
       {/* Bottom-Right Pop-Out Action Toast */}

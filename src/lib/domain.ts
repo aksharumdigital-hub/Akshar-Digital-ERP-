@@ -1448,6 +1448,52 @@ export function getActivityElapsedSeconds(
   return base;
 }
 
+export function getLeadElapsedSeconds(
+  lead: { accumulatedSeconds?: number; timerStartedAtMs?: number | null },
+  nowMs: number = Date.now()
+): number {
+  const base = Number.isFinite(lead.accumulatedSeconds)
+    ? Math.max(0, Math.min(36000000, Math.floor(Number(lead.accumulatedSeconds))))
+    : 0;
+  if (typeof lead.timerStartedAtMs === 'number' && Number.isFinite(lead.timerStartedAtMs) && lead.timerStartedAtMs > 0) {
+    const delta = Math.max(0, Math.min(86400, Math.floor((nowMs - lead.timerStartedAtMs) / 1000)));
+    return Math.min(36000000, base + delta);
+  }
+  return base;
+}
+
+export function calculateLeadTimerStartPayload(nowMs: number = Date.now()): {
+  timerStartedAtMs: number;
+} {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs) : Date.now();
+  return { timerStartedAtMs: safeNow };
+}
+
+export function calculateLeadTimerStopPayload(
+  lead: { accumulatedSeconds?: number; timerStartedAtMs?: number | null },
+  nowMs: number = Date.now()
+): {
+  timerStartedAtMs: null;
+  accumulatedSeconds: number;
+  deltaSeconds: number;
+} {
+  const base = Number.isFinite(lead.accumulatedSeconds)
+    ? Math.max(0, Math.min(36000000, Math.floor(Number(lead.accumulatedSeconds))))
+    : 0;
+  const hasRunning =
+    typeof lead.timerStartedAtMs === 'number' &&
+    Number.isFinite(lead.timerStartedAtMs) &&
+    lead.timerStartedAtMs > 0;
+  const deltaSeconds = hasRunning
+    ? Math.max(0, Math.min(86400, Math.floor((nowMs - Number(lead.timerStartedAtMs)) / 1000)))
+    : 0;
+  return {
+    timerStartedAtMs: null,
+    accumulatedSeconds: Math.min(36000000, base + deltaSeconds),
+    deltaSeconds,
+  };
+}
+
 export function parseTimeToMinutes(hhmm: string): number | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
   if (!m) return null;
@@ -5060,19 +5106,7 @@ export function sanitizeLeadActivityUpdatePayload(
     'cancelled',
   ];
   const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
-  const validTypes: import('../types/crm').CustomActivityType[] = [
-    'call',
-    'whatsapp',
-    'email',
-    'instagram',
-    'facebook',
-    'meeting',
-    'pitch_deck',
-    'quote',
-    'followup',
-    'task',
-    'other',
-  ];
+  const validTypeIdRegex = /^[a-z0-9][a-z0-9_-]{0,47}$/;
   const out: Partial<
     Omit<import('../types/crm').LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   > = {};
@@ -5096,8 +5130,12 @@ export function sanitizeLeadActivityUpdatePayload(
     const t = data.title.trim().slice(0, 160);
     if (t) out.title = t;
   }
-  if (data.activityType !== undefined && validTypes.includes(data.activityType)) {
-    out.activityType = data.activityType;
+  if (
+    data.activityType !== undefined &&
+    typeof data.activityType === 'string' &&
+    validTypeIdRegex.test(data.activityType.trim().toLowerCase())
+  ) {
+    out.activityType = data.activityType.trim().toLowerCase();
   }
   if (data.status !== undefined && validStatuses.includes(data.status)) {
     out.status = data.status;
@@ -6271,7 +6309,7 @@ export function sanitizeLeadCreatePayload(
   const recordType: import('../types/crm').LeadRecordType =
     data.recordType === 'opportunity' ? 'opportunity' : 'lead';
 
-  return {
+  const base: Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
     title,
     company,
     contactName,
@@ -6307,6 +6345,22 @@ export function sanitizeLeadCreatePayload(
     tags: sanitizeLeadTags(data.tags),
     notes: toBoundedString(data.notes, 2000),
   };
+
+  if ('timerStartedAtMs' in data && data.timerStartedAtMs !== undefined) {
+    base.timerStartedAtMs =
+      typeof data.timerStartedAtMs === 'number' &&
+      Number.isFinite(data.timerStartedAtMs) &&
+      data.timerStartedAtMs > 0
+        ? Math.floor(data.timerStartedAtMs)
+        : null;
+  }
+  if ('accumulatedSeconds' in data && data.accumulatedSeconds !== undefined) {
+    base.accumulatedSeconds = Math.floor(
+      toFiniteClampedNumber(data.accumulatedSeconds, 0, 36_000_000, 0)
+    );
+  }
+
+  return base;
 }
 
 /**
@@ -6415,6 +6469,19 @@ export function sanitizeLeadUpdatePayload(
   }
   if ('tags' in data && data.tags !== undefined) {
     out.tags = sanitizeLeadTags(data.tags);
+  }
+  if ('timerStartedAtMs' in data && data.timerStartedAtMs !== undefined) {
+    out.timerStartedAtMs =
+      typeof data.timerStartedAtMs === 'number' &&
+      Number.isFinite(data.timerStartedAtMs) &&
+      data.timerStartedAtMs > 0
+        ? Math.floor(data.timerStartedAtMs)
+        : null;
+  }
+  if ('accumulatedSeconds' in data && data.accumulatedSeconds !== undefined) {
+    out.accumulatedSeconds = Math.floor(
+      toFiniteClampedNumber(data.accumulatedSeconds, 0, 36_000_000, 0)
+    );
   }
   if ('notes' in data && data.notes !== undefined) {
     out.notes = toBoundedString(data.notes, 2000);
@@ -6592,8 +6659,308 @@ export function buildLeadRepairFields(
       }
     }
   }
+  if ('timerStartedAtMs' in existing) {
+    const val = existing.timerStartedAtMs;
+    const isValid =
+      val === null ||
+      val === undefined ||
+      (typeof val === 'number' && Number.isFinite(val) && val > 0);
+    if (!isValid) {
+      repair.timerStartedAtMs = null;
+    }
+  }
+  if ('accumulatedSeconds' in existing) {
+    const val = existing.accumulatedSeconds;
+    const isValid =
+      val === undefined ||
+      (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 36_000_000);
+    if (!isValid) {
+      repair.accumulatedSeconds = Math.floor(toFiniteClampedNumber(val, 0, 36_000_000, 0));
+    }
+  }
 
   return repair;
+}
+
+export function isFirestoreTimestampLike(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { toMillis?: unknown }).toMillis === 'function'
+  );
+}
+
+/**
+ * Builds a complete, firestore.rules-compliant Lead document for legacy setDoc repair.
+ * Returns null if ownerId is missing or invalid (since ownerId is immutable in rules).
+ */
+export function prepareLeadRepairSetDocPayload<T>(
+  raw: Record<string, unknown>,
+  cleanUpdate: Partial<Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>,
+  serverTimestampValue: T
+): (Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> & {
+  ownerId: string;
+  createdAt: unknown;
+  updatedAt: T;
+}) | null {
+  const ownerId = toSafeOptionalId(raw.ownerId);
+  if (!ownerId) return null;
+
+  const rebuilt = sanitizeLeadCreatePayload({
+    ...(raw as Omit<Lead, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>),
+    ...cleanUpdate,
+  });
+
+  const createdAt = isFirestoreTimestampLike(raw.createdAt)
+    ? raw.createdAt
+    : serverTimestampValue;
+
+  return {
+    ...rebuilt,
+    ownerId,
+    createdAt,
+    updatedAt: serverTimestampValue,
+  };
+}
+
+/**
+ * Sanitizes partial task update payloads to strictly satisfy firestore.rules bounds.
+ */
+export function sanitizeTaskUpdatePayload(
+  data: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+): Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> {
+  const out: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>> = {};
+  const validPriorities: AgencyTask['priority'][] = ['low', 'medium', 'high'];
+  const validStatuses: AgencyTask['status'][] = ['todo', 'in_progress', 'done'];
+  const validUnits: BusinessUnit[] = ['ADCA', 'SB', 'SBS'];
+
+  if (data.title !== undefined) out.title = String(data.title || '').trim().slice(0, 180) || 'Untitled Task';
+  if (data.description !== undefined) out.description = String(data.description || '').trim().slice(0, 1200);
+  if (data.dueDate !== undefined) out.dueDate = String(data.dueDate || '').trim().slice(0, 32);
+  if (data.priority !== undefined && validPriorities.includes(data.priority)) out.priority = data.priority;
+  if (data.status !== undefined && validStatuses.includes(data.status)) out.status = data.status;
+  if (data.linkedLeadId !== undefined) out.linkedLeadId = toSafeOptionalId(data.linkedLeadId);
+  if (data.linkedOrderId !== undefined) out.linkedOrderId = toSafeOptionalId(data.linkedOrderId);
+  if (data.linkedProjectId !== undefined) out.linkedProjectId = toSafeOptionalId(data.linkedProjectId);
+  if (data.linkedActivityId !== undefined) out.linkedActivityId = toSafeOptionalId(data.linkedActivityId);
+  if (data.assignedToUid !== undefined) out.assignedToUid = toSafeOptionalId(data.assignedToUid);
+  if (data.assignedToName !== undefined) out.assignedToName = String(data.assignedToName || '').trim().slice(0, 100);
+  if (data.assignedToEmail !== undefined) out.assignedToEmail = toSafeOptionalEmail(data.assignedToEmail);
+  if (data.estimatedHours !== undefined) {
+    out.estimatedHours =
+      typeof data.estimatedHours === 'number' && Number.isFinite(data.estimatedHours)
+        ? Math.max(0, Math.min(1000, data.estimatedHours))
+        : 0;
+  }
+  if (data.checkedInAtMs !== undefined) {
+    out.checkedInAtMs =
+      typeof data.checkedInAtMs === 'number' &&
+      Number.isFinite(data.checkedInAtMs) &&
+      data.checkedInAtMs > 0
+        ? data.checkedInAtMs
+        : null;
+  }
+  if (data.checkedInByUid !== undefined) out.checkedInByUid = toSafeOptionalId(data.checkedInByUid);
+  if (data.checkedInByName !== undefined) out.checkedInByName = String(data.checkedInByName || '').trim().slice(0, 100);
+  if (data.accumulatedSeconds !== undefined) {
+    out.accumulatedSeconds =
+      typeof data.accumulatedSeconds === 'number' && Number.isFinite(data.accumulatedSeconds)
+        ? Math.max(0, Math.min(36000000, Math.round(data.accumulatedSeconds)))
+        : 0;
+  }
+  if (data.sessionCount !== undefined) {
+    out.sessionCount =
+      typeof data.sessionCount === 'number' && Number.isFinite(data.sessionCount)
+        ? Math.max(0, Math.min(100000, Math.round(data.sessionCount)))
+        : 0;
+  }
+  if (data.lastCheckInTime !== undefined) out.lastCheckInTime = String(data.lastCheckInTime || '').trim().slice(0, 16);
+  if (data.lastCheckOutTime !== undefined) out.lastCheckOutTime = String(data.lastCheckOutTime || '').trim().slice(0, 16);
+  if (data.category !== undefined) out.category = String(data.category || '').trim().slice(0, 40) || 'General';
+  if (data.businessUnit !== undefined) {
+    out.businessUnit = validUnits.includes(data.businessUnit as BusinessUnit)
+      ? (data.businessUnit as BusinessUnit)
+      : 'ADCA';
+  }
+  if (data.functionalTeam !== undefined) out.functionalTeam = normalizeFunctionalTeam(data.functionalTeam);
+  if (data.recurrenceNextSpawned !== undefined) out.recurrenceNextSpawned = Boolean(data.recurrenceNextSpawned);
+
+  return out;
+}
+
+/**
+ * Builds a complete, firestore.rules-compliant AgencyTask document for legacy setDoc repair.
+ * Uses fallbackOwnerId ONLY when raw.ownerId is missing/empty/invalid (matching isTaskOwnerRepair).
+ * Returns null if no valid ownerId is available.
+ */
+export function prepareTaskRepairSetDocPayload<T>(
+  raw: Record<string, unknown>,
+  cleanUpdate: Partial<Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>,
+  serverTimestampValue: T,
+  fallbackOwnerId?: string
+): (Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> & {
+  ownerId: string;
+  createdAt: unknown;
+  updatedAt: T;
+}) | null {
+  const existingOwnerId = toSafeOptionalId(raw.ownerId);
+  const hasNonEmptyRawOwner = typeof raw.ownerId === 'string' && raw.ownerId.trim().length > 0;
+  // Never overwrite a non-empty existing ownerId string; only repair orphaned docs.
+  const ownerId =
+    existingOwnerId || (!hasNonEmptyRawOwner ? toSafeOptionalId(fallbackOwnerId) : '');
+  if (!ownerId) return null;
+
+  const rebuilt = sanitizeTaskPayload({
+    ...(raw as Omit<AgencyTask, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>),
+    ...cleanUpdate,
+  });
+
+  const createdAt = isFirestoreTimestampLike(raw.createdAt)
+    ? raw.createdAt
+    : serverTimestampValue;
+
+  return {
+    ...rebuilt,
+    ownerId,
+    createdAt,
+    updatedAt: serverTimestampValue,
+  };
+}
+
+/**
+ * Returns non-PII structural diagnostics describing which fields on a raw task doc
+ * would fail firestore.rules validation (field names and booleans only, no values).
+ */
+export function diagnoseLegacyTaskFields(
+  raw: Record<string, unknown>,
+  callerUid?: string | null,
+  callerEmail?: string | null
+): {
+  hasOwnerId: boolean;
+  ownerIdValid: boolean;
+  ownerMatchesAuth: boolean;
+  assignedMatchesAuth: boolean;
+  checkedInMatchesAuth: boolean;
+  assignedEmailMatchesAuth: boolean;
+  createdAtIsTimestamp: boolean;
+  updatedAtIsTimestamp: boolean;
+  invalidOrMissingFields: string[];
+} {
+  const validUnits = new Set(['ADCA', 'SB', 'SBS']);
+  const validTeams = new Set([
+    'founding', 'operation', 'marketing', 'ads', 'sales', 'content',
+    'video', 'photo', 'design', 'finance', 'surtiebhaiyo', 'surtiebhaiyo_studios',
+    'creative', 'strategy', 'engineering', 'accounts', 'operations',
+  ]);
+  const validPriorities = new Set(['low', 'medium', 'high']);
+  const validStatuses = new Set(['todo', 'in_progress', 'done']);
+  const allowedTaskKeys = new Set([
+    'title', 'description', 'dueDate', 'priority', 'status',
+    'linkedLeadId', 'linkedOrderId', 'linkedProjectId', 'linkedActivityId',
+    'assignedToUid', 'assignedToName', 'assignedToEmail',
+    'estimatedHours', 'checkedInAtMs', 'checkedInByUid', 'checkedInByName',
+    'accumulatedSeconds', 'sessionCount', 'lastCheckInTime', 'lastCheckOutTime',
+    'category', 'businessUnit', 'functionalTeam',
+    'recurrenceFrequency', 'recurrenceInterval', 'recurrenceCustomUnit',
+    'recurrenceDays', 'recurrenceMonthDay', 'recurrenceEndDate',
+    'recurrenceMaxCount', 'recurrenceCount', 'recurrenceParentId',
+    'recurrenceNextSpawned', 'ownerId', 'createdAt', 'updatedAt',
+  ]);
+
+  const invalidOrMissingFields: string[] = [];
+  if (typeof raw.title !== 'string' || raw.title.length < 1 || raw.title.length > 180) {
+    invalidOrMissingFields.push('title');
+  }
+  if (typeof raw.description !== 'string' || raw.description.length > 1200) {
+    invalidOrMissingFields.push('description');
+  }
+  if (typeof raw.dueDate !== 'string' || raw.dueDate.length > 32) {
+    invalidOrMissingFields.push('dueDate');
+  }
+  if (typeof raw.priority !== 'string' || !validPriorities.has(raw.priority)) {
+    invalidOrMissingFields.push('priority');
+  }
+  if (typeof raw.status !== 'string' || !validStatuses.has(raw.status)) {
+    invalidOrMissingFields.push('status');
+  }
+  if (typeof raw.category !== 'string' || raw.category.length > 40) {
+    invalidOrMissingFields.push('category');
+  }
+  if (
+    raw.businessUnit !== undefined &&
+    raw.businessUnit !== null &&
+    raw.businessUnit !== '' &&
+    (typeof raw.businessUnit !== 'string' || !validUnits.has(raw.businessUnit))
+  ) {
+    invalidOrMissingFields.push('businessUnit');
+  }
+  if (
+    raw.functionalTeam !== undefined &&
+    raw.functionalTeam !== null &&
+    raw.functionalTeam !== '' &&
+    (typeof raw.functionalTeam !== 'string' || !validTeams.has(raw.functionalTeam))
+  ) {
+    invalidOrMissingFields.push('functionalTeam');
+  }
+  if (
+    raw.checkedInAtMs !== undefined &&
+    raw.checkedInAtMs !== null &&
+    (typeof raw.checkedInAtMs !== 'number' || raw.checkedInAtMs <= 0)
+  ) {
+    invalidOrMissingFields.push('checkedInAtMs');
+  }
+  if (
+    typeof raw.linkedLeadId !== 'string' ||
+    (raw.linkedLeadId !== '' && !SAFE_ID_PATTERN.test(raw.linkedLeadId))
+  ) {
+    invalidOrMissingFields.push('linkedLeadId');
+  }
+  if (
+    typeof raw.linkedOrderId !== 'string' ||
+    (raw.linkedOrderId !== '' && !SAFE_ID_PATTERN.test(raw.linkedOrderId))
+  ) {
+    invalidOrMissingFields.push('linkedOrderId');
+  }
+  if (
+    raw.assignedToEmail !== undefined &&
+    raw.assignedToEmail !== null &&
+    (typeof raw.assignedToEmail !== 'string' ||
+      (raw.assignedToEmail !== '' && !SAFE_EMAIL_PATTERN.test(raw.assignedToEmail)))
+  ) {
+    invalidOrMissingFields.push('assignedToEmail');
+  }
+
+  const hasOwnerId = typeof raw.ownerId === 'string' && raw.ownerId.length > 0;
+  const ownerIdValid = typeof raw.ownerId === 'string' && SAFE_ID_PATTERN.test(raw.ownerId);
+  if (!ownerIdValid) invalidOrMissingFields.push('ownerId');
+
+  const createdAtIsTimestamp = isFirestoreTimestampLike(raw.createdAt);
+  if (!createdAtIsTimestamp) invalidOrMissingFields.push('createdAt');
+
+  const updatedAtIsTimestamp = isFirestoreTimestampLike(raw.updatedAt);
+  if (!updatedAtIsTimestamp) invalidOrMissingFields.push('updatedAt');
+
+  for (const key of Object.keys(raw)) {
+    if (!allowedTaskKeys.has(key)) invalidOrMissingFields.push(`unknown:${key}`);
+  }
+
+  const normalizedCallerEmail = typeof callerEmail === 'string' ? callerEmail.trim().toLowerCase() : '';
+  const normalizedAssignedEmail =
+    typeof raw.assignedToEmail === 'string' ? raw.assignedToEmail.trim().toLowerCase() : '';
+
+  return {
+    hasOwnerId,
+    ownerIdValid,
+    ownerMatchesAuth: Boolean(callerUid && raw.ownerId === callerUid),
+    assignedMatchesAuth: Boolean(callerUid && raw.assignedToUid === callerUid),
+    checkedInMatchesAuth: Boolean(callerUid && raw.checkedInByUid === callerUid),
+    assignedEmailMatchesAuth: Boolean(
+      normalizedCallerEmail && normalizedAssignedEmail && normalizedAssignedEmail === normalizedCallerEmail
+    ),
+    createdAtIsTimestamp,
+    updatedAtIsTimestamp,
+    invalidOrMissingFields,
+  };
 }
 
 /**

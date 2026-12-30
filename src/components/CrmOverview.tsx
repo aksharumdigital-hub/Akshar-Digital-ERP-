@@ -62,7 +62,7 @@ export function CrmOverview({
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Header & Quick Actions */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
@@ -81,25 +81,25 @@ export function CrmOverview({
             type="button"
             onClick={onExportCsv}
             disabled={leads.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 shrink-0" />
             Export CSV
           </button>
           <button
             type="button"
             onClick={() => onQuickCreate('opportunity')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             New opportunity
           </button>
           <button
             type="button"
             onClick={() => onQuickCreate('lead')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md transition-colors whitespace-nowrap"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             New lead
           </button>
         </div>
@@ -107,24 +107,24 @@ export function CrmOverview({
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-5 min-w-0">
           <p className="text-xs font-medium text-[#687080]">Active Leads</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+          <p className="mt-2 font-mono text-xl sm:text-2xl font-semibold text-[#0A0A0A] tabular-nums break-words">
             {stats.totalLeads}
           </p>
           <button
             type="button"
             onClick={() => onNavigate('leads')}
-            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#525866] hover:text-[#0A0A0A]"
+            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#525866] hover:text-[#0A0A0A] whitespace-nowrap"
           >
             Manage leads
             <ArrowRight className="w-3 h-3" />
           </button>
         </div>
 
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-5 min-w-0">
           <p className="text-xs font-medium text-[#687080]">Open Pipeline Value</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+          <p className="mt-2 font-mono text-xl sm:text-2xl font-semibold text-[#0A0A0A] tabular-nums break-words">
             {formatCurrency(stats.pipeline.totalPipelineValue, 'INR')}
           </p>
           <p className="mt-2 text-xs text-[#687080] tabular-nums">
@@ -132,9 +132,9 @@ export function CrmOverview({
           </p>
         </div>
 
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-5 min-w-0">
           <p className="text-xs font-medium text-[#687080]">Won Revenue &amp; Win Rate</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+          <p className="mt-2 font-mono text-xl sm:text-2xl font-semibold text-[#0A0A0A] tabular-nums break-words">
             {formatCurrency(stats.pipeline.wonValue, 'INR')}
           </p>
           <p className="mt-2 text-xs text-[#687080] tabular-nums">
@@ -142,9 +142,9 @@ export function CrmOverview({
           </p>
         </div>
 
-        <div className="bg-white border border-[#E5E5E2] rounded-lg p-5">
+        <div className="bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-5 min-w-0">
           <p className="text-xs font-medium text-[#687080]">22-Step Activity Completion</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
+          <p className="mt-2 font-mono text-xl sm:text-2xl font-semibold text-[#0A0A0A] tabular-nums break-words">
             {stats.activityCompletionPercent}%
           </p>
           <p className="mt-2 text-xs text-[#687080] tabular-nums">
@@ -179,9 +179,9 @@ export function CrmOverview({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Pipeline Value by Stage */}
-          <section className="lg:col-span-7 bg-white border border-[#E5E5E2] rounded-lg p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
+          <section className="lg:col-span-7 min-w-0 bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-[#0A0A0A]">Pipeline Value by Stage</h2>
                 <p className="text-xs text-[#687080] mt-0.5">
                   Opportunity value across active and won stages (INR ₹)
@@ -190,26 +190,27 @@ export function CrmOverview({
               <button
                 type="button"
                 onClick={() => onNavigate('opportunities')}
-                className="text-xs font-medium text-[#525866] hover:text-[#0A0A0A] inline-flex items-center gap-1 whitespace-nowrap"
+                className="text-xs font-medium text-[#525866] hover:text-[#0A0A0A] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 Open board
                 <ArrowRight className="w-3 h-3" />
               </button>
             </div>
-            <div className="mt-5 h-60 w-full">
+            <div className="mt-5 h-60 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={stageChartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <BarChart data={stageChartData} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
                   <XAxis
                     dataKey="stage"
-                    tick={{ fill: '#525866', fontSize: 12 }}
+                    tick={{ fill: '#525866', fontSize: 11 }}
                     axisLine={{ stroke: '#E4E6EB' }}
                     tickLine={false}
+                    interval={0}
                   />
                   <YAxis
                     tick={{ fill: '#687080', fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
-                    width={58}
+                    width={54}
                   />
                   <Tooltip
                     formatter={(val) => [formatCurrency(Number(val), 'INR'), 'Total']}
@@ -222,9 +223,9 @@ export function CrmOverview({
           </section>
 
           {/* 4-Group Activity Funnel */}
-          <section className="lg:col-span-5 bg-white border border-[#E5E5E2] rounded-lg p-6 flex flex-col">
-            <div className="flex items-start justify-between gap-4">
-              <div>
+          <section className="lg:col-span-5 min-w-0 bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-6 flex flex-col">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-[#0A0A0A]">22-Step Activity Funnel</h2>
                 <p className="text-xs text-[#687080] mt-0.5">
                   Completion across all {stats.totalRecords} CRM records
@@ -233,7 +234,7 @@ export function CrmOverview({
               <button
                 type="button"
                 onClick={() => onNavigate('activities')}
-                className="text-xs font-medium text-[#525866] hover:text-[#0A0A0A] inline-flex items-center gap-1 whitespace-nowrap"
+                className="text-xs font-medium text-[#525866] hover:text-[#0A0A0A] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 Tracker
                 <CheckSquare className="w-3 h-3" />
@@ -265,15 +266,15 @@ export function CrmOverview({
           </section>
 
           {/* Business Unit Breakdown Table */}
-          <section className="lg:col-span-12 bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-[#E5E5E2] flex items-center justify-between gap-4">
-              <div>
+          <section className="lg:col-span-12 min-w-0 bg-white border border-[#E5E5E2] rounded-lg overflow-hidden">
+            <div className="px-4 sm:px-6 py-4 border-b border-[#E5E5E2] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+              <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-[#0A0A0A]">Business Unit Breakdown</h2>
                 <p className="text-xs text-[#687080] mt-0.5">
                   Lead-to-opportunity split and pending outreach steps by unit
                 </p>
               </div>
-              <span className="font-mono text-xs text-[#525866] tabular-nums">
+              <span className="font-mono text-xs text-[#525866] tabular-nums whitespace-nowrap">
                 {stats.conversionRatePercent}% converted to opportunity
               </span>
             </div>
@@ -281,22 +282,24 @@ export function CrmOverview({
               <table className="w-full text-left border-collapse min-w-[640px]">
                 <thead>
                   <tr className="border-b border-[#E5E5E2] text-xs font-medium text-[#687080] bg-[#FAF9F7]">
-                    <th className="py-3 px-6">Unit</th>
+                    <th className="py-3 px-4 sm:px-6">Unit</th>
                     <th className="py-3 px-4 text-right">Leads</th>
                     <th className="py-3 px-4 text-right">Opportunities</th>
                     <th className="py-3 px-4 text-right">Open Pipeline</th>
                     <th className="py-3 px-4 text-right">Won Value</th>
-                    <th className="py-3 px-6 text-right">Pending Steps</th>
+                    <th className="py-3 px-4 sm:px-6 text-right">Pending Steps</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5E5E2] text-sm">
                   {unitRows.map(({ meta, row }) => (
                     <tr key={meta.id} className="hover:bg-[#F7F7F5] transition-colors">
-                      <td className="py-3.5 px-6">
-                        <span className="font-mono text-xs font-semibold text-[#0A0A0A]">
+                      <td className="py-3.5 px-4 sm:px-6">
+                        <span className="font-mono text-xs font-semibold text-[#0A0A0A] whitespace-nowrap">
                           {meta.label}
                         </span>
-                        <span className="ml-2 text-xs text-[#687080]">{meta.description}</span>
+                        <span className="block sm:inline sm:ml-2 text-xs text-[#687080]">
+                          {meta.description}
+                        </span>
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
                         {row.leads}

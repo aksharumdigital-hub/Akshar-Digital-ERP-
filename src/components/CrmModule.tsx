@@ -16,19 +16,23 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Clock,
   Columns3,
   Download,
   ExternalLink,
   GripVertical,
   History,
   List,
+  Pause,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Rows3,
   Search,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   AGENCY_SERVICES,
@@ -43,6 +47,7 @@ import {
   generateNextLeadCode,
   getActivityElapsedSeconds,
   getDefaultProbabilityForStage,
+  getLeadElapsedSeconds,
   getLeadRecordType,
   getSafeHttpUrl,
   LEAD_SORT_OPTIONS,
@@ -67,6 +72,7 @@ import {
 } from '../lib/leadTags';
 import { leadInputSchema } from '../lib/validation';
 import { LeadActivitiesPanel } from './LeadActivitiesPanel';
+import type { CrmActivityConfig } from '../lib/activityConfig';
 import { CrmHistoryTimeline } from './CrmHistoryTimeline';
 import { LeadTagEditorField, LeadTagList } from './LeadTagControls';
 import type {
@@ -96,6 +102,7 @@ interface CrmModuleProps {
   currentUserUid: string;
   currentUserName: string;
   isCrmAdmin?: boolean;
+  activityConfig?: CrmActivityConfig;
   activeView: 'leads' | 'opportunities';
   onChangeView: (view: 'leads' | 'opportunities') => void;
   defaultUnit?: BusinessUnit;
@@ -125,6 +132,8 @@ interface CrmModuleProps {
   onUpdateActivityStatus: (item: LeadActivityItem, status: CustomActivityStatus) => Promise<void>;
   onStartTimer: (item: LeadActivityItem) => Promise<void>;
   onStopTimer: (item: LeadActivityItem) => Promise<void>;
+  onStartLeadTimer?: (lead: Lead) => Promise<void>;
+  onStopLeadTimer?: (lead: Lead) => Promise<void>;
   onReassignActivity: (item: LeadActivityItem, assignee: AssignableUserOption) => Promise<void>;
   onDeleteActivity: (item: LeadActivityItem) => void;
 }
@@ -167,6 +176,7 @@ export function CrmModule({
   currentUserUid,
   currentUserName,
   isCrmAdmin = false,
+  activityConfig,
   activeView,
   onChangeView,
   defaultUnit = 'ADCA',
@@ -187,6 +197,8 @@ export function CrmModule({
   onUpdateActivityStatus,
   onStartTimer,
   onStopTimer,
+  onStartLeadTimer,
+  onStopLeadTimer,
   onReassignActivity,
   onDeleteActivity,
 }: CrmModuleProps) {
@@ -225,6 +237,8 @@ export function CrmModule({
     () => new Map()
   );
   const [pulsedStage, setPulsedStage] = useState<{ stage: LeadStage; nonce: number } | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [timerBusyId, setTimerBusyId] = useState<string | null>(null);
   const moveTimersRef = useRef<number[]>([]);
 
   useEffect(() => {
@@ -252,9 +266,30 @@ export function CrmModule({
     });
   }, [leads]);
 
+  const hasAnyRunningTimer = useMemo(
+    () =>
+      leadActivities.some(
+        (a) => typeof a.timerStartedAtMs === 'number' && a.timerStartedAtMs > 0
+      ) ||
+      leads.some((l) => typeof l.timerStartedAtMs === 'number' && l.timerStartedAtMs > 0),
+    [leadActivities, leads]
+  );
+
+  useEffect(() => {
+    if (!hasAnyRunningTimer) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasAnyRunningTimer]);
+
   const rawLeads = useMemo(
-    () => leads.filter((l) => getLeadRecordType(l) === 'lead'),
-    [leads]
+    () =>
+      leads
+        .filter((l) => getLeadRecordType(l) === 'lead')
+        .map((l) => {
+          const override = optimisticStages.get(l.id);
+          return override && override !== l.stage ? { ...l, stage: override } : l;
+        }),
+    [leads, optimisticStages]
   );
   const opportunities = useMemo(
     () =>
@@ -309,12 +344,14 @@ export function CrmModule({
       const prev = map.get(act.leadId) ?? { total: 0, done: 0, running: false, seconds: 0 };
       prev.total += 1;
       if (act.status === 'done') prev.done += 1;
-      if (act.timerStartedAtMs) prev.running = true;
-      prev.seconds += getActivityElapsedSeconds(act);
+      if (typeof act.timerStartedAtMs === 'number' && act.timerStartedAtMs > 0) {
+        prev.running = true;
+      }
+      prev.seconds += getActivityElapsedSeconds(act, nowMs);
       map.set(act.leadId, prev);
     }
     return map;
-  }, [leadActivities]);
+  }, [leadActivities, nowMs]);
 
   const activitySecondsByLeadId = useMemo(() => {
     const map = new Map<string, number>();
@@ -476,10 +513,13 @@ export function CrmModule({
     [opportunities]
   );
 
-  const activeSelected = useMemo(
-    () => (selectedLead ? leads.find((l) => l.id === selectedLead.id) || null : null),
-    [leads, selectedLead]
-  );
+  const activeSelected = useMemo(() => {
+    if (!selectedLead) return null;
+    const found = leads.find((l) => l.id === selectedLead.id);
+    if (!found) return null;
+    const override = optimisticStages.get(found.id);
+    return override && override !== found.stage ? { ...found, stage: override } : found;
+  }, [leads, selectedLead, optimisticStages]);
 
   const openNewModal = (
     targetType: LeadRecordType = section === 'leads' ? 'lead' : 'opportunity',
@@ -806,19 +846,90 @@ export function CrmModule({
     }
   };
 
+  const handleToggleLeadTimer = async (lead: Lead) => {
+    if (timerBusyId === lead.id) return;
+    const isRunning = typeof lead.timerStartedAtMs === 'number' && lead.timerStartedAtMs > 0;
+    if (isRunning && !onStopLeadTimer) return;
+    if (!isRunning && !onStartLeadTimer) return;
+    setTimerBusyId(lead.id);
+    try {
+      if (isRunning) {
+        await onStopLeadTimer?.(lead);
+      } else {
+        await onStartLeadTimer?.(lead);
+      }
+    } finally {
+      setTimerBusyId(null);
+    }
+  };
+
+  const renderLeadTimerControl = (
+    lead: Lead,
+    canEdit: boolean,
+    size: 'xs' | 'sm' = 'xs'
+  ) => {
+    const isRunning = typeof lead.timerStartedAtMs === 'number' && lead.timerStartedAtMs > 0;
+    const elapsed = getLeadElapsedSeconds(lead, nowMs);
+    const label = lead.company || lead.title;
+    const canToggle = canEdit && Boolean(isRunning ? onStopLeadTimer : onStartLeadTimer);
+
+    if (!canToggle) {
+      if (elapsed <= 0 && !isRunning) return null;
+      return (
+        <span
+          className={`inline-flex items-center gap-1 font-mono tabular-nums text-[#687080] ${
+            size === 'sm' ? 'text-xs' : 'text-[10px]'
+          }`}
+        >
+          <Clock className="w-3 h-3 shrink-0" />
+          {formatDurationSeconds(elapsed)}
+        </span>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        disabled={timerBusyId === lead.id}
+        onClick={(e) => {
+          e.stopPropagation();
+          void handleToggleLeadTimer(lead);
+        }}
+        aria-label={isRunning ? `Stop timer for ${label}` : `Start timer for ${label}`}
+        title={isRunning ? `Stop timer (${formatDurationSeconds(elapsed)})` : 'Start timer'}
+        className={`inline-flex items-center gap-1 font-mono font-semibold tabular-nums rounded border transition-colors whitespace-nowrap disabled:opacity-60 ${
+          size === 'sm' ? 'px-2.5 py-1 text-xs' : 'px-1.5 py-0.5 text-[10px]'
+        } ${
+          isRunning
+            ? 'bg-[#FFF8D6] border-[#FECD04] text-[#0A0A0A] hover:bg-[#FECD04]/50'
+            : 'bg-[#F7F7F5] border-[#E5E5E2] text-[#525866] hover:border-[#0A0A0A] hover:text-[#0A0A0A]'
+        }`}
+      >
+        {isRunning ? (
+          <Pause className={size === 'sm' ? 'w-3.5 h-3.5 shrink-0' : 'w-2.5 h-2.5 shrink-0'} />
+        ) : (
+          <Play className={size === 'sm' ? 'w-3.5 h-3.5 shrink-0' : 'w-2.5 h-2.5 shrink-0'} />
+        )}
+        <span>
+          {elapsed > 0 || isRunning ? formatDurationSeconds(elapsed) : 'Start'}
+        </span>
+      </button>
+    );
+  };
+
   const renderLinkItem = (label: string, value?: string) => {
     if (!value || !value.trim()) return null;
     const safeUrl = getSafeHttpUrl(value);
     return (
-      <div className="flex justify-between gap-4">
-        <dt className="text-[#687080]">{label}</dt>
+      <div className="flex justify-between gap-3 sm:gap-4 min-w-0">
+        <dt className="text-[#687080] shrink-0">{label}</dt>
         <dd className="text-right min-w-0">
           {safeUrl ? (
             <a
               href={safeUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-[#0A0A0A] hover:text-[#8A6D00] underline underline-offset-2 truncate max-w-[220px]"
+              className="inline-flex items-center gap-1 text-[#0A0A0A] hover:text-[#8A6D00] underline underline-offset-2 truncate max-w-[180px] sm:max-w-[220px]"
             >
               <span className="truncate">{value}</span>
               <ExternalLink className="w-3 h-3 shrink-0" />
@@ -834,10 +945,10 @@ export function CrmModule({
   const ownerSuggestions = ownerOptions;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Module Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#0A0A0A]">
             {section === 'leads' ? 'CRM Leads' : 'CRM Opportunities'}
           </h1>
@@ -847,7 +958,7 @@ export function CrmModule({
               : `${summary.openDeals} open · ${formatCurrency(summary.totalPipelineValue, 'INR')} total · ${formatCurrency(summary.weightedForecast, 'INR')} weighted forecast`}
           </p>
         </div>
-        <div className="flex items-center gap-2 self-start md:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
           <button
             type="button"
             onClick={onExportCsv}
@@ -869,15 +980,15 @@ export function CrmModule({
       </div>
 
       {/* Leads vs Opportunities Segmented Switch + Filters */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white border border-[#E5E5E2] rounded-lg p-3">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1">
-          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md" role="tablist" aria-label="CRM section">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white border border-[#E5E5E2] rounded-lg p-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
+          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md overflow-x-auto max-w-full no-scrollbar" role="tablist" aria-label="CRM section">
             <button
               type="button"
               role="tab"
               aria-selected={section === 'leads'}
               onClick={() => setSection('leads')}
-              className={`px-3 py-1 text-xs font-semibold rounded transition-colors whitespace-nowrap tabular-nums ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 section === 'leads' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
               }`}
             >
@@ -888,7 +999,7 @@ export function CrmModule({
               role="tab"
               aria-selected={section === 'opportunities'}
               onClick={() => setSection('opportunities')}
-              className={`px-3 py-1 text-xs font-semibold rounded transition-colors whitespace-nowrap tabular-nums ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 section === 'opportunities' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
               }`}
             >
@@ -896,7 +1007,7 @@ export function CrmModule({
             </button>
           </div>
 
-          <div className="relative flex-1 min-w-[200px] max-w-xs">
+          <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-xs">
             <Search className="w-4 h-4 text-[#687080] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
             <label htmlFor="crm-search" className="sr-only">
               Search CRM
@@ -918,7 +1029,7 @@ export function CrmModule({
             id="crm-stage-filter"
             value={stageFilter}
             onChange={(e) => setStageFilter(e.target.value as 'all' | LeadStage)}
-            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+            className="w-full sm:w-auto max-w-full px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
           >
             <option value="all">All stages</option>
             {PIPELINE_STAGES.map((s) => (
@@ -935,7 +1046,7 @@ export function CrmModule({
             id="crm-owner-filter"
             value={ownerFilter}
             onChange={(e) => setOwnerFilter(e.target.value)}
-            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+            className="w-full sm:w-auto max-w-full px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
           >
             <option value="all">All owners</option>
             {ownerOptions.map((owner) => (
@@ -949,7 +1060,7 @@ export function CrmModule({
             aria-label="Filter by assignment scope"
             value={scopeFilter}
             onChange={(e) => setScopeFilter(e.target.value as 'all' | 'mine' | 'created')}
-            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+            className="w-full sm:w-auto max-w-full px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
           >
             <option value="all">All visible</option>
             <option value="mine">Assigned to me</option>
@@ -960,7 +1071,7 @@ export function CrmModule({
             aria-label="Filter by source"
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value)}
-            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+            className="w-full sm:w-auto max-w-full px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
           >
             <option value="all">All sources</option>
             {sourceOptions.map((src) => (
@@ -974,7 +1085,7 @@ export function CrmModule({
             aria-label="Filter by service"
             value={serviceFilter}
             onChange={(e) => setServiceFilter(e.target.value)}
-            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+            className="w-full sm:w-auto max-w-full px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
           >
             <option value="all">All services</option>
             {serviceOptions.map((svc) => (
@@ -989,7 +1100,7 @@ export function CrmModule({
             aria-label="Filter by tag"
             value={tagFilter}
             onChange={(e) => setTagFilter(e.target.value)}
-            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+            className="w-full sm:w-auto max-w-full px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
           >
             <option value="all">All tags</option>
             <option value="untagged">Untagged</option>
@@ -1004,7 +1115,7 @@ export function CrmModule({
             aria-label="Filter by close date"
             value={dueFilter}
             onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
-            className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
+            className="w-full sm:w-auto max-w-full px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md text-[#0A0A0A]"
           >
             {DUE_DATE_BUCKET_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -1013,7 +1124,7 @@ export function CrmModule({
             ))}
           </select>
 
-          <div className="inline-flex items-center rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
+          <div className="inline-flex items-center w-full sm:w-auto rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
             <select
               aria-label="Sort leads and opportunities"
               value={sortBy}
@@ -1023,7 +1134,7 @@ export function CrmModule({
                 const meta = LEAD_SORT_OPTIONS.find((o) => o.id === next);
                 if (meta) setSortDir(meta.defaultDir);
               }}
-              className="px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
+              className="flex-1 sm:flex-none min-w-0 px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
             >
               {LEAD_SORT_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
@@ -1036,7 +1147,7 @@ export function CrmModule({
               onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
               aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
               title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-              className="px-2 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors"
+              className="px-2.5 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors shrink-0"
             >
               {sortDir === 'asc' ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
             </button>
@@ -1045,13 +1156,13 @@ export function CrmModule({
           <button
             type="button"
             onClick={() => setShowHistoryView((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
               showHistoryView
                 ? 'bg-[#0A0A0A] text-[#FECD04] border-[#0A0A0A]'
                 : 'bg-white text-[#0A0A0A] border-[#D0D5DD] hover:bg-[#F7F7F5]'
             }`}
           >
-            <History className="w-3.5 h-3.5" />
+            <History className="w-3.5 h-3.5 shrink-0" />
             History ({crmHistory.length})
           </button>
 
@@ -1059,9 +1170,9 @@ export function CrmModule({
             <button
               type="button"
               onClick={resetFilters}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-[#F7F7F5] hover:bg-[#EFEFEB] border border-[#E5E5E2] rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-[#F7F7F5] hover:bg-[#EFEFEB] border border-[#E5E5E2] rounded-md transition-colors whitespace-nowrap shrink-0"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
               Reset
             </button>
           )}
@@ -1078,7 +1189,7 @@ export function CrmModule({
         </div>
 
         {section === 'opportunities' && !showHistoryView && (
-          <div className="inline-flex items-center p-1 bg-[#F2F4F7] rounded-md self-start lg:self-auto">
+          <div className="inline-flex items-center p-1 bg-[#F2F4F7] rounded-md self-start lg:self-auto overflow-x-auto max-w-full shrink-0 no-scrollbar">
             <button
               type="button"
               onClick={() => setViewMode('kanban')}
@@ -1199,7 +1310,11 @@ export function CrmModule({
                       <tr
                         key={lead.id}
                         className={`transition-colors ${
-                          isSelected ? 'bg-[#FFFDF0]' : 'hover:bg-[#F7F7F5]'
+                          isSelected
+                            ? 'bg-[#FFFDF0]'
+                            : lead.stage === 'lost'
+                              ? 'bg-[#FEF2F2]/35 hover:bg-[#FEF2F2]/55'
+                              : 'hover:bg-[#F7F7F5]'
                         }`}
                       >
                         <td className="py-3 pl-4 pr-2 w-10">
@@ -1226,9 +1341,22 @@ export function CrmModule({
                             onClick={() => openDrawer(lead, 'overview')}
                             className="text-left group"
                           >
-                            <p className="font-medium text-[#0A0A0A] group-hover:text-[#8A6D00]">
-                              {lead.company}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p
+                                className={`font-medium group-hover:text-[#8A6D00] ${
+                                  lead.stage === 'lost'
+                                    ? 'text-[#687080] line-through decoration-[#DC2626]/50'
+                                    : 'text-[#0A0A0A]'
+                                }`}
+                              >
+                                {lead.company}
+                              </p>
+                              {lead.stage === 'lost' && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[#FEE2E2] text-[#B91C1C] border border-[#FECACA]">
+                                  Lost
+                                </span>
+                              )}
+                            </div>
                             <p className="text-xs text-[#687080] tabular-nums">
                               {lead.contactName}
                               {lead.contactPhone ? ` · ${lead.contactPhone}` : ''}
@@ -1295,45 +1423,77 @@ export function CrmModule({
                           {formatCurrency(lead.expectedRevenue, 'INR')}
                         </td>
                         <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            onClick={() => openDrawer(lead, 'activities')}
-                            className="inline-flex items-center gap-2 text-left hover:opacity-80"
-                          >
-                            <CheckSquare className="w-3.5 h-3.5 text-[#525866]" />
-                            <div>
-                              <span
-                                className={`font-mono text-xs font-semibold tabular-nums ${
-                                  prog.running ? 'text-[#8A6D00]' : 'text-[#0A0A0A]'
-                                }`}
-                              >
-                                {prog.total === 0 ? 'Add' : `${prog.done}/${prog.total}`}
-                                {prog.seconds > 0 && (
-                                  <span className="ml-1 font-normal text-[#687080]">
-                                    · {formatDurationSeconds(prog.seconds)}
-                                  </span>
-                                )}
-                              </span>
-                              <div className="w-16 h-1 bg-[#E5E5E2] rounded-full overflow-hidden mt-0.5">
-                                <div
-                                  className="h-full bg-[#FECD04]"
-                                  style={{ width: `${pct}%` }}
-                                />
+                          <div className="flex flex-col items-start gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openDrawer(lead, 'activities')}
+                              className="inline-flex items-center gap-2 text-left hover:opacity-80"
+                            >
+                              <CheckSquare className="w-3.5 h-3.5 text-[#525866]" />
+                              <div>
+                                <span
+                                  className={`font-mono text-xs font-semibold tabular-nums ${
+                                    prog.running ? 'text-[#8A6D00]' : 'text-[#0A0A0A]'
+                                  }`}
+                                >
+                                  {prog.total === 0 ? 'Add' : `${prog.done}/${prog.total}`}
+                                  {prog.seconds > 0 && (
+                                    <span className="ml-1 font-normal text-[#687080]">
+                                      · {formatDurationSeconds(prog.seconds)}
+                                    </span>
+                                  )}
+                                </span>
+                                <div className="w-16 h-1 bg-[#E5E5E2] rounded-full overflow-hidden mt-0.5">
+                                  <div
+                                    className="h-full bg-[#FECD04]"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
                               </div>
-                            </div>
-                          </button>
+                            </button>
+                            {renderLeadTimerControl(lead, canBulkEdit, 'xs')}
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={mutatingLeadId === lead.id}
-                              onClick={() => void handleConvertToOpportunity(lead)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded transition-colors disabled:opacity-60"
-                            >
-                              {mutatingLeadId === lead.id ? 'Converting...' : 'Convert'}
-                              <ArrowRight className="w-3 h-3" />
-                            </button>
+                            {lead.stage === 'lost' ? (
+                              canBulkEdit && (
+                                <button
+                                  type="button"
+                                  disabled={mutatingLeadId === lead.id}
+                                  onClick={() => void handleStageChange(lead, 'new')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded transition-colors disabled:opacity-60"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  Reopen
+                                </button>
+                              )
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={mutatingLeadId === lead.id}
+                                  onClick={() => void handleConvertToOpportunity(lead)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded transition-colors disabled:opacity-60"
+                                >
+                                  {mutatingLeadId === lead.id ? 'Saving...' : 'Convert'}
+                                  <ArrowRight className="w-3 h-3" />
+                                </button>
+                                {canBulkEdit && (
+                                  <button
+                                    type="button"
+                                    disabled={mutatingLeadId === lead.id}
+                                    onClick={() => void handleStageChange(lead, 'lost')}
+                                    aria-label={`Mark lead ${lead.company} as lost`}
+                                    title="Mark lead as Lost"
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-[#DC2626] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded transition-colors disabled:opacity-60"
+                                  >
+                                    <XCircle className="w-3 h-3" />
+                                    Lost
+                                  </button>
+                                )}
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEditModal(lead)}
@@ -1389,8 +1549,8 @@ export function CrmModule({
           </button>
         </div>
       ) : viewMode === 'kanban' ? (
-        <div className="overflow-x-auto pb-2">
-          <div className="grid grid-flow-col auto-cols-[276px] gap-4 min-w-max">
+        <div className="overflow-x-auto pb-2 snap-x snap-mandatory -mx-1 px-1">
+          <div className="grid grid-flow-col auto-cols-[min(276px,82vw)] sm:auto-cols-[276px] gap-3 sm:gap-4 min-w-max">
             {PIPELINE_STAGES.filter((s) => stageFilter === 'all' || s.id === stageFilter).map((stage) => {
               const stageLeads = filteredRecords.filter((l) => l.stage === stage.id);
               const metrics = computeSwimlaneMetrics(filteredRecords, stage.id);
@@ -1403,14 +1563,14 @@ export function CrmModule({
                   onDragOver={(e) => handleStageDragOver(e, stage.id)}
                   onDragLeave={(e) => handleStageDragLeave(e, stage.id)}
                   onDrop={(e) => handleStageDrop(e, stage.id)}
-                  className={`rounded-lg p-3 flex flex-col min-h-[340px] transition-all duration-200 border-2 ${
+                  className={`snap-start rounded-lg p-3 flex flex-col min-h-[340px] transition-all duration-200 border-2 ${
                     isDropActive
                       ? 'bg-[#FFFBEB] border-dashed border-[#D97706] ring-2 ring-[#FECD04]/60 shadow-[0_12px_28px_-14px_rgba(217,119,6,0.45)] -translate-y-0.5'
                       : 'bg-[#F2F4F7] border-transparent'
                   }`}
                 >
                   <div className="flex items-baseline justify-between gap-2 px-1 pb-3 border-b border-[#E5E5E2]">
-                    <div>
+                    <div className="min-w-0">
                       <h2 className={`text-sm font-semibold ${stage.accentClass}`}>{stage.label}</h2>
                       <p
                         key={isStagePulsed ? `bump-${pulsedStage?.nonce}` : 'static'}
@@ -1425,7 +1585,7 @@ export function CrmModule({
                       type="button"
                       onClick={() => openNewModal('opportunity', stage.id)}
                       aria-label={`Add opportunity to ${stage.label}`}
-                      className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded transition-colors"
+                      className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded transition-colors shrink-0"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -1537,7 +1697,7 @@ export function CrmModule({
                                     {lead.probability}% · {lead.serviceType}
                                   </p>
                                 </button>
-                                <div className="mt-2">
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                                   <LeadTagList
                                     tags={lead.tags}
                                     catalog={tagCatalog}
@@ -1550,6 +1710,7 @@ export function CrmModule({
                                         : undefined
                                     }
                                   />
+                                  {renderLeadTimerControl(lead, canBulkEdit, 'xs')}
                                 </div>
                               </div>
                             </div>
@@ -1576,7 +1737,7 @@ export function CrmModule({
                                   onClick={() => openEditModal(lead)}
                                   aria-label={`Edit opportunity ${lead.title}`}
                                   title="Edit"
-                                  className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                  className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
@@ -1585,7 +1746,7 @@ export function CrmModule({
                                   onClick={() => openDrawer(lead, 'history')}
                                   aria-label={`History for ${lead.title}`}
                                   title="History"
-                                  className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                  className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
                                 >
                                   <History className="w-3.5 h-3.5" />
                                 </button>
@@ -1595,7 +1756,7 @@ export function CrmModule({
                                     onClick={() => onDeleteLead(lead)}
                                     aria-label={`Delete opportunity ${lead.title}`}
                                     title="Delete"
-                                    className="p-1 text-[#687080] hover:text-[#DC2626] rounded"
+                                    className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1798,7 +1959,7 @@ export function CrmModule({
                                       </span>
                                     </div>
                                   </button>
-                                  <div className="mt-2">
+                                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                                     <LeadTagList
                                       tags={lead.tags}
                                       catalog={tagCatalog}
@@ -1811,6 +1972,7 @@ export function CrmModule({
                                           : undefined
                                       }
                                     />
+                                    {renderLeadTimerControl(lead, canBulkEdit, 'xs')}
                                   </div>
                                 </div>
                               </div>
@@ -1838,7 +2000,7 @@ export function CrmModule({
                                     onClick={() => openEditModal(lead)}
                                     aria-label={`Edit opportunity ${lead.title}`}
                                     title="Edit"
-                                    className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                    className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -1847,7 +2009,7 @@ export function CrmModule({
                                     onClick={() => openDrawer(lead, 'history')}
                                     aria-label={`History for ${lead.title}`}
                                     title="History"
-                                    className="p-1 text-[#687080] hover:text-[#0A0A0A] rounded"
+                                    className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded"
                                   >
                                     <History className="w-3.5 h-3.5" />
                                   </button>
@@ -1857,7 +2019,7 @@ export function CrmModule({
                                       onClick={() => onDeleteLead(lead)}
                                       aria-label={`Delete opportunity ${lead.title}`}
                                       title="Delete"
-                                      className="p-1 text-[#687080] hover:text-[#DC2626] rounded"
+                                      className="p-1.5 text-[#687080] hover:text-[#DC2626] rounded"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>
@@ -1899,7 +2061,7 @@ export function CrmModule({
                 <th className="py-3 px-4">Business &amp; Contact</th>
                 <th className="py-3 px-4">Service</th>
                 <th className="py-3 px-4">Stage</th>
-                <th className="py-3 px-4">Activities</th>
+                <th className="py-3 px-4">Activities &amp; Time</th>
                 <th className="py-3 px-4 text-right">Est. Value</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -1983,13 +2145,23 @@ export function CrmModule({
                       </select>
                     </td>
                     <td className="py-3 px-4">
-                      <button
-                        type="button"
-                        onClick={() => openDrawer(lead, 'activities')}
-                        className="font-mono text-xs text-[#0A0A0A] underline underline-offset-2 tabular-nums"
-                      >
-                        {prog.done}/{prog.total}
-                      </button>
+                      <div className="flex flex-col items-start gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openDrawer(lead, 'activities')}
+                          className={`font-mono text-xs underline underline-offset-2 tabular-nums ${
+                            prog.running ? 'text-[#8A6D00] font-semibold' : 'text-[#0A0A0A]'
+                          }`}
+                        >
+                          {prog.done}/{prog.total}
+                          {prog.seconds > 0 && (
+                            <span className="ml-1 font-normal text-[#687080]">
+                              · {formatDurationSeconds(prog.seconds)}
+                            </span>
+                          )}
+                        </button>
+                        {renderLeadTimerControl(lead, canBulkEdit, 'xs')}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0A0A0A]">
                       {formatCurrency(lead.expectedRevenue, 'INR')}
@@ -2037,14 +2209,14 @@ export function CrmModule({
 
       {/* Pipeline Chart (Opportunities view) */}
       {section === 'opportunities' && opportunities.length > 0 && (
-        <section className="bg-white border border-[#E5E5E2] rounded-lg p-6">
+        <section className="min-w-0 bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-6">
           <h2 className="text-sm font-semibold text-[#0A0A0A]">Pipeline value by stage</h2>
           <p className="text-xs text-[#687080] mt-0.5">Active and won opportunity totals (INR ₹)</p>
-          <div className="mt-4 h-52 w-full">
+          <div className="mt-4 h-52 w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <XAxis dataKey="stage" tick={{ fill: '#525866', fontSize: 12 }} axisLine={{ stroke: '#E4E6EB' }} tickLine={false} />
-                <YAxis tick={{ fill: '#687080', fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
+              <BarChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <XAxis dataKey="stage" tick={{ fill: '#525866', fontSize: 11 }} axisLine={{ stroke: '#E4E6EB' }} tickLine={false} interval={0} />
+                <YAxis tick={{ fill: '#687080', fontSize: 11 }} axisLine={false} tickLine={false} width={54} />
                 <Tooltip
                   formatter={(val) => [formatCurrency(Number(val), 'INR'), 'Total']}
                   contentStyle={{ borderColor: '#E4E6EB', borderRadius: 6, fontSize: 12 }}
@@ -2122,7 +2294,7 @@ export function CrmModule({
               <button
                 type="button"
                 onClick={() => setDrawerTab('overview')}
-                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
+                className={`py-1.5 px-1 text-[11px] sm:text-xs font-semibold rounded whitespace-nowrap truncate transition-colors ${
                   drawerTab === 'overview' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
                 }`}
               >
@@ -2131,7 +2303,7 @@ export function CrmModule({
               <button
                 type="button"
                 onClick={() => setDrawerTab('activities')}
-                className={`py-1.5 text-xs font-semibold rounded transition-colors tabular-nums ${
+                className={`py-1.5 px-1 text-[11px] sm:text-xs font-semibold rounded whitespace-nowrap truncate transition-colors tabular-nums ${
                   drawerTab === 'activities' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
                 }`}
               >
@@ -2140,7 +2312,7 @@ export function CrmModule({
               <button
                 type="button"
                 onClick={() => setDrawerTab('history')}
-                className={`py-1.5 text-xs font-semibold rounded transition-colors tabular-nums ${
+                className={`py-1.5 px-1 text-[11px] sm:text-xs font-semibold rounded whitespace-nowrap truncate transition-colors tabular-nums ${
                   drawerTab === 'history' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
                 }`}
               >
@@ -2172,6 +2344,7 @@ export function CrmModule({
                   currentUserUid={currentUserUid}
                   currentUserName={currentUserName}
                   isCrmAdmin={isCrmAdmin}
+                  activityConfig={activityConfig}
                   onCreateActivity={onCreateActivity}
                   onUpdateActivity={onUpdateActivity}
                   onUpdateActivityStatus={onUpdateActivityStatus}
@@ -2183,7 +2356,7 @@ export function CrmModule({
                 />
               ) : (
                 <>
-                  <div className="grid grid-cols-2 gap-4 pb-4 border-b border-[#E5E5E2]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 pb-4 border-b border-[#E5E5E2]">
                     <div>
                       <p className="text-xs text-[#687080]">Estimated value</p>
                       <p className="mt-1 font-mono text-lg font-semibold text-[#0A0A0A] tabular-nums">
@@ -2198,6 +2371,35 @@ export function CrmModule({
                           ({activeSelected.businessUnit ?? 'ADCA'})
                         </span>
                       </p>
+                    </div>
+                    <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F1F4]">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-[#687080]">
+                          {getLeadRecordType(activeSelected) === 'lead'
+                            ? 'Lead timer'
+                            : 'Opportunity timer'}
+                        </span>
+                        {renderLeadTimerControl(
+                          activeSelected,
+                          isCrmAdmin ||
+                            activeSelected.ownerId === currentUserUid ||
+                            activeSelected.assignedToUid === currentUserUid,
+                          'sm'
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDrawerTab('activities')}
+                        className="inline-flex items-center gap-1.5 text-xs font-mono text-[#525866] hover:text-[#0A0A0A] tabular-nums"
+                      >
+                        <CheckSquare className="w-3.5 h-3.5" />
+                        <span>
+                          Activities:{' '}
+                          {formatDurationSeconds(
+                            activityStatsByLead.get(activeSelected.id)?.seconds ?? 0
+                          )}
+                        </span>
+                      </button>
                     </div>
                   </div>
 
@@ -2293,20 +2495,59 @@ export function CrmModule({
                   )}
 
                   {getLeadRecordType(activeSelected) === 'lead' ? (
-                    <button
-                      type="button"
-                      disabled={mutatingLeadId === activeSelected.id}
-                      onClick={() => void handleConvertToOpportunity(activeSelected)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors disabled:opacity-60"
-                    >
-                      {mutatingLeadId === activeSelected.id
-                        ? 'Converting...'
-                        : 'Convert Lead to Opportunity'}
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
+                    <div className="space-y-2.5">
+                      {activeSelected.stage === 'lost' ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2.5">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C1C]">
+                            <XCircle className="w-4 h-4 shrink-0" />
+                            Marked as Lost
+                          </span>
+                          {(isCrmAdmin ||
+                            activeSelected.ownerId === currentUserUid ||
+                            activeSelected.assignedToUid === currentUserUid) && (
+                            <button
+                              type="button"
+                              disabled={mutatingLeadId === activeSelected.id}
+                              onClick={() => void handleStageChange(activeSelected, 'new')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded transition-colors disabled:opacity-60"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Reopen Lead
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <button
+                            type="button"
+                            disabled={mutatingLeadId === activeSelected.id}
+                            onClick={() => void handleConvertToOpportunity(activeSelected)}
+                            className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors disabled:opacity-60"
+                          >
+                            {mutatingLeadId === activeSelected.id
+                              ? 'Saving...'
+                              : 'Convert to Opportunity'}
+                            <ArrowRight className="w-4 h-4" />
+                          </button>
+                          {(isCrmAdmin ||
+                            activeSelected.ownerId === currentUserUid ||
+                            activeSelected.assignedToUid === currentUserUid) && (
+                            <button
+                              type="button"
+                              disabled={mutatingLeadId === activeSelected.id}
+                              onClick={() => void handleStageChange(activeSelected, 'lost')}
+                              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-[#DC2626] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded-md transition-colors disabled:opacity-60"
+                            >
+                              <XCircle className="w-4 h-4" />
+                              Mark as Lost
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <div className="pt-4 border-t border-[#E5E5E2] space-y-3">
-                      <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
                         <label htmlFor="drawer-stage-select" className="text-xs font-medium text-[#525866]">
                           Pipeline stage
                         </label>
@@ -2315,7 +2556,7 @@ export function CrmModule({
                           value={activeSelected.stage}
                           disabled={mutatingLeadId === activeSelected.id}
                           onChange={(e) => void handleStageChange(activeSelected, e.target.value as LeadStage)}
-                          className="px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] rounded-md disabled:opacity-60"
+                          className="w-full sm:w-auto px-3 py-1.5 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] rounded-md disabled:opacity-60"
                         >
                           {PIPELINE_STAGES.map((st) => (
                             <option key={st.id} value={st.id}>
@@ -2361,13 +2602,13 @@ export function CrmModule({
       {/* Create / Edit Lead or Opportunity Modal */}
       {showCreateModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#14161A]/45 px-4 py-6"
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-[#14161A]/45 px-3 py-4 sm:px-4 sm:py-6"
           role="dialog"
           aria-modal="true"
           aria-labelledby="lead-modal-title"
         >
-          <div className="w-full max-w-2xl max-h-full overflow-y-auto bg-white border border-[#E5E5E2] rounded-lg p-6">
-            <div className="flex items-center justify-between pb-4 border-b border-[#E5E5E2]">
+          <div className="w-full max-w-2xl max-h-[92vh] sm:max-h-[90vh] overflow-y-auto my-auto bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-6">
+            <div className="sticky top-0 z-10 bg-white flex items-center justify-between pb-4 border-b border-[#E5E5E2]">
               <h2 id="lead-modal-title" className="text-base font-semibold text-[#0A0A0A]">
                 {editingLead
                   ? `Edit ${form.recordType === 'lead' ? 'lead' : 'opportunity'}`
@@ -2380,7 +2621,7 @@ export function CrmModule({
                 disabled={saving}
                 onClick={closeModal}
                 aria-label="Close modal"
-                className="p-1 text-[#687080] hover:text-[#0A0A0A] disabled:opacity-50"
+                className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded-md disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2390,7 +2631,7 @@ export function CrmModule({
               <button
                 type="button"
                 onClick={() => setModalTab('details')}
-                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
+                className={`py-1.5 px-2 text-[11px] sm:text-xs font-semibold rounded truncate transition-colors ${
                   modalTab === 'details' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
                 }`}
               >
@@ -2399,7 +2640,7 @@ export function CrmModule({
               <button
                 type="button"
                 onClick={() => setModalTab('online')}
-                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
+                className={`py-1.5 px-2 text-[11px] sm:text-xs font-semibold rounded truncate transition-colors ${
                   modalTab === 'online' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
                 }`}
               >
@@ -2796,19 +3037,19 @@ export function CrmModule({
                 </div>
               )}
 
-              <div className="pt-3 border-t border-[#E5E5E2] flex items-center justify-end gap-3">
+              <div className="pt-3 border-t border-[#E5E5E2] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-3">
                 <button
                   type="button"
                   disabled={saving}
                   onClick={closeModal}
-                  className="px-4 py-2 text-sm font-medium text-[#0A0A0A] border border-[#D0D5DD] rounded-md hover:bg-[#F7F7F5] disabled:opacity-60"
+                  className="px-4 py-2 text-sm font-medium text-[#0A0A0A] border border-[#D0D5DD] rounded-md hover:bg-[#F7F7F5] whitespace-nowrap disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md disabled:opacity-60"
+                  className="px-4 py-2 text-sm font-medium text-white bg-[#0A0A0A] hover:bg-[#222222] rounded-md whitespace-nowrap disabled:opacity-60"
                 >
                   {saving
                     ? 'Saving...'
@@ -2829,7 +3070,7 @@ export function CrmModule({
         <div
           role="region"
           aria-label="Bulk actions for selected records"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-24px)] max-w-2xl bg-[#0A0A0A] text-white border border-[#2E2E2E] rounded-xl shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          className="fixed bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-24px)] max-w-2xl bg-[#0A0A0A] text-white border border-[#2E2E2E] rounded-xl shadow-2xl px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
             <span className="font-mono text-xs font-bold text-[#FECD04] tabular-nums whitespace-nowrap">
@@ -2846,7 +3087,7 @@ export function CrmModule({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <label htmlFor="crm-bulk-stage-select" className="sr-only">
               Target stage for selected records
             </label>
@@ -2855,7 +3096,7 @@ export function CrmModule({
               value={bulkStage}
               disabled={bulkBusy}
               onChange={(e) => setBulkStage(e.target.value as LeadStage)}
-              className="px-2.5 py-1.5 text-xs font-medium bg-[#1A1A1A] text-white border border-[#3A3A3A] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/60"
+              className="flex-1 sm:flex-none min-w-0 px-2.5 py-1.5 text-xs font-medium bg-[#1A1A1A] text-white border border-[#3A3A3A] rounded-md focus:outline-none focus:ring-2 focus:ring-[#FECD04]/60"
             >
               {PIPELINE_STAGES.map((st) => (
                 <option key={st.id} value={st.id}>

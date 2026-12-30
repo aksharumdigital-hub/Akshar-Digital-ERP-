@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,17 +21,22 @@ import {
   buildSafeMailtoUrl,
   collectUniqueSortedOptions,
   CUSTOM_ACTIVITY_STATUSES,
-  CUSTOM_ACTIVITY_TYPES,
   DUE_DATE_BUCKET_OPTIONS,
   formatDurationSeconds,
   getActivityElapsedSeconds,
-  LEAD_ACTIVITIES,
   matchesDueDateBucket,
   sortActivities,
   type ActivitySortField,
   type DueDateBucketFilter,
   type SortDirection,
 } from '../lib/domain';
+import {
+  DEFAULT_CRM_ACTIVITY_CONFIG,
+  findActivityTitleMatch,
+  mergeActivityTypeOptions,
+  resolveActivityTypeLabel,
+  type CrmActivityConfig,
+} from '../lib/activityConfig';
 import { leadActivityItemInputSchema } from '../lib/validation';
 import { CrmHistoryTimeline } from './CrmHistoryTimeline';
 import type {
@@ -55,6 +61,8 @@ interface CrmActivitiesViewProps {
   currentUserUid: string;
   currentUserName: string;
   isCrmAdmin?: boolean;
+  activityConfig?: CrmActivityConfig;
+  onOpenSettings?: () => void;
   onCreateActivity: (
     data: Omit<LeadActivityItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     notifyAssignee: boolean
@@ -77,6 +85,8 @@ export function CrmActivitiesView({
   currentUserUid,
   currentUserName,
   isCrmAdmin = false,
+  activityConfig = DEFAULT_CRM_ACTIVITY_CONFIG,
+  onOpenSettings,
   onCreateActivity,
   onUpdateActivity,
   onUpdateActivityStatus,
@@ -85,6 +95,7 @@ export function CrmActivitiesView({
   onDeleteActivity,
 }: CrmActivitiesViewProps) {
   const todayIso = new Date().toISOString().slice(0, 10);
+  const defaultTypeId = activityConfig.types[0]?.id ?? 'call';
   const [viewTab, setViewTab] = useState<'list' | 'history'>('list');
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'running'>('all');
@@ -99,7 +110,7 @@ export function CrmActivitiesView({
   const [editingActivity, setEditingActivity] = useState<LeadActivityItem | null>(null);
   const [leadId, setLeadId] = useState('');
   const [title, setTitle] = useState('');
-  const [activityType, setActivityType] = useState<CustomActivityType>('call');
+  const [activityType, setActivityType] = useState<CustomActivityType>(defaultTypeId);
   const [status, setStatus] = useState<CustomActivityStatus>('todo');
   const [assignedToUid, setAssignedToUid] = useState(currentUserUid);
   const [dueDate, setDueDate] = useState(todayIso);
@@ -140,6 +151,24 @@ export function CrmActivitiesView({
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }, [assignableUsers, activities]);
 
+  const filterTypeOptions = useMemo(
+    () =>
+      mergeActivityTypeOptions(
+        activityConfig.types,
+        activities.map((a) => a.activityType)
+      ),
+    [activityConfig.types, activities]
+  );
+
+  const modalTypeOptions = useMemo(
+    () =>
+      mergeActivityTypeOptions(
+        activityConfig.types,
+        editingActivity ? [editingActivity.activityType] : []
+      ),
+    [activityConfig.types, editingActivity]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const matched = activities.filter((a) => {
@@ -157,17 +186,20 @@ export function CrmActivitiesView({
       const isClosed = a.status === 'done' || a.status === 'cancelled';
       if (!matchesDueDateBucket(a.dueDate, dueFilter, todayIso, isClosed)) return false;
       if (!q) return true;
+      const typeLabel = resolveActivityTypeLabel(a.activityType, activityConfig.types).toLowerCase();
       return (
         a.title.toLowerCase().includes(q) ||
         a.company.toLowerCase().includes(q) ||
         a.assignedToName.toLowerCase().includes(q) ||
         a.leadCode.toLowerCase().includes(q) ||
-        (a.activityType || '').toLowerCase().includes(q)
+        (a.activityType || '').toLowerCase().includes(q) ||
+        typeLabel.includes(q)
       );
     });
     return sortActivities(matched, sortBy, sortDir, nowMs, true);
   }, [
     activities,
+    activityConfig.types,
     scopeFilter,
     statusFilter,
     typeFilter,
@@ -218,7 +250,7 @@ export function CrmActivitiesView({
     setEditingActivity(null);
     setLeadId(leads[0]?.id || '');
     setTitle('');
-    setActivityType('call');
+    setActivityType(defaultTypeId);
     setStatus('todo');
     setNotes('');
     setDueDate(todayIso);
@@ -303,22 +335,22 @@ export function CrmActivitiesView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#0A0A0A]">
             Activities &amp; Timers
           </h1>
           <p className="mt-1 text-sm text-[#687080]">
-            Custom lead activities assigned across users — stopping a timer automatically logs to Timesheets.
+            Custom lead activities assigned across users — live timers log time directly on each activity.
           </p>
         </div>
-        <div className="flex items-center gap-2 self-start md:self-auto">
-          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md">
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto max-w-full">
+          <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md overflow-x-auto max-w-full no-scrollbar">
             <button
               type="button"
               onClick={() => setViewTab('list')}
-              className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 viewTab === 'list' ? 'bg-[#0A0A0A] text-white' : 'text-[#525866] hover:text-[#0A0A0A]'
               }`}
             >
@@ -327,23 +359,35 @@ export function CrmActivitiesView({
             <button
               type="button"
               onClick={() => setViewTab('history')}
-              className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold rounded transition-colors ${
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 viewTab === 'history'
                   ? 'bg-[#0A0A0A] text-[#FECD04]'
                   : 'text-[#525866] hover:text-[#0A0A0A]'
               }`}
             >
-              <History className="w-3.5 h-3.5" />
+              <History className="w-3.5 h-3.5 shrink-0" />
               History ({crmHistory.filter((h) => h.entityType === 'activity').length})
             </button>
           </div>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Configure activity titles & types"
+              aria-label="Configure activity titles and types"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#525866] hover:text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:border-[#0A0A0A] rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" />
+              Configure
+            </button>
+          )}
           <button
             type="button"
             onClick={openCreate}
             disabled={leads.length === 0}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             New activity
           </button>
         </div>
@@ -388,8 +432,8 @@ export function CrmActivitiesView({
       ) : (
         <>
           {/* Filters */}
-          <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5">
-        <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md">
+          <div className="bg-white border border-[#E5E5E2] rounded-lg p-3 flex flex-wrap items-center gap-2.5 min-w-0">
+        <div className="inline-flex items-center p-1 bg-[#F2F2EE] rounded-md overflow-x-auto max-w-full no-scrollbar">
           {(
             [
               ['all', 'All'],
@@ -401,7 +445,7 @@ export function CrmActivitiesView({
               key={id}
               type="button"
               onClick={() => setScopeFilter(id)}
-              className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+              className={`px-3 py-1 text-xs font-semibold rounded whitespace-nowrap shrink-0 transition-colors ${
                 scopeFilter === id
                   ? 'bg-[#0A0A0A] text-white'
                   : 'text-[#525866] hover:text-[#0A0A0A]'
@@ -412,7 +456,7 @@ export function CrmActivitiesView({
           ))}
         </div>
 
-        <div className="relative flex-1 min-w-[200px] max-w-xs">
+        <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-xs">
           <Search className="w-4 h-4 text-[#687080] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
@@ -427,7 +471,7 @@ export function CrmActivitiesView({
           aria-label="Filter by status"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as 'all' | CustomActivityStatus)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+          className="w-full sm:w-auto px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
           <option value="all">All statuses</option>
           {CUSTOM_ACTIVITY_STATUSES.map((s) => (
@@ -441,10 +485,10 @@ export function CrmActivitiesView({
           aria-label="Filter by activity type"
           value={typeFilter}
           onChange={(e) => setTypeFilter(e.target.value as 'all' | CustomActivityType)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+          className="w-full sm:w-auto px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
           <option value="all">All types</option>
-          {CUSTOM_ACTIVITY_TYPES.map((t) => (
+          {filterTypeOptions.map((t) => (
             <option key={t.id} value={t.id}>
               {t.label}
             </option>
@@ -455,7 +499,7 @@ export function CrmActivitiesView({
           aria-label="Filter by assignee"
           value={assigneeFilter}
           onChange={(e) => setAssigneeFilter(e.target.value)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+          className="w-full sm:w-auto px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
           <option value="all">All assignees</option>
           {assigneeOptions.map((u) => (
@@ -469,7 +513,7 @@ export function CrmActivitiesView({
           aria-label="Filter by lead or company"
           value={leadFilter}
           onChange={(e) => setLeadFilter(e.target.value)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md max-w-[200px]"
+          className="w-full sm:w-auto px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md sm:max-w-[200px]"
         >
           <option value="all">All leads</option>
           {leadCompanyOptions.map((company) => (
@@ -483,7 +527,7 @@ export function CrmActivitiesView({
           aria-label="Filter by due date"
           value={dueFilter}
           onChange={(e) => setDueFilter(e.target.value as DueDateBucketFilter)}
-          className="px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
+          className="w-full sm:w-auto px-3 py-1.5 text-sm bg-white border border-[#D0D5DD] rounded-md"
         >
           {DUE_DATE_BUCKET_OPTIONS.map((opt) => (
             <option key={opt.id} value={opt.id}>
@@ -492,7 +536,7 @@ export function CrmActivitiesView({
           ))}
         </select>
 
-        <div className="inline-flex items-center rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
+        <div className="inline-flex items-center w-full sm:w-auto rounded-md border border-[#D0D5DD] bg-white overflow-hidden">
           <select
             aria-label="Sort activities"
             value={sortBy}
@@ -502,7 +546,7 @@ export function CrmActivitiesView({
               const meta = ACTIVITY_SORT_OPTIONS.find((o) => o.id === next);
               if (meta) setSortDir(meta.defaultDir);
             }}
-            className="px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
+            className="flex-1 sm:flex-none min-w-0 px-2.5 py-1.5 text-sm bg-white text-[#0A0A0A] focus:outline-none"
           >
             {ACTIVITY_SORT_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -515,7 +559,7 @@ export function CrmActivitiesView({
             onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
             aria-label={sortDir === 'asc' ? 'Sort ascending (switch to descending)' : 'Sort descending (switch to ascending)'}
             title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-            className="px-2 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors"
+            className="px-2.5 py-1.5 border-l border-[#D0D5DD] text-[#0A0A0A] hover:bg-[#F7F7F5] transition-colors shrink-0"
           >
             {sortDir === 'asc' ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
           </button>
@@ -532,7 +576,7 @@ export function CrmActivitiesView({
           </button>
         )}
 
-        <span className="text-xs font-medium text-[#687080] tabular-nums whitespace-nowrap ml-auto">
+        <span className="text-xs font-medium text-[#687080] tabular-nums whitespace-nowrap sm:ml-auto">
           Showing {filtered.length} of {activities.length}
         </span>
       </div>
@@ -588,8 +632,7 @@ export function CrmActivitiesView({
                         {item.title}
                       </p>
                       <p className="text-[11px] text-[#687080]">
-                        {CUSTOM_ACTIVITY_TYPES.find((t) => t.id === item.activityType)?.label ??
-                          item.activityType}
+                        {resolveActivityTypeLabel(item.activityType, activityConfig.types)}
                       </p>
                     </td>
                     <td className="py-3 px-4">
@@ -743,20 +786,22 @@ export function CrmActivitiesView({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0A]/45 px-4 py-6"
+          aria-label={editingActivity ? 'Edit activity' : 'New lead activity'}
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-[#0A0A0A]/45 px-3 py-4 sm:px-4 sm:py-6"
         >
-          <div className="w-full max-w-lg bg-white border border-[#E5E5E2] rounded-lg p-6">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5E2]">
+          <div className="w-full max-w-lg max-h-[92vh] sm:max-h-[90vh] overflow-y-auto my-auto bg-white border border-[#E5E5E2] rounded-lg p-4 sm:p-6">
+            <div className="sticky top-0 z-10 bg-white flex items-center justify-between pb-3 border-b border-[#E5E5E2]">
               <h2 className="text-base font-semibold text-[#0A0A0A]">
                 {editingActivity ? 'Edit activity' : 'New lead activity'}
               </h2>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => {
                   setShowModal(false);
                   setEditingActivity(null);
                 }}
-                className="p-1 text-[#687080] hover:text-[#0A0A0A]"
+                className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded-md"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -780,6 +825,34 @@ export function CrmActivitiesView({
                   ))}
                 </select>
               </div>
+              {activityConfig.titles.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="global-act-title-preset"
+                    className="block text-xs font-medium text-[#525866] mb-1"
+                  >
+                    Quick-pick preset title (optional)
+                  </label>
+                  <select
+                    id="global-act-title-preset"
+                    value=""
+                    onChange={(e) => {
+                      const picked = activityConfig.titles.find((t) => t.id === e.target.value);
+                      if (!picked) return;
+                      setTitle(picked.label);
+                      if (picked.defaultTypeId) setActivityType(picked.defaultTypeId);
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-[#FAF9F7] border border-[#D0D5DD] rounded-md"
+                  >
+                    <option value="">Choose from configured titles...</option>
+                    {activityConfig.titles.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-[#525866] mb-1">
                   Activity title *
@@ -788,17 +861,24 @@ export function CrmActivitiesView({
                   list="global-act-templates"
                   required
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Pick a template or enter custom activity..."
+                  onChange={(e) => {
+                    const nextTitle = e.target.value;
+                    setTitle(nextTitle);
+                    const matched = findActivityTitleMatch(activityConfig.titles, nextTitle);
+                    if (matched && !editingActivity) {
+                      setActivityType(matched.defaultTypeId);
+                    }
+                  }}
+                  placeholder="Pick a preset or enter custom activity..."
                   className="w-full px-3 py-2 text-sm border border-[#D0D5DD] rounded-md"
                 />
                 <datalist id="global-act-templates">
-                  {LEAD_ACTIVITIES.map((s) => (
-                    <option key={s.key} value={s.label} />
+                  {activityConfig.titles.map((s) => (
+                    <option key={s.id} value={s.label} />
                   ))}
                 </datalist>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-[#525866] mb-1">Type</label>
                   <select
@@ -806,7 +886,7 @@ export function CrmActivitiesView({
                     onChange={(e) => setActivityType(e.target.value as CustomActivityType)}
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D0D5DD] rounded-md"
                   >
-                    {CUSTOM_ACTIVITY_TYPES.map((t) => (
+                    {modalTypeOptions.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.label}
                       </option>
@@ -873,21 +953,21 @@ export function CrmActivitiesView({
                 </label>
               )}
               {formError && <p className="text-xs text-[#DC2626]">{formError}</p>}
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => {
                     setShowModal(false);
                     setEditingActivity(null);
                   }}
-                  className="px-4 py-2 text-sm border border-[#D0D5DD] rounded-md"
+                  className="px-4 py-2 text-sm border border-[#D0D5DD] rounded-md whitespace-nowrap"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-[#0A0A0A] rounded-md disabled:opacity-60"
+                  className="px-4 py-2 text-sm font-semibold text-white bg-[#0A0A0A] rounded-md whitespace-nowrap disabled:opacity-60"
                 >
                   {saving ? 'Saving...' : editingActivity ? 'Save changes' : 'Create activity'}
                 </button>

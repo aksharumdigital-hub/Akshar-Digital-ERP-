@@ -426,19 +426,12 @@ export const leadActivityItemInputSchema = z.object({
   company: z.string().trim().min(1).max(120),
   leadTitle: z.string().trim().min(1).max(140),
   title: z.string().trim().min(1, 'Activity title is required.').max(160),
-  activityType: z.enum([
-    'call',
-    'whatsapp',
-    'email',
-    'instagram',
-    'facebook',
-    'meeting',
-    'pitch_deck',
-    'quote',
-    'followup',
-    'task',
-    'other',
-  ]),
+  activityType: z
+    .string()
+    .trim()
+    .min(1, 'Select an activity type.')
+    .max(48)
+    .regex(/^[a-z0-9][a-z0-9_-]*$/, 'Invalid activity type identifier.'),
   status: z.enum(['todo', 'in_progress', 'done', 'cancelled']),
   assignedToUid: optionalIdSchema,
   assignedToName: z.string().trim().max(100),

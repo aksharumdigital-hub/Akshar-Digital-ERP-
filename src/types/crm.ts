@@ -80,6 +80,8 @@ export interface Lead {
   activities?: Partial<Record<LeadActivityKey, LeadActivityStatus>>;
   activityDates?: Partial<Record<LeadActivityKey, string>>;
   tags?: LeadTag[];
+  timerStartedAtMs?: number | null;
+  accumulatedSeconds?: number;
   notes: string;
   ownerId: string;
   createdAt?: unknown;
@@ -623,7 +625,7 @@ export interface WorkspaceUser {
 
 // --- Custom Lead Activities (Created, Not Pre-Assigned, with Assignee & Timer) ---
 
-export type CustomActivityType =
+export type BuiltInCustomActivityType =
   | 'call'
   | 'whatsapp'
   | 'email'
@@ -635,6 +637,8 @@ export type CustomActivityType =
   | 'followup'
   | 'task'
   | 'other';
+
+export type CustomActivityType = BuiltInCustomActivityType | (string & {});
 
 export type CustomActivityStatus = 'todo' | 'in_progress' | 'done' | 'cancelled';
 

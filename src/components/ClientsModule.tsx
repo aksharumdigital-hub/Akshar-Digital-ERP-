@@ -146,9 +146,9 @@ export function ClientsModule({
           <button
             type="button"
             onClick={openCreate}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md self-start md:self-auto"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md self-start md:self-auto whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             Add client
           </button>
         )}
@@ -160,7 +160,7 @@ export function ClientsModule({
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white border border-[#E5E5E2] rounded-lg p-4">
           <p className="text-xs text-[#687080]">Total clients</p>
           <p className="mt-1 font-mono text-2xl font-semibold text-[#0A0A0A] tabular-nums">
@@ -196,7 +196,7 @@ export function ClientsModule({
           aria-label="Filter by status"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as 'all' | ClientStatus)}
-          className="px-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-md"
+          className="w-full sm:w-auto px-3 py-2 text-sm bg-white border border-[#E5E5E2] rounded-md"
         >
           <option value="all">All Statuses</option>
           <option value="active">Active</option>
@@ -238,7 +238,7 @@ export function ClientsModule({
                     </p>
                   </div>
                   <span
-                    className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded shrink-0 ${STATUS_BADGE[client.status]}`}
+                    className={`text-[11px] font-semibold capitalize px-2 py-0.5 rounded shrink-0 ${STATUS_BADGE[client.status]}`}
                   >
                     {client.status}
                   </span>
@@ -280,7 +280,7 @@ export function ClientsModule({
                         type="button"
                         onClick={() => openEdit(client)}
                         aria-label={`Edit ${client.name}`}
-                        className="p-1.5 text-[#525866] hover:text-[#0A0A0A]"
+                        className="p-2 text-[#525866] hover:text-[#0A0A0A] hover:bg-[#F7F7F5] rounded-md"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
@@ -290,7 +290,7 @@ export function ClientsModule({
                         type="button"
                         onClick={() => onDeleteClient(client)}
                         aria-label={`Delete ${client.name}`}
-                        className="p-1.5 text-[#DC2626] hover:text-[#991B1B]"
+                        className="p-2 text-[#DC2626] hover:text-[#991B1B] hover:bg-[#FEF2F2] rounded-md"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -304,9 +304,9 @@ export function ClientsModule({
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0A]/55 p-4">
-          <div className="bg-white rounded-xl border border-[#E5E5E2] w-full max-w-lg max-h-[90vh] overflow-y-auto">
-            <div className="px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-[#0A0A0A]/55 p-3 sm:p-4">
+          <div className="bg-white rounded-xl border border-[#E5E5E2] w-full max-w-lg max-h-[92vh] sm:max-h-[90vh] overflow-y-auto my-auto">
+            <div className="sticky top-0 z-10 bg-white px-4 sm:px-5 py-4 border-b border-[#E5E5E2] flex items-center justify-between">
               <h2 className="font-display text-lg font-semibold text-[#0A0A0A]">
                 {editing ? 'Edit Client' : 'Add Client'}
               </h2>
@@ -314,7 +314,7 @@ export function ClientsModule({
                 type="button"
                 onClick={() => setModalOpen(false)}
                 aria-label="Close modal"
-                className="p-1 text-[#687080] hover:text-[#0A0A0A]"
+                className="p-1.5 text-[#687080] hover:text-[#0A0A0A] rounded-md"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -441,18 +441,18 @@ export function ClientsModule({
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-[#525866] bg-[#F2F2EE] rounded-md"
+                  className="px-4 py-2 text-sm font-medium text-[#525866] bg-[#F2F2EE] rounded-md whitespace-nowrap"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md disabled:opacity-50"
+                  className="px-4 py-2 text-sm font-semibold text-[#0A0A0A] bg-[#FECD04] hover:bg-[#E5B800] rounded-md whitespace-nowrap disabled:opacity-50"
                 >
                   {saving ? 'Saving...' : editing ? 'Save changes' : 'Create client'}
                 </button>

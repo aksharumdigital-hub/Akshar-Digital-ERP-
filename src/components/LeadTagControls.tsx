@@ -212,7 +212,7 @@ export const LeadTagList: React.FC<LeadTagListProps> = ({
 
       {open && onUpdateTags && (
         <div
-          className="absolute left-0 top-full z-40 mt-1.5 w-64 rounded-lg border border-[#E5E5E2] bg-white p-2.5 shadow-xl"
+          className="absolute left-0 top-full z-40 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-lg border border-[#E5E5E2] bg-white p-2.5 shadow-xl"
           role="dialog"
           aria-label="Manage tags"
         >
@@ -242,7 +242,7 @@ export const LeadTagList: React.FC<LeadTagListProps> = ({
             className="mb-2 w-full rounded border border-[#E5E5E2] bg-[#FAF9F7] px-2.5 py-1.5 text-xs text-[#0A0A0A] placeholder:text-[#9CA3AF] focus:border-[#0A0A0A] focus:bg-white focus:outline-none"
           />
 
-          <div className="mb-2 flex items-center gap-1.5">
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
             {LEAD_TAG_COLORS.map((color) => {
               const selected = newColor === color.id;
               return (
@@ -384,7 +384,7 @@ export const LeadTagEditorField: React.FC<LeadTagEditorFieldProps> = ({
           placeholder="New industry or service tag…"
           className="h-9 flex-1 rounded border border-[#E5E5E2] bg-white px-3 text-xs text-[#0A0A0A] placeholder:text-[#9CA3AF] focus:border-[#0A0A0A] focus:outline-none"
         />
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {LEAD_TAG_COLORS.map((swatch) => {
             const active = color === swatch.id;
             return (
