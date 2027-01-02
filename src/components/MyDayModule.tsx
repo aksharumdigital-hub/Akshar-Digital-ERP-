@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Coffee,
   FolderKanban,
   LayoutDashboard,
   ListTodo,
@@ -20,10 +21,15 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  BREAK_TYPE_OPTIONS,
   findTodayAttendanceForUser,
   formatAttendanceModeLabel,
-  getAttendanceElapsedSeconds,
-  getAttendancePhase,
+  formatCompactDuration,
+  getShiftBreakSeconds,
+  getShiftNetWorkSeconds,
+  getTodayShiftSessions,
+  isShiftOnBreak,
+  summarizeDailyAttendanceFromSessions,
   WORK_MODE_OPTIONS,
 } from '../lib/attendance';
 import {
@@ -46,6 +52,7 @@ import type {
   LeadActivityItem,
   Project,
   TaskStatus,
+  TimesheetEntry,
   WorkMode,
 } from '../types/crm';
 
@@ -62,6 +69,7 @@ interface MyDayModuleProps {
   leads: Lead[];
   activities: LeadActivityItem[];
   attendance: AttendanceRecord[];
+  shiftTimesheets: TimesheetEntry[];
   notifications: AppNotification[];
   canEditTasks: boolean;
   canTrackAttendance: boolean;
@@ -77,7 +85,9 @@ interface MyDayModuleProps {
   onStopActivityTimer: (item: LeadActivityItem) => Promise<void>;
   onStopLeadTimer: (lead: Lead) => Promise<void>;
   onCheckIn: (options: { workMode: WorkMode; notes: string }) => Promise<void>;
-  onCheckOut: (record: AttendanceRecord, options: { notes: string }) => Promise<void>;
+  onCheckOut: (shift: TimesheetEntry, options: { notes: string }) => Promise<void>;
+  onStartBreak: (shift: TimesheetEntry, label: string) => Promise<void>;
+  onEndBreak: (shift: TimesheetEntry) => Promise<void>;
   onMarkNotificationRead: (item: AppNotification, read: boolean) => Promise<void>;
 }
 
@@ -114,6 +124,7 @@ export function MyDayModule({
   leads,
   activities,
   attendance,
+  shiftTimesheets,
   notifications,
   canEditTasks,
   canTrackAttendance,
@@ -128,12 +139,15 @@ export function MyDayModule({
   onStopLeadTimer,
   onCheckIn,
   onCheckOut,
+  onStartBreak,
+  onEndBreak,
   onMarkNotificationRead,
 }: MyDayModuleProps) {
   const [taskScope, setTaskScope] = useState<'today' | 'all_open'>('today');
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
   const [addingTask, setAddingTask] = useState(false);
   const [selectedWorkMode, setSelectedWorkMode] = useState<WorkMode>('office');
+  const [selectedBreakType, setSelectedBreakType] = useState<string>(BREAK_TYPE_OPTIONS[0].id);
   const [attendanceNote, setAttendanceNote] = useState('');
   const [attendanceBusy, setAttendanceBusy] = useState(false);
 
@@ -160,7 +174,22 @@ export function MyDayModule({
     return map;
   }, [leads]);
 
-  // Attendance state for today
+  // Multi-session attendance & break state for today
+  const todaySessions = useMemo(
+    () =>
+      getTodayShiftSessions(
+        shiftTimesheets,
+        todayIso,
+        currentUserUid,
+        currentUserName,
+        currentMemberId
+      ),
+    [shiftTimesheets, todayIso, currentUserUid, currentUserName, currentMemberId]
+  );
+  const dailySummary = useMemo(
+    () => summarizeDailyAttendanceFromSessions(todaySessions, nowMs, selectedWorkMode),
+    [todaySessions, nowMs, selectedWorkMode]
+  );
   const todayAttendance = useMemo(
     () =>
       findTodayAttendanceForUser(
@@ -172,14 +201,8 @@ export function MyDayModule({
       ),
     [attendance, todayIso, currentUserUid, currentUserName, currentMemberId]
   );
-  const attendancePhase = useMemo(
-    () => getAttendancePhase(todayAttendance),
-    [todayAttendance]
-  );
-  const shiftElapsedSeconds = useMemo(() => {
-    if (!todayAttendance || attendancePhase !== 'checked_in') return 0;
-    return getAttendanceElapsedSeconds(todayAttendance.date, todayAttendance.checkIn, nowMs);
-  }, [todayAttendance, attendancePhase, nowMs]);
+  const attendancePhase = dailySummary.phase;
+  const activeShift = dailySummary.activeShift;
 
   // Task buckets
   const taskBuckets = useMemo(() => {
@@ -324,11 +347,31 @@ export function MyDayModule({
   };
 
   const handleCheckOutClick = async () => {
-    if (attendanceBusy || !todayAttendance || attendancePhase !== 'checked_in') return;
+    if (attendanceBusy || !activeShift) return;
     setAttendanceBusy(true);
     try {
-      await onCheckOut(todayAttendance, { notes: attendanceNote.trim() });
+      await onCheckOut(activeShift, { notes: attendanceNote.trim() });
       setAttendanceNote('');
+    } finally {
+      setAttendanceBusy(false);
+    }
+  };
+
+  const handleStartBreakClick = async () => {
+    if (attendanceBusy || !activeShift || attendancePhase !== 'checked_in') return;
+    setAttendanceBusy(true);
+    try {
+      await onStartBreak(activeShift, selectedBreakType);
+    } finally {
+      setAttendanceBusy(false);
+    }
+  };
+
+  const handleEndBreakClick = async () => {
+    if (attendanceBusy || !activeShift || attendancePhase !== 'on_break') return;
+    setAttendanceBusy(true);
+    try {
+      await onEndBreak(activeShift);
     } finally {
       setAttendanceBusy(false);
     }
@@ -381,18 +424,19 @@ export function MyDayModule({
         </div>
       </div>
 
-      {/* Daily Attendance Check-In / Check-Out */}
+      {/* Daily Attendance: Multiple Check-In / Check-Out & Break Timer */}
       {canTrackAttendance && (
         <section
           aria-label="Daily Attendance"
-          className={`rounded-lg border p-4 sm:p-5 transition-colors ${
+          className={`rounded-lg border p-4 sm:p-5 space-y-4 transition-colors ${
             attendancePhase === 'checked_in'
               ? 'bg-[#F0FDF4] border-[#BBF7D0]'
-              : attendancePhase === 'checked_out'
-                ? 'bg-white border-[#E5E5E2]'
+              : attendancePhase === 'on_break'
+                ? 'bg-[#FFF7ED] border-[#FED7AA]'
                 : 'bg-[#FFFBEB] border-[#FDE68A]'
           }`}
         >
+          {/* Ready to Check In (First time or Check In Again) */}
           {attendancePhase === 'not_checked_in' && (
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
@@ -401,10 +445,16 @@ export function MyDayModule({
                 </div>
                 <div>
                   <h2 className="text-sm font-semibold text-[#0A0A0A]">
-                    Daily Attendance
+                    {dailySummary.sessionCount > 0
+                      ? 'Checked Out · Start Another Session'
+                      : 'Daily Attendance'}
                   </h2>
                   <p className="text-xs text-[#525252] mt-0.5">
-                    You have not checked in yet today. Choose your work mode and start your shift.
+                    {dailySummary.sessionCount > 0
+                      ? `Completed ${dailySummary.sessionCount} session${dailySummary.sessionCount === 1 ? '' : 's'} today (${dailySummary.totalHoursWorked.toFixed(2)}h worked). Check in again anytime to continue.`
+                      : todayAttendance && todayAttendance.checkIn
+                        ? `Previous log today: ${todayAttendance.checkIn}${todayAttendance.checkOut ? ` – ${todayAttendance.checkOut}` : ''} (${todayAttendance.hoursWorked.toFixed(2)}h). Check in to start a tracked session.`
+                        : 'Choose your work mode and check in to begin tracking your shift and breaks.'}
                   </p>
                 </div>
               </div>
@@ -433,7 +483,7 @@ export function MyDayModule({
                   maxLength={200}
                   placeholder="Optional check-in note..."
                   aria-label="Check-in note"
-                  className="px-3 py-1.5 text-xs bg-white border border-[#E5E5E2] rounded-md focus:outline-none focus:border-[#0A0A0A] sm:w-48"
+                  className="px-3 py-1.5 text-xs bg-white border border-[#E5E5E2] rounded-md focus:outline-none focus:border-[#0A0A0A] sm:w-44"
                 />
                 <button
                   type="button"
@@ -442,55 +492,154 @@ export function MyDayModule({
                   className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0A0A0A] hover:bg-[#262626] text-[#FECD04] rounded-md disabled:opacity-50 whitespace-nowrap"
                 >
                   <LogIn className="w-3.5 h-3.5" />
-                  {attendanceBusy ? 'Checking in...' : 'Check In'}
+                  {attendanceBusy
+                    ? 'Checking in...'
+                    : dailySummary.sessionCount > 0
+                      ? 'Check In Again'
+                      : 'Check In'}
                 </button>
               </div>
             </div>
           )}
 
-          {attendancePhase === 'checked_in' && todayAttendance && (
+          {/* Working (Active Shift) */}
+          {attendancePhase === 'checked_in' && activeShift && (
+            <div className="space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-md bg-[#15803D] text-white flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <h2 className="text-sm font-semibold text-[#14532D]">
+                        Checked In · Session #{dailySummary.sessionCount}
+                      </h2>
+                      <span className="text-xs font-mono text-[#15803D] tabular-nums">
+                        since {activeShift.checkInTime}
+                      </span>
+                      <span className="text-xs text-[#166534]">
+                        · {formatAttendanceModeLabel(activeShift.workMode)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#166534] mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span>
+                        Net work:{' '}
+                        <strong className="font-mono tabular-nums text-[#14532D]">
+                          {formatDurationSeconds(dailySummary.activeShiftNetSeconds)}
+                        </strong>
+                      </span>
+                      <span>
+                        Break:{' '}
+                        <strong className="font-mono tabular-nums text-[#14532D]">
+                          {formatDurationSeconds(getShiftBreakSeconds(activeShift, nowMs))}
+                        </strong>
+                      </span>
+                      {activeShift.notes && (
+                        <span className="text-[#15803D]/80 truncate max-w-xs">
+                          · {activeShift.notes}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Break type"
+                    value={selectedBreakType}
+                    onChange={(e) => setSelectedBreakType(e.target.value)}
+                    className="px-2.5 py-2 text-xs font-medium bg-white border border-[#BBF7D0] rounded-md text-[#0A0A0A] focus:outline-none focus:border-[#15803D]"
+                  >
+                    {BREAK_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleStartBreakClick()}
+                    disabled={attendanceBusy}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white border border-[#F59E0B] text-[#B45309] hover:bg-[#FFF7ED] rounded-md disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Coffee className="w-3.5 h-3.5" />
+                    Start Break
+                  </button>
+                  <input
+                    type="text"
+                    value={attendanceNote}
+                    onChange={(e) => setAttendanceNote(e.target.value)}
+                    maxLength={200}
+                    placeholder="Check-out note..."
+                    aria-label="Check-out note"
+                    className="px-3 py-1.5 text-xs bg-white border border-[#BBF7D0] rounded-md focus:outline-none focus:border-[#15803D] sm:w-40"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckOutClick()}
+                    disabled={attendanceBusy}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-md disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    {attendanceBusy ? 'Checking out...' : 'Check Out'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* On Break */}
+          {attendancePhase === 'on_break' && activeShift && (
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="flex items-start gap-3">
-                <div className="w-9 h-9 rounded-md bg-[#15803D] text-white flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-4 h-4" />
+                <div className="w-9 h-9 rounded-md bg-[#D97706] text-white flex items-center justify-center shrink-0">
+                  <Coffee className="w-4 h-4" />
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <h2 className="text-sm font-semibold text-[#14532D]">
-                      Checked In
+                    <h2 className="text-sm font-semibold text-[#9A3412]">
+                      On Break · {activeShift.breakLabel || 'Short Break'}
                     </h2>
-                    <span className="text-xs font-mono text-[#15803D] tabular-nums">
-                      since {todayAttendance.checkIn}
-                    </span>
-                    <span className="text-xs text-[#166534]">
-                      · {formatAttendanceModeLabel(todayAttendance.workMode)}
+                    <span className="text-xs font-mono text-[#C2410C] tabular-nums">
+                      Session #{dailySummary.sessionCount} (paused)
                     </span>
                   </div>
-                  <p className="text-xs text-[#166534] mt-0.5 flex flex-wrap items-center gap-x-2">
+                  <p className="text-xs text-[#9A3412] mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                     <span>
-                      Shift duration:{' '}
-                      <strong className="font-mono tabular-nums text-[#14532D]">
-                        {formatDurationSeconds(shiftElapsedSeconds)}
+                      Current break:{' '}
+                      <strong className="font-mono tabular-nums text-[#7C2D12]">
+                        {formatDurationSeconds(dailySummary.activeBreakSeconds)}
                       </strong>
                     </span>
-                    {todayAttendance.notes && (
-                      <span className="text-[#15803D]/80 truncate max-w-xs">
-                        · {todayAttendance.notes}
-                      </span>
-                    )}
+                    <span>
+                      Net work paused at:{' '}
+                      <strong className="font-mono tabular-nums text-[#7C2D12]">
+                        {formatDurationSeconds(dailySummary.activeShiftNetSeconds)}
+                      </strong>
+                    </span>
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleEndBreakClick()}
+                  disabled={attendanceBusy}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0A0A0A] hover:bg-[#262626] text-[#FECD04] rounded-md disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  {attendanceBusy ? 'Resuming...' : 'Resume Work'}
+                </button>
                 <input
                   type="text"
                   value={attendanceNote}
                   onChange={(e) => setAttendanceNote(e.target.value)}
                   maxLength={200}
-                  placeholder="Optional check-out note..."
+                  placeholder="Check-out note..."
                   aria-label="Check-out note"
-                  className="px-3 py-1.5 text-xs bg-white border border-[#BBF7D0] rounded-md focus:outline-none focus:border-[#15803D] sm:w-52"
+                  className="px-3 py-1.5 text-xs bg-white border border-[#FED7AA] rounded-md focus:outline-none focus:border-[#D97706] sm:w-40"
                 />
                 <button
                   type="button"
@@ -505,43 +654,91 @@ export function MyDayModule({
             </div>
           )}
 
-          {attendancePhase === 'checked_out' && todayAttendance && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <div className="w-9 h-9 rounded-md bg-[#EFEFEA] text-[#0A0A0A] flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
+          {/* Daily Summary Strip & Multi-Session History */}
+          {todaySessions.length > 0 && (
+            <div className="pt-3 border-t border-black/10 space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-left">
+                <div>
+                  <p className="text-[11px] text-[#525252]">Total Worked Today</p>
+                  <p className="text-sm font-mono font-semibold text-[#0A0A0A] tabular-nums">
+                    {formatDurationSeconds(dailySummary.totalNetWorkSeconds)}
+                  </p>
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-[#0A0A0A]">
-                    Attendance Complete for Today
-                  </h2>
-                  <p className="text-xs text-[#525252] mt-0.5">
-                    {formatAttendanceModeLabel(todayAttendance.workMode)} ·{' '}
-                    <span className="capitalize">{todayAttendance.status.replace('_', ' ')}</span>
-                    {todayAttendance.notes ? ` · ${todayAttendance.notes}` : ''}
+                  <p className="text-[11px] text-[#525252]">
+                    Total Break ({dailySummary.totalBreakCount})
+                  </p>
+                  <p className="text-sm font-mono font-semibold text-[#B45309] tabular-nums">
+                    {formatDurationSeconds(dailySummary.totalBreakSeconds)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#525252]">Sessions</p>
+                  <p className="text-sm font-mono font-semibold text-[#0A0A0A] tabular-nums">
+                    {dailySummary.sessionCount}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#525252]">First In → Last Out</p>
+                  <p className="text-sm font-mono font-semibold text-[#0A0A0A] tabular-nums">
+                    {dailySummary.firstCheckInTime || '—'} →{' '}
+                    {activeShift ? 'Active' : dailySummary.lastCheckOutTime || '—'}
                   </p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-4 sm:gap-6 text-left sm:text-right">
-                <div>
-                  <p className="text-[11px] text-[#666666]">Check In</p>
-                  <p className="text-sm font-mono font-semibold text-[#0A0A0A] tabular-nums">
-                    {todayAttendance.checkIn}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-[#666666]">Check Out</p>
-                  <p className="text-sm font-mono font-semibold text-[#0A0A0A] tabular-nums">
-                    {todayAttendance.checkOut}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-[#666666]">Worked</p>
-                  <p className="text-sm font-mono font-semibold text-[#15803D] tabular-nums">
-                    {todayAttendance.hoursWorked.toFixed(2)}h
-                  </p>
-                </div>
+              <div className="divide-y divide-black/5 rounded-md border border-black/10 bg-white/80 overflow-hidden">
+                {todaySessions.map((session, idx) => {
+                  const sessionOnBreak = isShiftOnBreak(session);
+                  const sessionBreakSec = getShiftBreakSeconds(session, nowMs);
+                  const sessionNetSec = getShiftNetWorkSeconds(session, nowMs);
+                  return (
+                    <div
+                      key={session.id}
+                      className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                        <span className="font-semibold text-[#0A0A0A]">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-mono tabular-nums text-[#0A0A0A]">
+                          {session.checkInTime || '—'} →{' '}
+                          {session.status === 'open'
+                            ? sessionOnBreak
+                              ? 'On Break'
+                              : 'Active'
+                            : session.checkOutTime || '—'}
+                        </span>
+                        <span className="text-[#666666]">
+                          {formatAttendanceModeLabel(session.workMode)}
+                        </span>
+                        {session.notes && (
+                          <span className="text-[#525252] truncate max-w-[200px]">
+                            · {session.notes}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
+                        {sessionBreakSec > 0 && (
+                          <span className="text-[#B45309]">
+                            {formatCompactDuration(sessionBreakSec)} break
+                          </span>
+                        )}
+                        <span
+                          className={`font-semibold ${
+                            session.status === 'open'
+                              ? sessionOnBreak
+                                ? 'text-[#C2410C]'
+                                : 'text-[#15803D]'
+                              : 'text-[#0A0A0A]'
+                          }`}
+                        >
+                          {formatDurationSeconds(sessionNetSec)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

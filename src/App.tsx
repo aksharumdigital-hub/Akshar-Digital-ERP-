@@ -134,15 +134,18 @@ import {
   updateTask,
   updateTaskStatus,
   updateTeamMember,
+  updateTimesheetEntry,
 } from './lib/firestoreService';
 import {
-  computeAttendanceHoursWorked,
-  deriveCheckInStatus,
-  deriveCheckOutStatus,
+  buildShiftBreakEndPatch,
+  buildShiftBreakStartPatch,
+  buildShiftCheckOutPatch,
   findTodayAttendanceForUser,
+  formatCompactDuration,
   formatLocalTimeHHMM,
-  getAttendancePhase,
-  mergeAttendanceNotes,
+  getTodayShiftSessions,
+  isShiftOnBreak,
+  summarizeDailyAttendanceFromSessions,
 } from './lib/attendance';
 import {
   buildLeadRepairFields,
@@ -1036,15 +1039,15 @@ function AksharErpApp() {
   const hasActiveAttendanceShift = useMemo(() => {
     if (!user?.uid) return false;
     const todayIso = getLocalDateIso(nowMs);
-    const todayRec = findTodayAttendanceForUser(
-      attendance,
+    const sessions = getTodayShiftSessions(
+      timesheets,
       todayIso,
       user.uid,
       linkedMember?.name || currentUserName,
       linkedMember?.id
     );
-    return getAttendancePhase(todayRec) === 'checked_in';
-  }, [attendance, user?.uid, linkedMember?.id, linkedMember?.name, currentUserName, nowMs]);
+    return sessions.some((s) => s.status === 'open');
+  }, [timesheets, user?.uid, linkedMember?.id, linkedMember?.name, currentUserName, nowMs]);
 
   useEffect(() => {
     if (!runningActivity && !runningLead && !hasRunningTaskTimer && !hasActiveAttendanceShift) return;
@@ -2022,38 +2025,118 @@ function AksharErpApp() {
     });
   };
 
+  const syncDailyAttendanceSummary = async (
+    nextTimesheets: TimesheetEntry[],
+    todayIso: string,
+    fallbackMode: WorkMode,
+    nowMsValue: number
+  ) => {
+    if (!user?.uid) return;
+    const memberName = linkedMember?.name || currentUserName;
+    const sessions = getTodayShiftSessions(
+      nextTimesheets,
+      todayIso,
+      user.uid,
+      memberName,
+      linkedMember?.id
+    );
+    if (sessions.length === 0) return;
+
+    const summary = summarizeDailyAttendanceFromSessions(sessions, nowMsValue, fallbackMode);
+    const existing = findTodayAttendanceForUser(
+      attendance,
+      todayIso,
+      user.uid,
+      memberName,
+      linkedMember?.id
+    );
+
+    if (existing) {
+      const patch = {
+        checkIn: summary.firstCheckInTime || existing.checkIn,
+        checkOut: summary.activeShift ? '' : summary.lastCheckOutTime,
+        hoursWorked: summary.totalHoursWorked,
+        workMode: summary.workMode,
+        status: summary.status,
+        calculatedFromShift: true,
+        notes: summary.summaryNote || existing.notes,
+      };
+      await updateAttendanceRecord(existing.id, patch);
+      setAttendance((prev) =>
+        prev.map((a) => (a.id === existing.id ? { ...a, ...patch, updatedAt: nowMsValue } : a))
+      );
+      return;
+    }
+
+    const attPayload: Omit<AttendanceRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
+      memberId: linkedMember?.id || '',
+      memberName,
+      memberUserId: user.uid,
+      date: todayIso,
+      status: summary.status,
+      checkIn: summary.firstCheckInTime,
+      checkOut: summary.activeShift ? '' : summary.lastCheckOutTime,
+      hoursWorked: summary.totalHoursWorked,
+      workMode: summary.workMode,
+      calculatedFromShift: true,
+      businessUnit: defaultUnit,
+      functionalTeam:
+        linkedMember?.department === 'founding' ||
+        linkedMember?.department === 'marketing' ||
+        linkedMember?.department === 'ads'
+          ? linkedMember.department
+          : 'operation',
+      notes: summary.summaryNote,
+    };
+    const attId = await createAttendanceRecord(user.uid, attPayload);
+    setAttendance((prev) => [
+      { id: attId, ownerId: user.uid, createdAt: nowMsValue, updatedAt: nowMsValue, ...attPayload },
+      ...prev,
+    ]);
+  };
+
   const handleAttendanceCheckIn = async (options?: { workMode?: WorkMode; notes?: string }) => {
     if (!user?.uid) return;
     const now = new Date();
+    const nowMsValue = now.getTime();
     const today = getLocalDateIso(now);
-    const existingToday = findTodayAttendanceForUser(
-      attendance,
+    const memberName = linkedMember?.name || currentUserName;
+    const existingSessions = getTodayShiftSessions(
+      timesheets,
       today,
       user.uid,
-      linkedMember?.name || currentUserName,
+      memberName,
       linkedMember?.id
     );
-    if (existingToday) {
-      showToast(
-        existingToday.checkOut
-          ? 'Attendance is already completed for today.'
-          : `Already checked in at ${existingToday.checkIn || 'today'}.`
-      );
+    const openShift = existingSessions.find((s) => s.status === 'open');
+    if (openShift) {
+      showToast(`Already checked in since ${openShift.checkInTime || 'today'}.`);
       return;
     }
     const workMode: WorkMode = options?.workMode ?? 'office';
     const timeStr = formatLocalTimeHHMM(now);
-    const payload: Omit<AttendanceRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
+    const sessionNumber = existingSessions.length + 1;
+    const payload: Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
+      userId: user.uid,
       memberId: linkedMember?.id || '',
-      memberName: linkedMember?.name || currentUserName,
-      memberUserId: user.uid,
+      memberName,
       date: today,
-      status: deriveCheckInStatus(workMode),
-      checkIn: timeStr,
-      checkOut: '',
-      hoursWorked: 0,
+      source: 'shift',
       workMode,
-      calculatedFromShift: true,
+      checkInIso: now.toISOString(),
+      checkOutIso: '',
+      checkInTime: timeStr,
+      checkOutTime: '',
+      durationSeconds: 0,
+      hours: 0,
+      breakStartedAtMs: 0,
+      breakSeconds: 0,
+      breakCount: 0,
+      breakLabel: '',
+      status: 'open',
+      linkedLeadId: '',
+      linkedActivityId: '',
+      activityTitle: `Attendance Session #${sessionNumber}`,
       businessUnit: defaultUnit,
       functionalTeam:
         linkedMember?.department === 'founding' ||
@@ -2063,52 +2146,89 @@ function AksharErpApp() {
           : 'operation',
       notes: (options?.notes || '').trim(),
     };
-    const id = await createAttendanceRecord(user.uid, payload);
-    setAttendance((prev) => [
-      { id, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...payload },
-      ...prev,
-    ]);
-    setNowMs(Date.now());
+    const id = await createTimesheetEntry(user.uid, payload);
+    const created: TimesheetEntry = {
+      id,
+      ownerId: user.uid,
+      createdAt: nowMsValue,
+      updatedAt: nowMsValue,
+      ...payload,
+    };
+    const nextTimesheets = [created, ...timesheets];
+    setTimesheets(nextTimesheets);
+    setNowMs(nowMsValue);
+    await syncDailyAttendanceSummary(nextTimesheets, today, workMode, nowMsValue);
     appendErpAudit(
       'workforce',
       'attendance.check_in',
-      `${payload.memberName} checked in at ${timeStr} (${workMode})`
+      `${memberName} checked in (session #${sessionNumber}) at ${timeStr} (${workMode})`
     );
-    showToast(`Checked in at ${timeStr} (${workMode}).`);
+    showToast(`Checked in at ${timeStr} · Session #${sessionNumber} (${workMode}).`);
+  };
+
+  const handleStartBreak = async (shift: TimesheetEntry, label: string) => {
+    if (!user?.uid || !shift.id || shift.status !== 'open') return;
+    if (isShiftOnBreak(shift)) return;
+    const nowMsValue = Date.now();
+    const patch = buildShiftBreakStartPatch(shift, label, nowMsValue);
+    await updateTimesheetEntry(shift.id, patch);
+    setTimesheets((prev) =>
+      prev.map((t) => (t.id === shift.id ? { ...t, ...patch, updatedAt: nowMsValue } : t))
+    );
+    setNowMs(nowMsValue);
+    appendErpAudit(
+      'workforce',
+      'attendance.break_start',
+      `${shift.memberName} started ${patch.breakLabel || 'break'}`
+    );
+    showToast(`Break started (${patch.breakLabel}).`);
+  };
+
+  const handleEndBreak = async (shift: TimesheetEntry) => {
+    if (!user?.uid || !shift.id || !isShiftOnBreak(shift)) return;
+    const nowMsValue = Date.now();
+    const patch = buildShiftBreakEndPatch(shift, nowMsValue);
+    await updateTimesheetEntry(shift.id, patch);
+    const nextTimesheets = timesheets.map((t) =>
+      t.id === shift.id ? { ...t, ...patch, updatedAt: nowMsValue } : t
+    );
+    setTimesheets(nextTimesheets);
+    setNowMs(nowMsValue);
+    await syncDailyAttendanceSummary(nextTimesheets, shift.date, shift.workMode, nowMsValue);
+    appendErpAudit(
+      'workforce',
+      'attendance.break_end',
+      `${shift.memberName} resumed work (total break ${formatCompactDuration(patch.breakSeconds || 0)})`
+    );
+    showToast(`Welcome back! Break total: ${formatCompactDuration(patch.breakSeconds || 0)}.`);
   };
 
   const handleAttendanceCheckOut = async (
-    record: AttendanceRecord,
+    shift: TimesheetEntry,
     options?: { notes?: string }
   ) => {
-    if (!user?.uid || !record.id) return;
-    if (record.checkOut?.trim()) {
-      showToast(`Already checked out at ${record.checkOut}.`);
-      return;
-    }
-    const now = new Date();
-    const checkOutTime = formatLocalTimeHHMM(now);
-    const hoursWorked = computeAttendanceHoursWorked(record.checkIn, checkOutTime);
-    const status = deriveCheckOutStatus(record.status, record.workMode, hoursWorked);
-    const notes = mergeAttendanceNotes(record.notes, options?.notes || '');
-    const patch = {
-      checkOut: checkOutTime,
-      hoursWorked,
-      status,
-      notes,
-      calculatedFromShift: true,
-    };
-    await updateAttendanceRecord(record.id, patch);
-    setAttendance((prev) =>
-      prev.map((a) => (a.id === record.id ? { ...a, ...patch, updatedAt: Date.now() } : a))
+    if (!user?.uid || !shift.id || shift.status !== 'open') return;
+    const nowMsValue = Date.now();
+    const wasOnBreak = isShiftOnBreak(shift);
+    const patch = buildShiftCheckOutPatch(shift, nowMsValue, options?.notes || '');
+    await updateTimesheetEntry(shift.id, patch);
+    const nextTimesheets = timesheets.map((t) =>
+      t.id === shift.id ? { ...t, ...patch, updatedAt: nowMsValue } : t
     );
-    setNowMs(Date.now());
+    setTimesheets(nextTimesheets);
+    setNowMs(nowMsValue);
+    await syncDailyAttendanceSummary(nextTimesheets, shift.date, shift.workMode, nowMsValue);
     appendErpAudit(
       'workforce',
       'attendance.check_out',
-      `${record.memberName} checked out at ${checkOutTime} (${hoursWorked.toFixed(2)}h)`
+      `${shift.memberName} checked out at ${patch.checkOutTime} (${patch.hours.toFixed(2)}h net${wasOnBreak ? ', break auto-closed' : ''})`
     );
-    showToast(`Checked out at ${checkOutTime} · ${hoursWorked.toFixed(2)}h worked.`);
+    const totalBreakSec = patch.breakSeconds ?? 0;
+    showToast(
+      `Checked out at ${patch.checkOutTime} · ${patch.hours.toFixed(2)}h net${
+        totalBreakSec > 0 ? ` (${formatCompactDuration(totalBreakSec)} break)` : ''
+      }.`
+    );
   };
 
   const handleCreateLeave = async (data: Omit<LeaveRequest, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
@@ -2641,6 +2761,7 @@ function AksharErpApp() {
               leads={scopedLeads}
               activities={leadActivities}
               attendance={attendance}
+              shiftTimesheets={timesheets}
               notifications={personalNotifications}
               canEditTasks={canEditProjects}
               canTrackAttendance={effectiveRoleMeta.id !== 'client'}
@@ -2655,6 +2776,8 @@ function AksharErpApp() {
               onStopLeadTimer={handleStopLeadTimer}
               onCheckIn={handleAttendanceCheckIn}
               onCheckOut={handleAttendanceCheckOut}
+              onStartBreak={handleStartBreak}
+              onEndBreak={handleEndBreak}
               onMarkNotificationRead={handleMarkNotificationRead}
             />
           )}

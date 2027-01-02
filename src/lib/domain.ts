@@ -4897,6 +4897,20 @@ export function sanitizeTimesheetPayload(
       ? Math.max(0, Math.min(24, Math.round(data.hours * 100) / 100))
       : 0;
 
+  const breakStartedAtMs =
+    typeof data.breakStartedAtMs === 'number' && Number.isFinite(data.breakStartedAtMs) && data.breakStartedAtMs > 0
+      ? Math.round(data.breakStartedAtMs)
+      : 0;
+  const breakSeconds =
+    typeof data.breakSeconds === 'number' && Number.isFinite(data.breakSeconds)
+      ? Math.max(0, Math.min(86400, Math.round(data.breakSeconds)))
+      : 0;
+  const breakCount =
+    typeof data.breakCount === 'number' && Number.isFinite(data.breakCount)
+      ? Math.max(0, Math.min(50, Math.round(data.breakCount)))
+      : 0;
+  const rawBreakLabel = typeof data.breakLabel === 'string' ? data.breakLabel.trim() : '';
+
   return {
     userId: toSafeOptionalId(data.userId),
     memberId: toSafeOptionalId(data.memberId) || safeOwnerId,
@@ -4910,6 +4924,10 @@ export function sanitizeTimesheetPayload(
     checkOutTime: rawCheckOutTime.slice(0, 16),
     durationSeconds,
     hours,
+    breakStartedAtMs,
+    breakSeconds,
+    breakCount,
+    breakLabel: rawBreakLabel.slice(0, 40),
     status: validStatuses.includes(data.status) ? data.status : 'submitted',
     linkedLeadId: toSafeOptionalId(data.linkedLeadId),
     linkedActivityId: toSafeOptionalId(data.linkedActivityId),
@@ -4974,6 +4992,27 @@ export function sanitizeTimesheetUpdatePayload(
       typeof data.hours === 'number' && Number.isFinite(data.hours)
         ? Math.max(0, Math.min(24, Math.round(data.hours * 100) / 100))
         : 0;
+  }
+  if (data.breakStartedAtMs !== undefined) {
+    out.breakStartedAtMs =
+      typeof data.breakStartedAtMs === 'number' && Number.isFinite(data.breakStartedAtMs) && data.breakStartedAtMs > 0
+        ? Math.round(data.breakStartedAtMs)
+        : 0;
+  }
+  if (data.breakSeconds !== undefined) {
+    out.breakSeconds =
+      typeof data.breakSeconds === 'number' && Number.isFinite(data.breakSeconds)
+        ? Math.max(0, Math.min(86400, Math.round(data.breakSeconds)))
+        : 0;
+  }
+  if (data.breakCount !== undefined) {
+    out.breakCount =
+      typeof data.breakCount === 'number' && Number.isFinite(data.breakCount)
+        ? Math.max(0, Math.min(50, Math.round(data.breakCount)))
+        : 0;
+  }
+  if (data.breakLabel !== undefined && typeof data.breakLabel === 'string') {
+    out.breakLabel = data.breakLabel.trim().slice(0, 40);
   }
   if (data.status !== undefined && validStatuses.includes(data.status)) out.status = data.status;
   if (data.linkedLeadId !== undefined) out.linkedLeadId = toSafeOptionalId(data.linkedLeadId);

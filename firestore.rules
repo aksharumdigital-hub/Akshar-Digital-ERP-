@@ -865,7 +865,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'memberId', 'memberName', 'date', 'source', 'workMode',
           'checkInIso', 'checkOutIso', 'checkInTime', 'checkOutTime',
-          'durationSeconds', 'hours', 'status', 'linkedLeadId', 'linkedActivityId',
+          'durationSeconds', 'hours', 'breakStartedAtMs', 'breakSeconds', 'breakCount', 'breakLabel',
+          'status', 'linkedLeadId', 'linkedActivityId',
           'activityTitle', 'businessUnit', 'functionalTeam', 'notes',
           'ownerId', 'createdAt', 'updatedAt'
         ])
@@ -881,6 +882,10 @@ service cloud.firestore {
         && data.checkOutTime is string && data.checkOutTime.size() <= 16
         && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
         && data.hours is number && data.hours >= 0 && data.hours <= 24
+        && (!('breakStartedAtMs' in data) || (data.breakStartedAtMs is number && data.breakStartedAtMs >= 0))
+        && (!('breakSeconds' in data) || (data.breakSeconds is number && data.breakSeconds >= 0 && data.breakSeconds <= 86400))
+        && (!('breakCount' in data) || (data.breakCount is number && data.breakCount >= 0 && data.breakCount <= 50))
+        && (!('breakLabel' in data) || (data.breakLabel is string && data.breakLabel.size() <= 40))
         && data.status is string && data.status in ['open', 'submitted', 'approved', 'rejected']
         && isOptionalId(data.linkedLeadId)
         && isOptionalId(data.linkedActivityId)

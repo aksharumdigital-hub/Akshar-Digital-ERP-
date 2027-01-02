@@ -589,6 +589,7 @@ export function WorkforceModule({
                   <th className="py-3 px-4">Member</th>
                   <th className="py-3 px-4">Source</th>
                   <th className="py-3 px-4">Notes</th>
+                  <th className="py-3 px-4 text-right">Break</th>
                   <th className="py-3 px-4 text-right">Hours</th>
                 </tr>
               </thead>
@@ -599,11 +600,14 @@ export function WorkforceModule({
                     <td className="py-3 px-4 text-xs font-medium text-[#0A0A0A]">{t.memberName}</td>
                     <td className="py-3 px-4 text-xs capitalize text-[#525252]">{t.source.replace('_', ' ')}</td>
                     <td className="py-3 px-4 text-xs text-[#525252] truncate max-w-[260px]">{t.notes || t.activityTitle || '—'}</td>
+                    <td className="py-3 px-4 text-right font-mono text-xs text-[#B45309] tabular-nums">
+                      {t.breakSeconds && t.breakSeconds > 0 ? `${Math.round(t.breakSeconds / 60)}m` : '—'}
+                    </td>
                     <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums">{t.hours}h</td>
                   </tr>
                 ))}
                 {timesheets.length === 0 && (
-                  <tr><td colSpan={5} className="py-10 text-center text-xs text-[#666666]">No time logs recorded yet.</td></tr>
+                  <tr><td colSpan={6} className="py-10 text-center text-xs text-[#666666]">No time logs recorded yet.</td></tr>
                 )}
               </tbody>
             </table>

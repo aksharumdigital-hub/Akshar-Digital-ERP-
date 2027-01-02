@@ -717,6 +717,10 @@ export interface TimesheetEntry {
   checkOutTime: string;
   durationSeconds: number;
   hours: number;
+  breakStartedAtMs?: number;
+  breakSeconds?: number;
+  breakCount?: number;
+  breakLabel?: string;
   status: TimesheetStatus;
   linkedLeadId: string;
   linkedActivityId: string;
