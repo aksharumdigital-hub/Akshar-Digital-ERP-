@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useMemo } from 'react';
 import {
   Bar,
   BarChart,
@@ -7,10 +7,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, Target } from 'lucide-react';
+import { AlertTriangle, Settings2, Target } from 'lucide-react';
 import { formatCurrency } from '../lib/domain';
-import { computeCrmForecast, DEFAULT_LOST_REASONS } from '../lib/odooSuite';
-import { loadWorkspaceSetting, saveWorkspaceSetting } from '../lib/workspaceSettings';
+import { computeCrmForecast } from '../lib/odooSuite';
 import type { Lead } from '../types/crm';
 
 export type CrmSuiteTab = 'workspace' | 'lost';
@@ -19,51 +18,18 @@ interface CrmOdooSuiteBarProps {
   activeTab: CrmSuiteTab;
   onChangeTab: (tab: CrmSuiteTab) => void;
   leads: Lead[];
-  currentUserUid: string;
+  lostReasons: string[];
+  onManageLostReasons?: () => void;
 }
 
 export function CrmOdooSuiteBar({
   activeTab,
   onChangeTab,
   leads,
-  currentUserUid,
+  lostReasons,
+  onManageLostReasons,
 }: CrmOdooSuiteBarProps) {
-  const lostReasonsKey = `akshar_crm_lost_reasons_${currentUserUid || 'workspace'}`;
-
-  const [lostReasons, setLostReasons] = useState<string[]>([...DEFAULT_LOST_REASONS]);
-  const [newLostReason, setNewLostReason] = useState('');
-  const lostLoadedRef = useRef(false);
-
-  useEffect(() => {
-    let active = true;
-    void loadWorkspaceSetting<string[]>('crm_lost_reasons', [...DEFAULT_LOST_REASONS], {
-      legacyLocalStorageKey: lostReasonsKey,
-      currentUserUid,
-    }).then((loaded) => {
-      if (!active) return;
-      setLostReasons(Array.isArray(loaded) && loaded.length > 0 ? loaded : [...DEFAULT_LOST_REASONS]);
-      lostLoadedRef.current = true;
-    });
-    return () => {
-      active = false;
-    };
-  }, [currentUserUid, lostReasonsKey]);
-
-  const persistLostReasons = (next: string[]) => {
-    setLostReasons(next);
-    if (!lostLoadedRef.current || !currentUserUid) return;
-    void saveWorkspaceSetting('crm_lost_reasons', next, currentUserUid).catch(() => {});
-  };
-
   const forecast = useMemo(() => computeCrmForecast(leads), [leads]);
-
-  const handleAddLostReason = (e: FormEvent) => {
-    e.preventDefault();
-    const clean = newLostReason.trim();
-    if (!clean || lostReasons.includes(clean)) return;
-    persistLostReasons([...lostReasons, clean]);
-    setNewLostReason('');
-  };
 
   const tabs: { id: CrmSuiteTab; label: string; icon: typeof Target }[] = [
     { id: 'workspace', label: 'Pipeline & Leads', icon: Target },
@@ -104,40 +70,37 @@ export function CrmOdooSuiteBar({
       {activeTab === 'lost' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="bg-white border border-[#E5E5E2] rounded-xl p-4 sm:p-5 space-y-3 min-w-0">
-            <h3 className="text-sm font-semibold text-[#0A0A0A]">Lost Reasons Catalog</h3>
-            <form onSubmit={handleAddLostReason} className="flex gap-2">
-              <input
-                type="text"
-                aria-label="New lost reason"
-                value={newLostReason}
-                onChange={(e) => setNewLostReason(e.target.value)}
-                placeholder="Add custom lost reason..."
-                className="flex-1 min-w-0 px-3 py-2 text-xs border border-[#D0D5DD] rounded-md"
-              />
-              <button
-                type="submit"
-                className="px-3.5 py-2 text-xs font-semibold bg-[#0A0A0A] text-white rounded-md whitespace-nowrap shrink-0"
-              >
-                Add
-              </button>
-            </form>
-            <div className="flex flex-wrap gap-2 pt-1">
-              {lostReasons.map((reason) => (
-                <span
-                  key={reason}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F7F7F5] border border-[#E5E5E2] text-xs font-medium text-[#0A0A0A]"
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0A0A0A]">Configured Lost Reasons</h3>
+                <p className="text-xs text-[#687080] mt-0.5">
+                  Add, rename, or remove reasons in System Settings.
+                </p>
+              </div>
+              {onManageLostReasons && (
+                <button
+                  type="button"
+                  onClick={onManageLostReasons}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] hover:bg-[#222222] rounded-md whitespace-nowrap shrink-0 transition-colors"
                 >
-                  {reason}
-                  <button
-                    type="button"
-                    aria-label={`Remove lost reason ${reason}`}
-                    onClick={() => persistLostReasons(lostReasons.filter((r) => r !== reason))}
-                    className="p-0.5 text-[#9CA3AF] hover:text-[#DC2626]"
+                  <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                  Manage in Settings
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {lostReasons.length === 0 ? (
+                <p className="text-xs text-[#687080]">No lost reasons configured yet.</p>
+              ) : (
+                lostReasons.map((reason) => (
+                  <span
+                    key={reason}
+                    className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#F7F7F5] border border-[#E5E5E2] text-xs font-medium text-[#0A0A0A]"
                   >
-                    ×
-                  </button>
-                </span>
-              ))}
+                    {reason}
+                  </span>
+                ))
+              )}
             </div>
           </div>
 

@@ -73,6 +73,7 @@ import {
 import { leadInputSchema } from '../lib/validation';
 import { LeadActivitiesPanel } from './LeadActivitiesPanel';
 import type { CrmActivityConfig } from '../lib/activityConfig';
+import { applyLostReasonToNotes, extractLostReason } from '../lib/odooSuite';
 import { CrmHistoryTimeline } from './CrmHistoryTimeline';
 import { LeadTagEditorField, LeadTagList } from './LeadTagControls';
 import type {
@@ -103,6 +104,7 @@ interface CrmModuleProps {
   currentUserName: string;
   isCrmAdmin?: boolean;
   activityConfig?: CrmActivityConfig;
+  lostReasons?: string[];
   activeView: 'leads' | 'opportunities';
   onChangeView: (view: 'leads' | 'opportunities') => void;
   defaultUnit?: BusinessUnit;
@@ -177,6 +179,7 @@ export function CrmModule({
   currentUserName,
   isCrmAdmin = false,
   activityConfig,
+  lostReasons = [],
   activeView,
   onChangeView,
   defaultUnit = 'ADCA',
@@ -2497,23 +2500,72 @@ export function CrmModule({
                   {getLeadRecordType(activeSelected) === 'lead' ? (
                     <div className="space-y-2.5">
                       {activeSelected.stage === 'lost' ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2.5">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C1C]">
-                            <XCircle className="w-4 h-4 shrink-0" />
-                            Marked as Lost
-                          </span>
-                          {(isCrmAdmin ||
-                            activeSelected.ownerId === currentUserUid ||
-                            activeSelected.assignedToUid === currentUserUid) && (
-                            <button
-                              type="button"
-                              disabled={mutatingLeadId === activeSelected.id}
-                              onClick={() => void handleStageChange(activeSelected, 'new')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded transition-colors disabled:opacity-60"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              Reopen Lead
-                            </button>
+                        <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C1C]">
+                              <XCircle className="w-4 h-4 shrink-0" />
+                              Marked as Lost
+                            </span>
+                            {(isCrmAdmin ||
+                              activeSelected.ownerId === currentUserUid ||
+                              activeSelected.assignedToUid === currentUserUid) && (
+                              <button
+                                type="button"
+                                disabled={mutatingLeadId === activeSelected.id}
+                                onClick={() => void handleStageChange(activeSelected, 'new')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0A0A0A] bg-white border border-[#D0D5DD] hover:bg-[#F7F7F5] rounded transition-colors disabled:opacity-60"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Reopen Lead
+                              </button>
+                            )}
+                          </div>
+                          {lostReasons.length > 0 && (
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+                              <label
+                                htmlFor="drawer-lost-reason-lead"
+                                className="text-[11px] font-medium text-[#7F1D1D] shrink-0"
+                              >
+                                Lost reason
+                              </label>
+                              <select
+                                id="drawer-lost-reason-lead"
+                                value={extractLostReason(activeSelected.notes) || ''}
+                                disabled={
+                                  mutatingLeadId === activeSelected.id ||
+                                  !(
+                                    isCrmAdmin ||
+                                    activeSelected.ownerId === currentUserUid ||
+                                    activeSelected.assignedToUid === currentUserUid
+                                  )
+                                }
+                                onChange={(e) => {
+                                  const nextNotes = applyLostReasonToNotes(
+                                    activeSelected.notes || '',
+                                    e.target.value
+                                  );
+                                  setMutatingLeadId(activeSelected.id);
+                                  void onUpdateLead(activeSelected.id, { notes: nextNotes }).finally(
+                                    () => setMutatingLeadId(null)
+                                  );
+                                }}
+                                className="flex-1 min-w-0 px-2.5 py-1 text-xs bg-white border border-[#FCA5A5] rounded-md text-[#0A0A0A] disabled:opacity-60"
+                              >
+                                <option value="">Unspecified</option>
+                                {(() => {
+                                  const currentReason = extractLostReason(activeSelected.notes);
+                                  const options =
+                                    currentReason && !lostReasons.includes(currentReason)
+                                      ? [currentReason, ...lostReasons]
+                                      : lostReasons;
+                                  return options.map((r) => (
+                                    <option key={r} value={r}>
+                                      {r}
+                                    </option>
+                                  ));
+                                })()}
+                              </select>
+                            </div>
                           )}
                         </div>
                       ) : (
@@ -2565,6 +2617,53 @@ export function CrmModule({
                           ))}
                         </select>
                       </div>
+                      {activeSelected.stage === 'lost' && lostReasons.length > 0 && (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2">
+                          <label
+                            htmlFor="drawer-lost-reason-opp"
+                            className="text-xs font-medium text-[#7F1D1D] shrink-0"
+                          >
+                            Lost reason
+                          </label>
+                          <select
+                            id="drawer-lost-reason-opp"
+                            value={extractLostReason(activeSelected.notes) || ''}
+                            disabled={
+                              mutatingLeadId === activeSelected.id ||
+                              !(
+                                isCrmAdmin ||
+                                activeSelected.ownerId === currentUserUid ||
+                                activeSelected.assignedToUid === currentUserUid
+                              )
+                            }
+                            onChange={(e) => {
+                              const nextNotes = applyLostReasonToNotes(
+                                activeSelected.notes || '',
+                                e.target.value
+                              );
+                              setMutatingLeadId(activeSelected.id);
+                              void onUpdateLead(activeSelected.id, { notes: nextNotes }).finally(
+                                () => setMutatingLeadId(null)
+                              );
+                            }}
+                            className="w-full sm:w-auto px-2.5 py-1 text-xs bg-white border border-[#FCA5A5] rounded-md text-[#0A0A0A] disabled:opacity-60"
+                          >
+                            <option value="">Unspecified</option>
+                            {(() => {
+                              const currentReason = extractLostReason(activeSelected.notes);
+                              const options =
+                                currentReason && !lostReasons.includes(currentReason)
+                                  ? [currentReason, ...lostReasons]
+                                  : lostReasons;
+                              return options.map((r) => (
+                                <option key={r} value={r}>
+                                  {r}
+                                </option>
+                              ));
+                            })()}
+                          </select>
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <button
                           type="button"

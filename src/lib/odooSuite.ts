@@ -21,6 +21,81 @@ export const DEFAULT_LOST_REASONS = [
   'Internal decision deferred',
 ] as const;
 
+export const MAX_LOST_REASONS = 40;
+export const MAX_LOST_REASON_LEN = 80;
+
+export function cloneDefaultLostReasons(): string[] {
+  return [...DEFAULT_LOST_REASONS];
+}
+
+function normalizeLostReasonLabel(raw: string): string {
+  return raw
+    .replace(/[\[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_LOST_REASON_LEN);
+}
+
+export function sanitizeLostReasons(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return cloneDefaultLostReasons();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = normalizeLostReasonLabel(item);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= MAX_LOST_REASONS) break;
+  }
+  return out;
+}
+
+export type LostReasonMutationResult =
+  | { ok: true; reasons: string[]; value?: string }
+  | { ok: false; error: string };
+
+export function createLostReason(list: string[], label: string): LostReasonMutationResult {
+  const clean = normalizeLostReasonLabel(label);
+  if (!clean) return { ok: false, error: 'Please enter a lost reason.' };
+  if (list.length >= MAX_LOST_REASONS) {
+    return { ok: false, error: `Maximum of ${MAX_LOST_REASONS} lost reasons reached.` };
+  }
+  if (list.some((r) => r.trim().toLowerCase() === clean.toLowerCase())) {
+    return { ok: false, error: `"${clean}" already exists.` };
+  }
+  return { ok: true, reasons: [...list, clean], value: clean };
+}
+
+export function updateLostReason(
+  list: string[],
+  index: number,
+  label: string
+): LostReasonMutationResult {
+  if (index < 0 || index >= list.length) {
+    return { ok: false, error: 'Lost reason not found.' };
+  }
+  const clean = normalizeLostReasonLabel(label);
+  if (!clean) return { ok: false, error: 'Lost reason cannot be empty.' };
+  if (list.some((r, i) => i !== index && r.trim().toLowerCase() === clean.toLowerCase())) {
+    return { ok: false, error: `"${clean}" already exists.` };
+  }
+  const next = list.map((r, i) => (i === index ? clean : r));
+  return { ok: true, reasons: next, value: clean };
+}
+
+export function deleteLostReason(list: string[], index: number): LostReasonMutationResult {
+  if (index < 0 || index >= list.length) {
+    return { ok: false, error: 'Lost reason not found.' };
+  }
+  if (list.length <= 1) {
+    return { ok: false, error: 'At least one lost reason is required.' };
+  }
+  return { ok: true, reasons: list.filter((_, i) => i !== index) };
+}
+
 export interface LeadScoreBreakdown {
   score: number;
   grade: 'Hot' | 'Warm' | 'Cool' | 'Cold';

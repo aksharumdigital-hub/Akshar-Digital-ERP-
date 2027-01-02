@@ -49,6 +49,7 @@ import {
   sanitizeActivityConfig,
   type CrmActivityConfig,
 } from './lib/activityConfig';
+import { cloneDefaultLostReasons, sanitizeLostReasons } from './lib/odooSuite';
 import { loadWorkspaceSetting, saveWorkspaceSetting } from './lib/workspaceSettings';
 import {
   appendAuditEntry,
@@ -120,6 +121,7 @@ import {
   subscribeOwnTeamMembers,
   syncUserToWorkforce,
   updateApprovalStatus,
+  updateAttendanceRecord,
   updateClient,
   updateExpenseStatus,
   updateInvoiceStatus,
@@ -133,6 +135,15 @@ import {
   updateTaskStatus,
   updateTeamMember,
 } from './lib/firestoreService';
+import {
+  computeAttendanceHoursWorked,
+  deriveCheckInStatus,
+  deriveCheckOutStatus,
+  findTodayAttendanceForUser,
+  formatLocalTimeHHMM,
+  getAttendancePhase,
+  mergeAttendanceNotes,
+} from './lib/attendance';
 import {
   buildLeadRepairFields,
   buildLeadsCsv,
@@ -150,6 +161,7 @@ import {
   getAutoDeletableReadNotifications,
   getLeadElapsedSeconds,
   getLeadRecordType,
+  getLocalDateIso,
   getReadableNotificationsForDelete,
   isCrmAdminSyncedForCaller,
   isFirestoreQuotaError,
@@ -188,6 +200,7 @@ import type {
   TaskStatus,
   TeamMember,
   TimesheetEntry,
+  WorkMode,
   WorkspaceUser,
 } from './types/crm';
 
@@ -315,6 +328,9 @@ function AksharErpApp() {
     cloneDefaultActivityConfig()
   );
   const [activityConfigSaving, setActivityConfigSaving] = useState(false);
+  const [lostReasons, setLostReasons] = useState<string[]>(() => cloneDefaultLostReasons());
+  const [lostReasonsSaving, setLostReasonsSaving] = useState(false);
+  const [settingsCrmTab, setSettingsCrmTab] = useState<'titles' | 'types' | 'lost_reasons'>('titles');
   const [proofs, setProofs] = useState<CreativeProof[]>([]);
   const [contracts, setContracts] = useState<ClientContract[]>([]);
   const [retainers, setRetainers] = useState<RetainerPlan[]>([]);
@@ -647,14 +663,19 @@ function AksharErpApp() {
     const uid = user.uid;
     void Promise.all([
       loadWorkspaceSetting<CrmActivityConfig>('crm_activity_config', cloneDefaultActivityConfig(), { currentUserUid: uid }),
+      loadWorkspaceSetting<string[]>('crm_lost_reasons', cloneDefaultLostReasons(), {
+        legacyLocalStorageKey: `akshar_crm_lost_reasons_${uid}`,
+        currentUserUid: uid,
+      }),
       loadWorkspaceSetting<CreativeProof[]>('erp_creative_proofs', [], { currentUserUid: uid }),
       loadWorkspaceSetting<ClientContract[]>('erp_contracts', [], { currentUserUid: uid }),
       loadWorkspaceSetting<RetainerPlan[]>('erp_retainers', [], { currentUserUid: uid }),
       loadWorkspaceSetting<ErpAuditEntry[]>('erp_audit_log', [], { currentUserUid: uid }),
       loadWorkspaceSetting<ErpIntegrationConfig>('erp_integrations', DEFAULT_ERP_INTEGRATIONS, { currentUserUid: uid }),
-    ]).then(([actCfg, pfs, ctrs, rets, aud, ints]) => {
+    ]).then(([actCfg, reasons, pfs, ctrs, rets, aud, ints]) => {
       if (!active) return;
       setActivityConfig(sanitizeActivityConfig(actCfg));
+      setLostReasons(sanitizeLostReasons(reasons));
       setProofs(sanitizeCreativeProofs(pfs));
       setContracts(sanitizeClientContracts(ctrs));
       setRetainers(sanitizeRetainerPlans(rets));
@@ -835,7 +856,7 @@ function AksharErpApp() {
             : fetchOwnerOrSharedOnce<TimesheetEntry>('timesheets', uid, 'userId', 60),
         setTimesheets
       );
-      if (activeSection === 'workforce') {
+      if (needsMyDayData || activeSection === 'workforce') {
         loadOnce(
           'attendance',
           () =>
@@ -844,6 +865,8 @@ function AksharErpApp() {
               : fetchOwnerOrSharedOnce<AttendanceRecord>('attendance', uid, 'memberUserId', 50),
           setAttendance
         );
+      }
+      if (activeSection === 'workforce') {
         loadOnce(
           'leaveRequests',
           () =>
@@ -1010,12 +1033,24 @@ function AksharErpApp() {
   }, [leads, user?.uid, currentUserEmail]);
 
   const hasRunningTaskTimer = useMemo(() => tasks.some((t) => isTaskCheckedIn(t)), [tasks]);
+  const hasActiveAttendanceShift = useMemo(() => {
+    if (!user?.uid) return false;
+    const todayIso = getLocalDateIso(nowMs);
+    const todayRec = findTodayAttendanceForUser(
+      attendance,
+      todayIso,
+      user.uid,
+      linkedMember?.name || currentUserName,
+      linkedMember?.id
+    );
+    return getAttendancePhase(todayRec) === 'checked_in';
+  }, [attendance, user?.uid, linkedMember?.id, linkedMember?.name, currentUserName, nowMs]);
 
   useEffect(() => {
-    if (!runningActivity && !runningLead && !hasRunningTaskTimer) return;
+    if (!runningActivity && !runningLead && !hasRunningTaskTimer && !hasActiveAttendanceShift) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [runningActivity, runningLead, hasRunningTaskTimer]);
+  }, [runningActivity, runningLead, hasRunningTaskTimer, hasActiveAttendanceShift]);
 
   const activityElapsedSeconds = useMemo(
     () => (runningActivity ? getActivityElapsedSeconds(runningActivity, nowMs) : 0),
@@ -1759,6 +1794,27 @@ function AksharErpApp() {
     [user, showToast]
   );
 
+  const handleSaveLostReasons = useCallback(
+    async (next: string[], message: string) => {
+      if (!user) return;
+      const sanitized = sanitizeLostReasons(next);
+      setLostReasonsSaving(true);
+      try {
+        await saveWorkspaceSetting('crm_lost_reasons', sanitized, user.uid);
+        setLostReasons(sanitized);
+        appendErpAudit('crm', 'lost_reasons_updated', message);
+        showToast(message);
+      } catch (err) {
+        const msg = formatUserFacingFirestoreError(err, 'Could not save lost reasons.');
+        showToast(msg, 'error');
+        throw new Error(msg);
+      } finally {
+        setLostReasonsSaving(false);
+      }
+    },
+    [user, showToast, appendErpAudit]
+  );
+
   // --- Projects, Tasks & Approvals Handlers ---
   const handleCreateProject = async (data: Omit<Project, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
     if (!user?.uid) return;
@@ -1966,21 +2022,38 @@ function AksharErpApp() {
     });
   };
 
-  const handleQuickAttendanceCheckIn = async () => {
+  const handleAttendanceCheckIn = async (options?: { workMode?: WorkMode; notes?: string }) => {
     if (!user?.uid) return;
     const now = new Date();
-    const today = now.toISOString().slice(0, 10);
-    const timeStr = now.toTimeString().slice(0, 5);
+    const today = getLocalDateIso(now);
+    const existingToday = findTodayAttendanceForUser(
+      attendance,
+      today,
+      user.uid,
+      linkedMember?.name || currentUserName,
+      linkedMember?.id
+    );
+    if (existingToday) {
+      showToast(
+        existingToday.checkOut
+          ? 'Attendance is already completed for today.'
+          : `Already checked in at ${existingToday.checkIn || 'today'}.`
+      );
+      return;
+    }
+    const workMode: WorkMode = options?.workMode ?? 'office';
+    const timeStr = formatLocalTimeHHMM(now);
     const payload: Omit<AttendanceRecord, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> = {
       memberId: linkedMember?.id || '',
       memberName: linkedMember?.name || currentUserName,
       memberUserId: user.uid,
       date: today,
-      status: 'present',
+      status: deriveCheckInStatus(workMode),
       checkIn: timeStr,
       checkOut: '',
       hoursWorked: 0,
-      workMode: 'office',
+      workMode,
+      calculatedFromShift: true,
       businessUnit: defaultUnit,
       functionalTeam:
         linkedMember?.department === 'founding' ||
@@ -1988,11 +2061,54 @@ function AksharErpApp() {
         linkedMember?.department === 'ads'
           ? linkedMember.department
           : 'operation',
-      notes: 'Quick check-in via ERP',
+      notes: (options?.notes || '').trim(),
     };
     const id = await createAttendanceRecord(user.uid, payload);
-    setAttendance((prev) => [{ id, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...payload }, ...prev]);
-    showToast(`Checked in at ${timeStr}.`);
+    setAttendance((prev) => [
+      { id, ownerId: user.uid, createdAt: Date.now(), updatedAt: Date.now(), ...payload },
+      ...prev,
+    ]);
+    setNowMs(Date.now());
+    appendErpAudit(
+      'workforce',
+      'attendance.check_in',
+      `${payload.memberName} checked in at ${timeStr} (${workMode})`
+    );
+    showToast(`Checked in at ${timeStr} (${workMode}).`);
+  };
+
+  const handleAttendanceCheckOut = async (
+    record: AttendanceRecord,
+    options?: { notes?: string }
+  ) => {
+    if (!user?.uid || !record.id) return;
+    if (record.checkOut?.trim()) {
+      showToast(`Already checked out at ${record.checkOut}.`);
+      return;
+    }
+    const now = new Date();
+    const checkOutTime = formatLocalTimeHHMM(now);
+    const hoursWorked = computeAttendanceHoursWorked(record.checkIn, checkOutTime);
+    const status = deriveCheckOutStatus(record.status, record.workMode, hoursWorked);
+    const notes = mergeAttendanceNotes(record.notes, options?.notes || '');
+    const patch = {
+      checkOut: checkOutTime,
+      hoursWorked,
+      status,
+      notes,
+      calculatedFromShift: true,
+    };
+    await updateAttendanceRecord(record.id, patch);
+    setAttendance((prev) =>
+      prev.map((a) => (a.id === record.id ? { ...a, ...patch, updatedAt: Date.now() } : a))
+    );
+    setNowMs(Date.now());
+    appendErpAudit(
+      'workforce',
+      'attendance.check_out',
+      `${record.memberName} checked out at ${checkOutTime} (${hoursWorked.toFixed(2)}h)`
+    );
+    showToast(`Checked out at ${checkOutTime} · ${hoursWorked.toFixed(2)}h worked.`);
   };
 
   const handleCreateLeave = async (data: Omit<LeaveRequest, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
@@ -2515,6 +2631,7 @@ function AksharErpApp() {
             <MyDayModule
               currentUserUid={user.uid}
               currentUserName={linkedMember?.name || currentUserName}
+              currentMemberId={linkedMember?.id}
               roleLabel={effectiveRoleMeta.label}
               defaultUnit={defaultUnit}
               allowedSections={effectiveRoleMeta.allowedSections}
@@ -2526,6 +2643,7 @@ function AksharErpApp() {
               attendance={attendance}
               notifications={personalNotifications}
               canEditTasks={canEditProjects}
+              canTrackAttendance={effectiveRoleMeta.id !== 'client'}
               onNavigate={setActiveSection}
               onOpenLead={handleOpenLeadFromNotification}
               onCreateTask={handleCreateTask}
@@ -2535,7 +2653,8 @@ function AksharErpApp() {
               onStartActivityTimer={handleStartTimer}
               onStopActivityTimer={handleStopTimer}
               onStopLeadTimer={handleStopLeadTimer}
-              onQuickCheckIn={handleQuickAttendanceCheckIn}
+              onCheckIn={handleAttendanceCheckIn}
+              onCheckOut={handleAttendanceCheckOut}
               onMarkNotificationRead={handleMarkNotificationRead}
             />
           )}
@@ -2578,7 +2697,15 @@ function AksharErpApp() {
                 activeTab={crmSuiteTab}
                 onChangeTab={setCrmSuiteTab}
                 leads={scopedLeads}
-                currentUserUid={user.uid}
+                lostReasons={lostReasons}
+                onManageLostReasons={
+                  canRoleAccessSection(effectiveRole, 'settings')
+                    ? () => {
+                        setSettingsCrmTab('lost_reasons');
+                        setActiveSection('settings');
+                      }
+                    : undefined
+                }
               />
               {crmSuiteTab === 'workspace' && (
                 <CrmModule
@@ -2591,6 +2718,7 @@ function AksharErpApp() {
                   currentUserName={linkedMember?.name || currentUserName}
                   isCrmAdmin={isCrmAdmin}
                   activityConfig={activityConfig}
+                  lostReasons={lostReasons}
                   activeView={activeSection}
                   onChangeView={(view) => setActiveSection(view)}
                   defaultUnit={defaultUnit}
@@ -2738,7 +2866,6 @@ function AksharErpApp() {
               onCreateMember={handleCreateMember}
               onUpdateMember={handleUpdateMember}
               onDeleteMember={handleDeleteMemberRequest}
-              onQuickCheckIn={handleQuickAttendanceCheckIn}
               onCreateLeave={handleCreateLeave}
               onUpdateLeaveStatus={handleUpdateLeaveStatus}
               onCreateTimesheet={handleCreateTimesheet}
@@ -2780,8 +2907,13 @@ function AksharErpApp() {
             <ErpSettingsView
               activityConfig={activityConfig}
               activities={leadActivities}
+              leads={leads}
               activityConfigSaving={activityConfigSaving}
               onSaveActivityConfig={handleSaveActivityConfig}
+              lostReasons={lostReasons}
+              lostReasonsSaving={lostReasonsSaving}
+              onSaveLostReasons={handleSaveLostReasons}
+              initialCrmTab={settingsCrmTab}
               onRequestConfirm={(dialog) =>
                 setConfirmDialog({
                   ...dialog,

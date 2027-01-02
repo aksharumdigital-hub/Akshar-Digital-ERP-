@@ -9,6 +9,8 @@ import {
   FolderKanban,
   LayoutDashboard,
   ListTodo,
+  LogIn,
+  LogOut,
   Pause,
   Play,
   Plus,
@@ -18,10 +20,18 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  findTodayAttendanceForUser,
+  formatAttendanceModeLabel,
+  getAttendanceElapsedSeconds,
+  getAttendancePhase,
+  WORK_MODE_OPTIONS,
+} from '../lib/attendance';
+import {
   formatCurrency,
   formatDurationSeconds,
   getActivityElapsedSeconds,
   getLeadElapsedSeconds,
+  getLocalDateIso,
   getTaskElapsedSeconds,
   isTaskCheckedIn,
 } from '../lib/domain';
@@ -36,11 +46,13 @@ import type {
   LeadActivityItem,
   Project,
   TaskStatus,
+  WorkMode,
 } from '../types/crm';
 
 interface MyDayModuleProps {
   currentUserUid: string;
   currentUserName: string;
+  currentMemberId?: string;
   roleLabel: string;
   defaultUnit: BusinessUnit;
   allowedSections: ErpSectionId[];
@@ -52,6 +64,7 @@ interface MyDayModuleProps {
   attendance: AttendanceRecord[];
   notifications: AppNotification[];
   canEditTasks: boolean;
+  canTrackAttendance: boolean;
   onNavigate: (section: ErpSectionId) => void;
   onOpenLead: (leadId: string) => void;
   onCreateTask: (
@@ -63,7 +76,8 @@ interface MyDayModuleProps {
   onStartActivityTimer: (item: LeadActivityItem) => Promise<void>;
   onStopActivityTimer: (item: LeadActivityItem) => Promise<void>;
   onStopLeadTimer: (lead: Lead) => Promise<void>;
-  onQuickCheckIn: () => Promise<void>;
+  onCheckIn: (options: { workMode: WorkMode; notes: string }) => Promise<void>;
+  onCheckOut: (record: AttendanceRecord, options: { notes: string }) => Promise<void>;
   onMarkNotificationRead: (item: AppNotification, read: boolean) => Promise<void>;
 }
 
@@ -83,13 +97,14 @@ function formatLongDate(date: Date): string {
       year: 'numeric',
     });
   } catch {
-    return date.toISOString().slice(0, 10);
+    return getLocalDateIso(date);
   }
 }
 
 export function MyDayModule({
   currentUserUid,
   currentUserName,
+  currentMemberId,
   roleLabel,
   defaultUnit,
   allowedSections,
@@ -101,6 +116,7 @@ export function MyDayModule({
   attendance,
   notifications,
   canEditTasks,
+  canTrackAttendance,
   onNavigate,
   onOpenLead,
   onCreateTask,
@@ -110,20 +126,23 @@ export function MyDayModule({
   onStartActivityTimer,
   onStopActivityTimer,
   onStopLeadTimer,
-  onQuickCheckIn,
+  onCheckIn,
+  onCheckOut,
   onMarkNotificationRead,
 }: MyDayModuleProps) {
   const [taskScope, setTaskScope] = useState<'today' | 'all_open'>('today');
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
   const [addingTask, setAddingTask] = useState(false);
-  const [checkingIn, setCheckingIn] = useState(false);
+  const [selectedWorkMode, setSelectedWorkMode] = useState<WorkMode>('office');
+  const [attendanceNote, setAttendanceNote] = useState('');
+  const [attendanceBusy, setAttendanceBusy] = useState(false);
 
   const allow = useMemo(() => new Set(allowedSections), [allowedSections]);
   const canSeeCrm = allow.has('activities') || allow.has('leads') || allow.has('opportunities');
   const canSeeTasks = allow.has('tasks');
 
   const todayDate = useMemo(() => new Date(), []);
-  const todayIso = useMemo(() => todayDate.toISOString().slice(0, 10), [todayDate]);
+  const todayIso = useMemo(() => getLocalDateIso(todayDate), [todayDate]);
   const firstName = useMemo(
     () => (currentUserName || 'Team').trim().split(/\s+/)[0] || 'Team',
     [currentUserName]
@@ -144,14 +163,23 @@ export function MyDayModule({
   // Attendance state for today
   const todayAttendance = useMemo(
     () =>
-      attendance.find(
-        (a) =>
-          a.date === todayIso &&
-          (a.memberUserId === currentUserUid ||
-            a.memberName.toLowerCase() === currentUserName.toLowerCase())
-      ) ?? null,
-    [attendance, todayIso, currentUserUid, currentUserName]
+      findTodayAttendanceForUser(
+        attendance,
+        todayIso,
+        currentUserUid,
+        currentUserName,
+        currentMemberId
+      ),
+    [attendance, todayIso, currentUserUid, currentUserName, currentMemberId]
   );
+  const attendancePhase = useMemo(
+    () => getAttendancePhase(todayAttendance),
+    [todayAttendance]
+  );
+  const shiftElapsedSeconds = useMemo(() => {
+    if (!todayAttendance || attendancePhase !== 'checked_in') return 0;
+    return getAttendanceElapsedSeconds(todayAttendance.date, todayAttendance.checkIn, nowMs);
+  }, [todayAttendance, attendancePhase, nowMs]);
 
   // Task buckets
   const taskBuckets = useMemo(() => {
@@ -285,12 +313,24 @@ export function MyDayModule({
   };
 
   const handleCheckInClick = async () => {
-    if (checkingIn || todayAttendance) return;
-    setCheckingIn(true);
+    if (attendanceBusy || attendancePhase !== 'not_checked_in') return;
+    setAttendanceBusy(true);
     try {
-      await onQuickCheckIn();
+      await onCheckIn({ workMode: selectedWorkMode, notes: attendanceNote.trim() });
+      setAttendanceNote('');
     } finally {
-      setCheckingIn(false);
+      setAttendanceBusy(false);
+    }
+  };
+
+  const handleCheckOutClick = async () => {
+    if (attendanceBusy || !todayAttendance || attendancePhase !== 'checked_in') return;
+    setAttendanceBusy(true);
+    try {
+      await onCheckOut(todayAttendance, { notes: attendanceNote.trim() });
+      setAttendanceNote('');
+    } finally {
+      setAttendanceBusy(false);
     }
   };
 
@@ -328,25 +368,6 @@ export function MyDayModule({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {allow.has('workforce') && (
-            <button
-              type="button"
-              onClick={() => void handleCheckInClick()}
-              disabled={Boolean(todayAttendance) || checkingIn}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors ${
-                todayAttendance
-                  ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D] cursor-default'
-                  : 'bg-white border-[#E5E5E2] hover:border-[#0A0A0A] text-[#0A0A0A]'
-              }`}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              {todayAttendance
-                ? `Checked in · ${todayAttendance.checkIn || 'Today'}`
-                : checkingIn
-                  ? 'Checking in...'
-                  : 'Check In'}
-            </button>
-          )}
           {canSeeTasks && (
             <button
               type="button"
@@ -359,6 +380,173 @@ export function MyDayModule({
           )}
         </div>
       </div>
+
+      {/* Daily Attendance Check-In / Check-Out */}
+      {canTrackAttendance && (
+        <section
+          aria-label="Daily Attendance"
+          className={`rounded-lg border p-4 sm:p-5 transition-colors ${
+            attendancePhase === 'checked_in'
+              ? 'bg-[#F0FDF4] border-[#BBF7D0]'
+              : attendancePhase === 'checked_out'
+                ? 'bg-white border-[#E5E5E2]'
+                : 'bg-[#FFFBEB] border-[#FDE68A]'
+          }`}
+        >
+          {attendancePhase === 'not_checked_in' && (
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-md bg-[#FECD04] text-[#0A0A0A] flex items-center justify-center shrink-0">
+                  <LogIn className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-[#0A0A0A]">
+                    Daily Attendance
+                  </h2>
+                  <p className="text-xs text-[#525252] mt-0.5">
+                    You have not checked in yet today. Choose your work mode and start your shift.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <div className="flex items-center gap-1 p-0.5 bg-white border border-[#E5E5E2] rounded-md">
+                  {WORK_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSelectedWorkMode(opt.id)}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded transition-colors ${
+                        selectedWorkMode === opt.id
+                          ? 'bg-[#0A0A0A] text-[#FECD04]'
+                          : 'text-[#525252] hover:text-[#0A0A0A]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={attendanceNote}
+                  onChange={(e) => setAttendanceNote(e.target.value)}
+                  maxLength={200}
+                  placeholder="Optional check-in note..."
+                  aria-label="Check-in note"
+                  className="px-3 py-1.5 text-xs bg-white border border-[#E5E5E2] rounded-md focus:outline-none focus:border-[#0A0A0A] sm:w-48"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCheckInClick()}
+                  disabled={attendanceBusy}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0A0A0A] hover:bg-[#262626] text-[#FECD04] rounded-md disabled:opacity-50 whitespace-nowrap"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  {attendanceBusy ? 'Checking in...' : 'Check In'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {attendancePhase === 'checked_in' && todayAttendance && (
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-md bg-[#15803D] text-white flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <h2 className="text-sm font-semibold text-[#14532D]">
+                      Checked In
+                    </h2>
+                    <span className="text-xs font-mono text-[#15803D] tabular-nums">
+                      since {todayAttendance.checkIn}
+                    </span>
+                    <span className="text-xs text-[#166534]">
+                      · {formatAttendanceModeLabel(todayAttendance.workMode)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#166534] mt-0.5 flex flex-wrap items-center gap-x-2">
+                    <span>
+                      Shift duration:{' '}
+                      <strong className="font-mono tabular-nums text-[#14532D]">
+                        {formatDurationSeconds(shiftElapsedSeconds)}
+                      </strong>
+                    </span>
+                    {todayAttendance.notes && (
+                      <span className="text-[#15803D]/80 truncate max-w-xs">
+                        · {todayAttendance.notes}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <input
+                  type="text"
+                  value={attendanceNote}
+                  onChange={(e) => setAttendanceNote(e.target.value)}
+                  maxLength={200}
+                  placeholder="Optional check-out note..."
+                  aria-label="Check-out note"
+                  className="px-3 py-1.5 text-xs bg-white border border-[#BBF7D0] rounded-md focus:outline-none focus:border-[#15803D] sm:w-52"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCheckOutClick()}
+                  disabled={attendanceBusy}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-md disabled:opacity-50 whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  {attendanceBusy ? 'Checking out...' : 'Check Out'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {attendancePhase === 'checked_out' && todayAttendance && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-md bg-[#EFEFEA] text-[#0A0A0A] flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-[#0A0A0A]">
+                    Attendance Complete for Today
+                  </h2>
+                  <p className="text-xs text-[#525252] mt-0.5">
+                    {formatAttendanceModeLabel(todayAttendance.workMode)} ·{' '}
+                    <span className="capitalize">{todayAttendance.status.replace('_', ' ')}</span>
+                    {todayAttendance.notes ? ` · ${todayAttendance.notes}` : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-4 sm:gap-6 text-left sm:text-right">
+                <div>
+                  <p className="text-[11px] text-[#666666]">Check In</p>
+                  <p className="text-sm font-mono font-semibold text-[#0A0A0A] tabular-nums">
+                    {todayAttendance.checkIn}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#666666]">Check Out</p>
+                  <p className="text-sm font-mono font-semibold text-[#0A0A0A] tabular-nums">
+                    {todayAttendance.checkOut}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#666666]">Worked</p>
+                  <p className="text-sm font-mono font-semibold text-[#15803D] tabular-nums">
+                    {todayAttendance.hoursWorked.toFixed(2)}h
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

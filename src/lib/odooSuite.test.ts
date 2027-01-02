@@ -12,12 +12,16 @@ import {
   computeProjectProfitability,
   computeSalesOrderSummary,
   computeSocialMetrics,
+  createLostReason,
+  deleteLostReason,
   detectDuplicateLeads,
   extractLostReason,
   extractRecurringRevenue,
   filterWeekTimesheetEntries,
   getIsoWeekDates,
   matchLeadAssignmentRule,
+  sanitizeLostReasons,
+  updateLostReason,
 } from './odooSuite.ts';
 import {
   DEFAULT_PROJECT_RATES,
@@ -147,6 +151,40 @@ test('computeCrmForecast aggregates weighted pipeline, MRR, win rate, and lost r
   assert.equal(forecast.totalMrr, 25000);
   assert.equal(forecast.winRatePercent, 50);
   assert.equal(forecast.lostReasonCounts[0].reason, 'Chose competitor');
+});
+
+test('configurable lost reasons sanitize, deduplicate, and enforce CRUD guards', () => {
+  const sanitized = sanitizeLostReasons([
+    '  Price [too] high  ',
+    'price too high',
+    '   ',
+    123,
+    'Budget freeze',
+  ]);
+  assert.deepEqual(sanitized, ['Price too high', 'Budget freeze']);
+
+  const added = createLostReason(sanitized, '  Delayed launch ');
+  assert.equal(added.ok, true);
+  if (added.ok) {
+    assert.deepEqual(added.reasons, ['Price too high', 'Budget freeze', 'Delayed launch']);
+  }
+
+  const dup = createLostReason(sanitized, 'BUDGET FREEZE');
+  assert.equal(dup.ok, false);
+
+  const updated = updateLostReason(sanitized, 1, 'No budget this quarter');
+  assert.equal(updated.ok, true);
+  if (updated.ok) {
+    assert.deepEqual(updated.reasons, ['Price too high', 'No budget this quarter']);
+  }
+
+  const removed = deleteLostReason(sanitized, 0);
+  assert.equal(removed.ok, true);
+  if (removed.ok) {
+    assert.deepEqual(removed.reasons, ['Budget freeze']);
+    const blocked = deleteLostReason(removed.reasons, 0);
+    assert.equal(blocked.ok, false);
+  }
 });
 
 test('buildWeeklyTimesheetMatrix and task summary compute accurate weekly hours and utilization', () => {

@@ -1,6 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Clock,
   Download,
   FileText,
   Plus,
@@ -48,7 +47,6 @@ interface WorkforceModuleProps {
   onCreateMember: (data: Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateMember: (id: string, data: Partial<Omit<TeamMember, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>) => Promise<void>;
   onDeleteMember: (member: TeamMember) => void;
-  onQuickCheckIn: () => Promise<void>;
   onCreateLeave: (data: Omit<LeaveRequest, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onUpdateLeaveStatus: (id: string, status: LeaveStatus) => Promise<void>;
   onCreateTimesheet: (data: Omit<TimesheetEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
@@ -73,7 +71,6 @@ export function WorkforceModule({
   onCreateMember,
   onUpdateMember,
   onDeleteMember,
-  onQuickCheckIn,
   onCreateLeave,
   onUpdateLeaveStatus,
   onCreateTimesheet,
@@ -314,22 +311,13 @@ export function WorkforceModule({
             </button>
           )}
           {subTab === 'attendance' && (
-            <>
-              <button
-                type="button"
-                onClick={() => void onQuickCheckIn()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0A0A0A] text-[#FECD04] rounded-md"
-              >
-                <Clock className="w-3.5 h-3.5" /> Check In Today
-              </button>
-              <button
-                type="button"
-                onClick={() => setLeaveModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FECD04] text-[#0A0A0A] rounded-md"
-              >
-                <Plus className="w-3.5 h-3.5" /> Request Leave
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setLeaveModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#FECD04] text-[#0A0A0A] rounded-md"
+            >
+              <Plus className="w-3.5 h-3.5" /> Request Leave
+            </button>
           )}
           {subTab === 'timesheets' && (
             <button
@@ -481,37 +469,48 @@ export function WorkforceModule({
       {subTab === 'attendance' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <section className="bg-white border border-[#E5E5E2] rounded-lg p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold text-[#0A0A0A]">Attendance Log</h2>
+            <div className="flex items-start justify-between gap-2 mb-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#0A0A0A]">Attendance Log</h2>
+                <p className="text-[11px] text-[#666666] mt-0.5">
+                  Daily employee check-in and check-out is recorded in My Day.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => triggerCsvDownload('akshar-attendance.csv', buildAttendanceCsv(attendance))}
-                className="inline-flex items-center gap-1 text-xs text-[#525252] hover:text-[#0A0A0A]"
+                className="inline-flex items-center gap-1 text-xs text-[#525252] hover:text-[#0A0A0A] shrink-0"
               >
                 <Download className="w-3.5 h-3.5" /> CSV
               </button>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="w-full text-left border-collapse text-xs min-w-[480px]">
                 <thead>
                   <tr className="border-b border-[#E5E5E2] text-[#666666]">
-                    <th className="py-2 pr-3">Member</th>
+                    <th className="py-2 pr-2">Member</th>
                     <th className="py-2 px-2">Date</th>
+                    <th className="py-2 px-2">In</th>
+                    <th className="py-2 px-2">Out</th>
+                    <th className="py-2 px-2">Mode</th>
                     <th className="py-2 px-2">Status</th>
                     <th className="py-2 pl-2 text-right">Hours</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFEFEA]">
-                  {attendance.slice(0, 15).map((r) => (
+                  {attendance.slice(0, 20).map((r) => (
                     <tr key={r.id}>
-                      <td className="py-2.5 pr-3 font-medium text-[#0A0A0A]">{r.memberName}</td>
+                      <td className="py-2.5 pr-2 font-medium text-[#0A0A0A]">{r.memberName}</td>
                       <td className="py-2.5 px-2 font-mono tabular-nums text-[#525252]">{r.date}</td>
+                      <td className="py-2.5 px-2 font-mono tabular-nums text-[#0A0A0A]">{r.checkIn || '—'}</td>
+                      <td className="py-2.5 px-2 font-mono tabular-nums text-[#525252]">{r.checkOut || 'Active'}</td>
+                      <td className="py-2.5 px-2 capitalize text-[#525252]">{r.workMode || 'office'}</td>
                       <td className="py-2.5 px-2 capitalize text-[#525252]">{r.status.replace('_', ' ')}</td>
                       <td className="py-2.5 pl-2 text-right font-mono tabular-nums">{r.hoursWorked}h</td>
                     </tr>
                   ))}
                   {attendance.length === 0 && (
-                    <tr><td colSpan={4} className="py-6 text-center text-[#666666]">No attendance logged yet.</td></tr>
+                    <tr><td colSpan={7} className="py-6 text-center text-[#666666]">No attendance logged yet.</td></tr>
                   )}
                 </tbody>
               </table>

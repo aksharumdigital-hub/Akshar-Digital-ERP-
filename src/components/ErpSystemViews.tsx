@@ -294,8 +294,13 @@ type SettingsTab = 'activity_config' | 'rbac' | 'integrations';
 interface ErpSettingsViewProps {
   activityConfig: CrmActivityConfig;
   activities: LeadActivityItem[];
+  leads: Lead[];
   activityConfigSaving: boolean;
   onSaveActivityConfig: (next: CrmActivityConfig, message: string) => Promise<void>;
+  lostReasons: string[];
+  lostReasonsSaving: boolean;
+  onSaveLostReasons: (next: string[], message: string) => Promise<void>;
+  initialCrmTab?: 'titles' | 'types' | 'lost_reasons';
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   isPrimaryAdmin: boolean;
   actualRole: ErpRoleId;
@@ -331,8 +336,13 @@ type Mutation {
 export function ErpSettingsView({
   activityConfig,
   activities,
+  leads,
   activityConfigSaving,
   onSaveActivityConfig,
+  lostReasons,
+  lostReasonsSaving,
+  onSaveLostReasons,
+  initialCrmTab = 'titles',
   onRequestConfirm,
   isPrimaryAdmin,
   actualRole,
@@ -385,7 +395,7 @@ export function ErpSettingsView({
                 : 'bg-white border border-[#E5E5E2] text-[#525252]'
             }`}
           >
-            Activity Titles &amp; Types
+            CRM Configuration
           </button>
           <button
             type="button"
@@ -419,11 +429,17 @@ export function ErpSettingsView({
 
       {tab === 'activity_config' && (
         <CrmSettingsView
+          key={initialCrmTab}
           config={activityConfig}
           activities={activities}
+          leads={leads}
+          lostReasons={lostReasons}
+          lostReasonsSaving={lostReasonsSaving}
+          onSaveLostReasons={onSaveLostReasons}
           saving={activityConfigSaving}
           onSaveConfig={onSaveActivityConfig}
           onRequestConfirm={onRequestConfirm}
+          initialTab={initialCrmTab}
         />
       )}
 
