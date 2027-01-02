@@ -489,7 +489,7 @@ export function LeadActivitiesPanel({
               ? buildSafeMailtoUrl({
                   to: item.assignedToEmail,
                   subject: `Activity Assigned: ${item.title} (${item.company})`,
-                  body: `Hi ${item.assignedToName},\n\nYou have an activity assigned in Akshar Digital CRM:\n- Lead: ${item.company} (${item.leadCode || item.leadTitle})\n- Activity: ${item.title}\n- Due: ${item.dueDate || 'Not set'}\n- Status: ${statusMeta.label}\n${item.notes ? `\nNotes: ${item.notes}` : ''}\n`,
+                  body: `Hi ${item.assignedToName},\n\nYou have an activity assigned in Akshar Sutra:\n- Lead: ${item.company} (${item.leadCode || item.leadTitle})\n- Activity: ${item.title}\n- Due: ${item.dueDate || 'Not set'}\n- Status: ${statusMeta.label}\n${item.notes ? `\nNotes: ${item.notes}` : ''}\n`,
                 })
               : null;
 

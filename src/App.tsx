@@ -25,7 +25,6 @@ import {
 } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConfirmModal, type ConfirmDialogState } from './components/ConfirmModal';
-import { AksharLogo } from './components/AksharLogo';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { MyDayModule } from './components/MyDayModule';
 import { ErpDashboardView } from './components/ErpDashboardView';
@@ -2469,13 +2468,12 @@ function AksharErpApp() {
     <div className="min-h-screen bg-[#F7F7F5] text-[#0A0A0A] flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:shrink-0 bg-[#0A0A0A] text-white sticky top-0 h-screen overflow-y-auto no-print">
-        <div className="h-16 px-4 flex items-center gap-2.5 border-b border-white/10 shrink-0">
-          <AksharLogo variant="mark-dark" className="w-7 h-7" />
-          <div className="min-w-0">
-            <span className="font-display text-sm font-bold tracking-tight block leading-none text-white">
-              Akshar ERP
+        <div className="h-16 px-4 flex items-center border-b border-white/10 shrink-0">
+          <div className="min-w-0 flex flex-col">
+            <span className="font-display text-base font-bold tracking-tight leading-none text-white">
+              Akshar <span className="text-[#FECD04]">Sutra</span>
             </span>
-            <span className="font-mono text-[10px] tracking-[0.12em] uppercase text-[#FECD04]">
+            <span className="mt-1 font-mono text-[10px] tracking-[0.12em] uppercase text-white/55">
               {effectiveRoleMeta.shortLabel}
             </span>
           </div>
@@ -2546,9 +2544,13 @@ function AksharErpApp() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="h-16 px-4 flex items-center justify-between border-b border-white/10">
-              <div className="flex items-center gap-2.5">
-                <AksharLogo variant="mark-dark" className="w-7 h-7" />
-                <span className="font-display text-sm font-bold text-white">Akshar ERP</span>
+              <div className="flex flex-col">
+                <span className="font-display text-base font-bold tracking-tight leading-none text-white">
+                  Akshar <span className="text-[#FECD04]">Sutra</span>
+                </span>
+                <span className="mt-1 font-mono text-[10px] tracking-[0.12em] uppercase text-white/55">
+                  {effectiveRoleMeta.shortLabel}
+                </span>
               </div>
               <button
                 type="button"

@@ -116,7 +116,7 @@ const EN: TranslationDict = {
   'profile.saveChanges': 'Save Profile',
   'profile.deleteProfile': 'Delete Profile',
   'profile.languagePref': 'App Language Preference',
-  'profile.languagePrefSub': 'Applies across the entire Akshar Digital ERP for this browser.',
+  'profile.languagePrefSub': 'Applies across all of Akshar Sutra for this browser.',
   'profile.permissionsTitle': 'Workspace Access Permissions',
   'profile.permissionsSub': 'Managed by CRM Admins in Workforce & HRMS.',
   // Auth
@@ -126,7 +126,7 @@ const EN: TranslationDict = {
   'auth.fullName': 'Full name',
   'auth.confirmPassword': 'Confirm password',
   'auth.forgot': 'Forgot password?',
-  'auth.loading': 'Loading Akshar Digital ERP...',
+  'auth.loading': 'Loading Akshar Sutra...',
 };
 
 const HI: TranslationDict = {
@@ -209,7 +209,7 @@ const HI: TranslationDict = {
   'profile.saveChanges': 'प्रोफ़ाइल सहेजें',
   'profile.deleteProfile': 'प्रोफ़ाइल हटाएं',
   'profile.languagePref': 'ऐप भाषा पसंद',
-  'profile.languagePrefSub': 'यह पूरे Akshar Digital ERP में लागू होती है।',
+  'profile.languagePrefSub': 'यह पूरे Akshar Sutra में लागू होती है।',
   'profile.permissionsTitle': 'वर्कस्पेस अनुमतियाँ',
   'profile.permissionsSub': 'Workforce & HRMS में CRM एडमिन द्वारा प्रबंधित।',
   'auth.welcome': 'अपने वर्कस्पेस में साइन इन करें',
@@ -218,7 +218,7 @@ const HI: TranslationDict = {
   'auth.fullName': 'पूरा नाम',
   'auth.confirmPassword': 'पासवर्ड की पुष्टि करें',
   'auth.forgot': 'पासवर्ड भूल गए?',
-  'auth.loading': 'Akshar Digital ERP लोड हो रहा है...',
+  'auth.loading': 'Akshar Sutra लोड हो रहा है...',
 };
 
 const GU: TranslationDict = {
@@ -301,7 +301,7 @@ const GU: TranslationDict = {
   'profile.saveChanges': 'પ્રોફાઇલ સાચવો',
   'profile.deleteProfile': 'પ્રોફાઇલ કાઢી નાખો',
   'profile.languagePref': 'એપ ભાષા પસંદગી',
-  'profile.languagePrefSub': 'સમગ્ર Akshar Digital ERP માં આ ભાષા લાગુ પડશે.',
+  'profile.languagePrefSub': 'સમગ્ર Akshar Sutra માં આ ભાષા લાગુ પડશે.',
   'profile.permissionsTitle': 'વર્કસ્પેસ પરમિશન',
   'profile.permissionsSub': 'Workforce & HRMS માં CRM એડમિન દ્વારા સંચાલિત.',
   'auth.welcome': 'તમારા વર્કસ્પેસમાં સાઇન ઇન કરો',
@@ -310,7 +310,7 @@ const GU: TranslationDict = {
   'auth.fullName': 'પૂરું નામ',
   'auth.confirmPassword': 'પાસવર્ડ કન્ફર્મ કરો',
   'auth.forgot': 'પાસવર્ડ ભૂલી ગયા છો?',
-  'auth.loading': 'Akshar Digital ERP લોડ થઈ રહ્યું છે...',
+  'auth.loading': 'Akshar Sutra લોડ થઈ રહ્યું છે...',
 };
 
 const ES: TranslationDict = {
@@ -393,7 +393,7 @@ const ES: TranslationDict = {
   'profile.saveChanges': 'Guardar perfil',
   'profile.deleteProfile': 'Eliminar perfil',
   'profile.languagePref': 'Idioma de la aplicación',
-  'profile.languagePrefSub': 'Se aplica a todo Akshar Digital ERP en este navegador.',
+  'profile.languagePrefSub': 'Se aplica a todo Akshar Sutra en este navegador.',
   'profile.permissionsTitle': 'Permisos de acceso',
   'profile.permissionsSub': 'Administrado por administradores en Personal y HRMS.',
   'auth.welcome': 'Inicia sesión en tu espacio',
@@ -402,7 +402,7 @@ const ES: TranslationDict = {
   'auth.fullName': 'Nombre completo',
   'auth.confirmPassword': 'Confirmar contraseña',
   'auth.forgot': '¿Olvidaste tu contraseña?',
-  'auth.loading': 'Cargando Akshar Digital ERP...',
+  'auth.loading': 'Cargando Akshar Sutra...',
 };
 
 const FR: TranslationDict = {
@@ -485,7 +485,7 @@ const FR: TranslationDict = {
   'profile.saveChanges': 'Enregistrer le profil',
   'profile.deleteProfile': 'Supprimer le profil',
   'profile.languagePref': "Langue de l'application",
-  'profile.languagePrefSub': "S'applique à tout Akshar Digital ERP dans ce navigateur.",
+  'profile.languagePrefSub': "S'applique à tout Akshar Sutra dans ce navigateur.",
   'profile.permissionsTitle': "Permissions d'accès",
   'profile.permissionsSub': 'Géré par les admins dans Équipe & HRMS.',
   'auth.welcome': 'Connectez-vous à votre espace',
@@ -494,7 +494,7 @@ const FR: TranslationDict = {
   'auth.fullName': 'Nom complet',
   'auth.confirmPassword': 'Confirmer le mot de passe',
   'auth.forgot': 'Mot de passe oublié ?',
-  'auth.loading': 'Chargement de Akshar Digital ERP...',
+  'auth.loading': 'Chargement de Akshar Sutra...',
 };
 
 const DICTIONARIES: Record<AppLanguage, TranslationDict> = {

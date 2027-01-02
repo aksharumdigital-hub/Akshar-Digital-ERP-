@@ -1,6 +1,6 @@
 {
-  "name": "Akshar Digital CRM",
-  "description": "Dedicated CRM for Akshar Digital Creative Agency covering leads, 22-step outreach activities, opportunities pipeline, ADCA/SB/SBS filtering, and CSV export.",
+  "name": "Akshar Sutra",
+  "description": "Akshar Sutra — unified workspace for Akshar Group of Companies covering My Day attendance, CRM, proposals, client portal, projects & tasks, workforce & payroll, GST finance, and analytics.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

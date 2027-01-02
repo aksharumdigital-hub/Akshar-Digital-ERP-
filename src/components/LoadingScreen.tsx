@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { AksharLogo } from './AksharLogo';
 
 interface LoadingScreenProps {
   message?: string;
@@ -8,7 +7,7 @@ interface LoadingScreenProps {
 }
 
 const BOOT_PHASES = [
-  'Initializing Akshar Digital ERP',
+  'Initializing Akshar Sutra',
   'Loading CRM, projects & finance',
   'Preparing your workspace',
   'Almost ready',
@@ -16,7 +15,7 @@ const BOOT_PHASES = [
 
 export function LoadingScreen({
   message,
-  subtitle = 'Akshar Group of Companies · Agency ERP',
+  subtitle = 'Akshar Group of Companies',
   progress,
 }: LoadingScreenProps) {
   const [phaseIdx, setPhaseIdx] = useState(0);
@@ -46,21 +45,18 @@ export function LoadingScreen({
       aria-label={activeMessage}
     >
       <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full gap-6">
-        {/* Simple 2D Loader */}
-        <div className="relative w-20 h-20 flex items-center justify-center">
+        {/* Simple Branded Spinner */}
+        <div className="relative w-14 h-14 flex items-center justify-center">
           <div
             className="absolute inset-0 rounded-full border-2 border-[#E5E5E2]/20 border-t-[#FECD04] animate-spin"
             aria-hidden="true"
           />
-          <div className="relative w-12 h-12 rounded-xl bg-[#141414] border border-[#2A2A2A] flex items-center justify-center">
-            <AksharLogo variant="mark-dark" className="w-7 h-7" />
-          </div>
         </div>
 
         {/* Wordmark & phase message */}
-        <div className="space-y-2">
-          <h1 className="font-display text-xl font-semibold tracking-tight text-white">
-            Akshar Digital ERP
+        <div className="space-y-1.5">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-white">
+            Akshar <span className="text-[#FECD04]">Sutra</span>
           </h1>
           <p className="text-xs text-[#A3A3A3] tracking-wide">{subtitle}</p>
         </div>

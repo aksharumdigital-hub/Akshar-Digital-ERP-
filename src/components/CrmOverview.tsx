@@ -160,7 +160,7 @@ export function CrmOverview({
             <Users className="w-5 h-5" />
           </div>
           <h2 className="mt-4 text-base font-semibold text-[#0A0A0A]">
-            Start building your Akshar Digital CRM
+            Start building your Akshar Sutra CRM
           </h2>
           <p className="mt-1.5 text-sm text-[#687080] max-w-md mx-auto">
             Add your first lead with contact details, Website / IG / FB / GMB / LN links, complete the 22-step outreach checklist, and convert qualified leads into opportunities.

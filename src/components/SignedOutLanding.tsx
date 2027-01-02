@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Volume2, VolumeX } from 'lucide-react';
-import { AksharLogo } from './AksharLogo';
 import { useInteractiveFx } from './InteractiveFxProvider';
 import { LanguageSelector, useLanguage } from '../lib/i18n';
 
@@ -117,7 +116,7 @@ export function SignedOutLanding({
           </p>
 
           <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-[#0A0A0A] leading-[1.08] text-balance">
-            Akshar Digital ERP.
+            Akshar <span className="underline decoration-[#FECD04] decoration-4 underline-offset-4">Sutra</span>.
           </h1>
 
           <p className="text-sm sm:text-base text-[#525252] leading-relaxed">
@@ -145,8 +144,13 @@ export function SignedOutLanding({
           <div className="bg-white text-[#0A0A0A] border border-[#E5E5E2] rounded-xl overflow-hidden shadow-[0_12px_32px_rgba(10,10,10,0.08)]">
             <div className="h-1 w-full bg-[#FECD04]" aria-hidden="true" />
             <div className="px-5 sm:px-8 pt-6 pb-7 sm:pb-8">
-              <div className="flex justify-center">
-                <AksharLogo variant="light" className="w-[172px] h-[56px]" />
+              <div className="flex flex-col items-center text-center">
+                <span className="font-display text-2xl font-bold tracking-tight text-[#0A0A0A]">
+                  Akshar Sutra
+                </span>
+                <span className="mt-1 font-mono text-[10px] uppercase tracking-[0.18em] text-[#8A6D00]">
+                  Akshar Group of Companies
+                </span>
               </div>
 
               {mode !== 'reset' && (
@@ -194,9 +198,9 @@ export function SignedOutLanding({
                 </h2>
                 <p className="mt-1 text-sm text-[#525252] leading-relaxed">
                   {mode === 'signin'
-                    ? 'Sign in to access Akshar Digital ERP.'
+                    ? 'Sign in to access Akshar Sutra.'
                     : mode === 'signup'
-                    ? 'Set up your account to access the ERP.'
+                    ? 'Set up your account to access Akshar Sutra.'
                     : 'Enter your email and we will send a reset link.'}
                 </p>
               </div>
